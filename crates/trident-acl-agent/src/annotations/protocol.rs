@@ -384,6 +384,9 @@ impl From<RequestedOperation> for Operation {
 }
 
 #[cfg(test)]
+pub(super) use tests::validate_status_schema;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1359,6 +1362,11 @@ mod tests {
         assert_eq!(status.operation, Operation::Commit);
         assert_eq!(status.code, StatusCode::Success);
         assert_eq!(status.operation_id, "f47ac10b-58cc-4372-a567-0e02b2c3d479");
+    }
+
+    pub(in crate::annotations) fn validate_status_schema(instance: &Value) -> Result<(), String> {
+        let schema: Value = serde_json::from_str(DESIGN_DOC_STATUS_SCHEMA).unwrap();
+        schema_validate(&schema, instance)
     }
 
     // --- example payloads validated against the embedded formal schema ----

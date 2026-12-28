@@ -16,6 +16,10 @@ use futures::StreamExt;
 use k8s_openapi::api::core::v1::Node;
 use log::{debug, error, info, warn};
 use semver::Version;
+use serde::{
+    de::value::{Error as StrDeserializeError, StrDeserializer},
+    Deserialize,
+};
 use tokio::{pin, select, task, time};
 use tokio_util::sync::CancellationToken;
 use url::Url;
@@ -119,6 +123,8 @@ pub struct Orchestrator {
     /// `core::nebraska::CookieStore`'s docs for why.
     nebraska_cookie: CookieStore,
     annotation_keys: AnnotationKeys,
+    #[cfg(test)]
+    stage_version_probe: fn() -> Result<String, Error>,
 }
 
 impl Orchestrator {
@@ -149,6 +155,8 @@ impl Orchestrator {
             node_name,
             k8s,
             annotation_keys,
+            #[cfg(test)]
+            stage_version_probe: current_active_version,
         }))
     }
 
@@ -707,7 +715,10 @@ impl Orchestrator {
 
     async fn handle_stage(&self, request: UpdateRequest) -> Result<(), Error> {
         let started = Utc::now();
+        #[cfg(not(test))]
         let from_version = Some(current_active_version()?);
+        #[cfg(test)]
+        let from_version = Some((self.stage_version_probe)()?);
         let to_version = request.target_version.clone();
         if from_version == to_version {
             let status = UpdateStatus::new(
@@ -1775,17 +1786,61 @@ fn parse_nebraska_version(version: &Option<String>, context: &str) -> Option<Ver
     }
 }
 
-/// A request annotation that parsed as JSON but failed schema/semantic
-/// validation (e.g. wrong schemaVersion, missing targetVersion for
-/// stage/finalize, or a targetVersion present on a rollback request). Kept
-/// distinct from "no request at all" so reconcile_node can surface an
-/// InvalidRequest status instead of silently ignoring the annotation.
+/// A rejected request whose identity can be echoed in a terminal status.
+/// Kept separate from an executable request even when its operation is known.
 #[derive(Debug, Clone)]
 struct InvalidRequest {
     node_update_id: Uuid,
     operation_id: String,
     operation: Operation,
     reason: String,
+}
+
+// Unlike a JSON map, the derived deserializer rejects duplicate identity
+// keys. Unknown fields can never supply identity or make this executable.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RejectedRequestIdentity {
+    node_update_id: Uuid,
+    operation_id: String,
+    operation: String,
+}
+
+impl RejectedRequestIdentity {
+    fn rejection(raw: &str) -> Option<InvalidRequest> {
+        // Serde also accepts positional arrays for structs; attribution
+        // requires a complete object with named fields.
+        if !raw
+            .trim_start_matches([' ', '\t', '\n', '\r'])
+            .starts_with('{')
+        {
+            return None;
+        }
+        let identity: Self = serde_json::from_str(raw).ok()?;
+
+        // The status schema requires the bare hyphenated spelling. Keep
+        // the original case for both the echo and the completed-cache key.
+        let operation_uuid = Uuid::parse_str(&identity.operation_id).ok()?;
+        if !identity
+            .operation_id
+            .eq_ignore_ascii_case(&operation_uuid.hyphenated().to_string())
+        {
+            return None;
+        }
+
+        // Require a JSON string above, then reuse the request operation
+        // vocabulary (which excludes the agent-only commit operation).
+        let operation = RequestedOperation::deserialize(
+            StrDeserializer::<StrDeserializeError>::new(&identity.operation),
+        )
+        .ok()?;
+        Some(InvalidRequest {
+            node_update_id: identity.node_update_id,
+            operation_id: identity.operation_id,
+            operation: operation.into(),
+            reason: "could not deserialize update-request annotation".to_string(),
+        })
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1801,9 +1856,9 @@ impl Snapshot {
         let annotations = node.metadata.annotations.as_ref();
         let raw_request = annotations.and_then(|a| a.get(&keys.request));
         let (request, invalid_request) =
-            match raw_request.map(|v| serde_json::from_str::<UpdateRequest>(v)) {
+            match raw_request.map(|raw| (raw, serde_json::from_str::<UpdateRequest>(raw))) {
                 None => (None, None),
-                Some(Ok(candidate)) => match candidate.clone().validate() {
+                Some((_, Ok(candidate))) => match candidate.clone().validate() {
                     Ok(valid) => (Some(valid), None),
                     Err(reason) => (
                         None,
@@ -1815,16 +1870,15 @@ impl Snapshot {
                         }),
                     ),
                 },
-                Some(Err(err)) => {
-                    // Cannot attribute a status to an operationId we couldn't
-                    // even parse out of the annotation - log loudly instead so
-                    // this doesn't fail silently, but there's no request to
-                    // surface an InvalidRequest status against.
-                    warn!(
-                        "ignoring malformed {} annotation (JSON parse failed): {err}",
-                        keys.request
-                    );
-                    (None, None)
+                Some((raw, Err(_))) => {
+                    let rejection = RejectedRequestIdentity::rejection(raw);
+                    if rejection.is_none() {
+                        warn!(
+                            "ignoring malformed {} annotation (cannot attribute request)",
+                            keys.request
+                        );
+                    }
+                    (None, rejection)
                 }
             };
         let operation_status = annotations
@@ -2327,19 +2381,466 @@ fn rollback_finalize_failure_status(
 mod tests {
     use super::*;
 
-    use std::sync::{Arc, Mutex};
+    use std::{
+        fs,
+        sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc, Mutex,
+        },
+    };
 
     use chrono::Utc;
+    use indoc::formatdoc;
+    use log::{self, Level, LevelFilter, Log, Metadata, Record};
+    use mockito::{Matcher, Mock, Server, ServerGuard};
+    use serde_json::{json, Value};
+    use tempfile::{self, TempDir};
     use uuid::Uuid;
 
-    const MOCK_RPC_TIMEOUT: Duration = Duration::from_secs(5);
     use crate::{
-        annotations::{RequestedOperation, SCHEMA_VERSION},
+        annotations::{protocol, RequestedOperation, SCHEMA_VERSION},
         core::{
-            config::{CookieLifetime, NodeNameSource},
+            config::{CookieLifetime, NodeNameSource, OrchestrationConfig, TridentConfig},
             trident::mock::{connect_mock_client, MockTridentdConfig, Outcome},
         },
     };
+
+    const MOCK_RPC_TIMEOUT: Duration = Duration::from_secs(5);
+    const RECONCILE_TIMEOUT: Duration = Duration::from_secs(5);
+    const RECONCILE_NODE: &str = "annotation-test-node";
+    const RECONCILE_PREFIX: &str = "reconcile.example.test";
+    const IGNORED_REQUEST_PREFIX: &str = "ignored-request.example.test";
+    const CURRENT_VERSION: &str = "2.0.0";
+    const MIXED_CASE_ID: &str = "F47ac10B-58Cc-4372-a567-0E02b2c3D479";
+
+    struct RecordedPatch {
+        path: String,
+        body: Vec<u8>,
+    }
+
+    struct ReconcileFixture {
+        orchestrator: Orchestrator,
+        keys: AnnotationKeys,
+        patches: Arc<Mutex<Vec<RecordedPatch>>>,
+        _mock: Mock,
+        _server: ServerGuard,
+        _dir: TempDir,
+    }
+
+    impl ReconcileFixture {
+        async fn new(prefix: &str) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let mut server = Server::new_async().await;
+            let patches = Arc::new(Mutex::new(Vec::new()));
+            let captured = Arc::clone(&patches);
+            let response = json!({
+                "apiVersion": "v1",
+                "kind": "Node",
+                "metadata": { "name": RECONCILE_NODE },
+            })
+            .to_string()
+            .into_bytes();
+            // Match every PATCH, not just the expected path or payload.
+            // Otherwise a misrouted write could look like no write at all.
+            let mock = server
+                .mock("PATCH", Matcher::Any)
+                .with_status(200)
+                .with_header("content-type", "application/json")
+                .with_body_from_request(move |request| {
+                    captured.lock().unwrap().push(RecordedPatch {
+                        path: request.path().to_string(),
+                        body: request.body().unwrap().clone(),
+                    });
+                    response.clone()
+                })
+                .create_async()
+                .await;
+
+            let kubeconfig = dir.path().join("kubeconfig");
+            let address = server.url();
+            // Explicit proxy-url keeps the client on loopback even if the
+            // test runner has an ambient HTTPS_PROXY.
+            fs::write(
+                &kubeconfig,
+                formatdoc! {"
+                    apiVersion: v1
+                    kind: Config
+                    current-context: test
+                    contexts:
+                    - name: test
+                      context:
+                        cluster: test
+                    clusters:
+                    - name: test
+                      cluster:
+                        server: {address}
+                        proxy-url: {address}
+                "},
+            )
+            .unwrap();
+            let config = AgentConfig {
+                kubernetes: KubernetesConfig {
+                    kubeconfig,
+                    node_name_override: Some(RECONCILE_NODE.to_string()),
+                    annotation_prefix: prefix.to_string(),
+                    ..Default::default()
+                },
+                orchestration: OrchestrationConfig {
+                    state_path: dir.path().join("state.json"),
+                    cookie_path: dir.path().join("nebraska-cookie"),
+                    ..Default::default()
+                },
+                trident: TridentConfig {
+                    socket: format!("unix://{}", dir.path().join("missing.sock").display()),
+                },
+                ..Default::default()
+            };
+            let mut orchestrator = Orchestrator::from_config(config, &CancellationToken::new())
+                .await
+                .unwrap()
+                .unwrap();
+            orchestrator.stage_version_probe =
+                || panic!("a rejected request must not be dispatched to stage");
+            Self {
+                orchestrator,
+                keys: AnnotationKeys::new(prefix),
+                patches,
+                _mock: mock,
+                _server: server,
+                _dir: dir,
+            }
+        }
+
+        fn node(&self, raw: String) -> Node {
+            node_with_request(&self.keys, raw)
+        }
+
+        async fn reconcile(&self, node: &Node) -> LoopControl {
+            time::timeout(RECONCILE_TIMEOUT, self.orchestrator.reconcile_node(node))
+                .await
+                .expect("reconcile must return promptly")
+                .unwrap()
+        }
+
+        fn status_json(&self, expected_patches: usize) -> Value {
+            let patches = self.patches.lock().unwrap();
+            assert_eq!(patches.len(), expected_patches);
+            let patch = patches.last().unwrap();
+            assert_eq!(patch.path, format!("/api/v1/nodes/{RECONCILE_NODE}"));
+            let body: Value = serde_json::from_slice(&patch.body).unwrap();
+            let annotations = body["metadata"]["annotations"].as_object().unwrap();
+            assert_eq!(
+                annotations.len(),
+                1,
+                "unexpected annotations: {annotations:?}"
+            );
+            serde_json::from_str(annotations[&self.keys.status].as_str().unwrap()).unwrap()
+        }
+    }
+
+    fn node_with_request(keys: &AnnotationKeys, raw: String) -> Node {
+        let mut node = Node::default();
+        node.metadata.name = Some(RECONCILE_NODE.to_string());
+        node.metadata.annotations = Some(BTreeMap::from([(keys.request.clone(), raw)]));
+        node
+    }
+
+    fn stage_request(operation_id: &str) -> UpdateRequest {
+        UpdateRequest {
+            operation_id: operation_id.to_string(),
+            target_version: Some(CURRENT_VERSION.to_string()),
+            server: Some(Url::parse("https://127.0.0.1:1/v1/update").unwrap()),
+            app_id: Some("test-app".to_string()),
+            track: Some("stable".to_string()),
+            ..request(RequestedOperation::Stage)
+        }
+    }
+
+    fn request_with_unknown_field(request: &UpdateRequest) -> Value {
+        let mut value = serde_json::to_value(request).unwrap();
+        value["unknownField"] = json!("non-identity data");
+        value
+    }
+
+    #[test]
+    fn snapshot_attributes_non_identity_errors_and_echoes_each_operation() {
+        let keys = AnnotationKeys::default();
+        let request = stage_request(MIXED_CASE_ID);
+        let typed_stage = serde_json::to_value(&request).unwrap();
+        let mut missing_schema = typed_stage.clone();
+        missing_schema
+            .as_object_mut()
+            .unwrap()
+            .remove("schemaVersion");
+        // nodeUpdateId uses the existing UUID parser, not the narrower
+        // spelling rule that applies only to fallback operationId.
+        missing_schema["nodeUpdateId"] = json!(request.node_update_id.simple().to_string());
+        let mut wrong_type = typed_stage;
+        wrong_type["track"] = json!(["stable"]);
+
+        let mut finalize = request_with_unknown_field(&request);
+        finalize["operation"] = json!("finalize");
+        let mut rollback = request_with_unknown_field(&request);
+        rollback["operation"] = json!("rollback");
+        rollback.as_object_mut().unwrap().remove("targetVersion");
+
+        for (case, raw, expected_operation) in [
+            ("missing schemaVersion", missing_schema, Operation::Stage),
+            ("wrong track type", wrong_type, Operation::Stage),
+            ("finalize", finalize, Operation::Finalize),
+            ("rollback", rollback, Operation::Rollback),
+        ] {
+            let node = node_with_request(&keys, format!(" \t\r\n{raw}"));
+            let snapshot = Snapshot::from_node(&node, &keys);
+            assert!(snapshot.request.is_none(), "{case} must not be executable");
+            let invalid = snapshot
+                .invalid_request
+                .unwrap_or_else(|| panic!("{case} lost identity"));
+            assert_eq!(invalid.node_update_id, request.node_update_id, "{case}");
+            assert_eq!(invalid.operation_id, MIXED_CASE_ID, "{case}");
+            assert_eq!(invalid.operation, expected_operation, "{case}");
+        }
+    }
+
+    #[tokio::test]
+    async fn malformed_request_publishes_one_terminal_rejection_per_fresh_id() {
+        let fixture = ReconcileFixture::new(RECONCILE_PREFIX).await;
+        let request = stage_request(MIXED_CASE_ID).validate().unwrap();
+        let node = fixture.node(request_with_unknown_field(&request).to_string());
+        assert!(Snapshot::from_node(&node, &fixture.keys).request.is_none());
+        assert_eq!(fixture.reconcile(&node).await, LoopControl::Continue);
+
+        let published = fixture.status_json(1);
+        protocol::validate_status_schema(&published).unwrap();
+        let status: UpdateStatus = serde_json::from_value(published).unwrap();
+        assert_eq!(status.schema_version, SCHEMA_VERSION);
+        assert_eq!(status.code, StatusCode::InvalidRequest);
+        assert_eq!(status.node_update_id, request.node_update_id);
+        assert_eq!(status.operation_id, MIXED_CASE_ID);
+        assert_eq!(status.operation, Operation::Stage);
+        assert!(!status.message.trim().is_empty());
+        assert!(!status.message.contains("non-identity data"));
+        status.finished_utc.expect("rejection must be terminal");
+
+        let recorded = fixture.orchestrator.state.load().unwrap();
+        assert_eq!(recorded.completed.len(), 1);
+        let entry = &recorded.completed[MIXED_CASE_ID];
+        assert_eq!(
+            entry.operation.as_ref().unwrap().code,
+            StatusCode::InvalidRequest
+        );
+        assert!(entry.commit.is_none());
+        assert!(recorded.pending_commit.is_none());
+        assert_eq!(fixture.reconcile(&node).await, LoopControl::Continue);
+        assert_eq!(fixture.patches.lock().unwrap().len(), 1);
+        assert_eq!(fixture.orchestrator.state.load().unwrap(), recorded);
+
+        let prior = stage_request("d85B1407-351D-4694-9392-03ac80a6d447");
+        let now = Utc::now();
+        fixture
+            .orchestrator
+            .state
+            .remember_completed(UpdateStatus::new(
+                &prior,
+                Operation::Stage,
+                prior.operation_id.clone(),
+                StatusCode::Success,
+                "previously staged",
+                None,
+                prior.target_version.clone(),
+                now,
+                Some(now),
+            ))
+            .unwrap();
+        let seeded = fixture.orchestrator.state.load().unwrap();
+        // The input has no status annotation, so only the completed cache
+        // can prevent the rejection from replacing the successful result.
+        let mut malformed = request_with_unknown_field(&prior);
+        let node = fixture.node(malformed.to_string());
+        assert_eq!(fixture.reconcile(&node).await, LoopControl::Continue);
+        assert_eq!(fixture.patches.lock().unwrap().len(), 1);
+        assert_eq!(fixture.orchestrator.state.load().unwrap(), seeded);
+
+        // Deduplication is exact: changing only the case makes this a fresh ID.
+        let case_distinct_id = prior.operation_id.to_ascii_lowercase();
+        assert_ne!(case_distinct_id, prior.operation_id);
+        malformed["operationId"] = json!(case_distinct_id);
+        let node = fixture.node(malformed.to_string());
+        assert_eq!(fixture.reconcile(&node).await, LoopControl::Continue);
+
+        let published = fixture.status_json(2);
+        protocol::validate_status_schema(&published).unwrap();
+        let status: UpdateStatus = serde_json::from_value(published).unwrap();
+        assert_eq!(status.code, StatusCode::InvalidRequest);
+        assert_eq!(status.operation_id, case_distinct_id);
+        status.finished_utc.expect("rejection must be terminal");
+
+        let mut recorded = fixture.orchestrator.state.load().unwrap();
+        let entry = recorded.completed.remove(&case_distinct_id).unwrap();
+        let rejection = entry.operation.unwrap();
+        assert_eq!(rejection.code, StatusCode::InvalidRequest);
+        assert_eq!(rejection.operation_id, case_distinct_id);
+        rejection
+            .finished_utc
+            .expect("cached rejection must be terminal");
+        assert!(entry.commit.is_none());
+        assert_eq!(recorded, seeded);
+    }
+
+    struct IgnoredRequestWarnings(AtomicUsize);
+
+    impl Log for IgnoredRequestWarnings {
+        fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+            metadata.level() == Level::Warn
+                && Some(metadata.target()) == module_path!().strip_suffix("::tests")
+        }
+
+        fn log(&self, record: &Record<'_>) {
+            if self.enabled(record.metadata())
+                && record
+                    .args()
+                    .to_string()
+                    .contains(&AnnotationKeys::new(IGNORED_REQUEST_PREFIX).request)
+            {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+
+        fn flush(&self) {}
+    }
+
+    #[tokio::test]
+    async fn unattributable_requests_warn_without_publishing_status() {
+        static WARNINGS: IgnoredRequestWarnings = IgnoredRequestWarnings(AtomicUsize::new(0));
+        log::set_logger(&WARNINGS).unwrap();
+        log::set_max_level(LevelFilter::Warn);
+
+        let fixture = ReconcileFixture::new(IGNORED_REQUEST_PREFIX).await;
+        let request = stage_request(MIXED_CASE_ID);
+        // Force strict deserialization to fail even for ID or operation
+        // representations the strict Rust types accept.
+        let base = request_with_unknown_field(&request);
+        let raw = base.to_string();
+        let without_close = raw.strip_suffix('}').unwrap();
+        let node_id = request.node_update_id;
+        let replace_field = |field: &str, value: Option<Value>| {
+            let mut object = base.clone();
+            let fields = object.as_object_mut().unwrap();
+            match value {
+                Some(value) => fields.insert(field.to_string(), value),
+                None => fields.remove(field),
+            };
+            object.to_string()
+        };
+        let cases = [
+            ("incomplete object", format!("{without_close},")),
+            ("trailing JSON", format!("{raw} {{}}")),
+            ("scalar", json!("stage").to_string()),
+            (
+                "positional array",
+                json!([node_id, MIXED_CASE_ID, "stage"]).to_string(),
+            ),
+            ("nested identity only", json!({"nested": base}).to_string()),
+            ("missing nodeUpdateId", replace_field("nodeUpdateId", None)),
+            (
+                "invalid nodeUpdateId",
+                replace_field("nodeUpdateId", Some(json!("not-a-uuid"))),
+            ),
+            (
+                "non-string nodeUpdateId",
+                replace_field("nodeUpdateId", Some(json!(42))),
+            ),
+            ("missing operationId", replace_field("operationId", None)),
+            (
+                "non-UUID operationId",
+                replace_field("operationId", Some(json!("not-a-uuid"))),
+            ),
+            (
+                "non-string operationId",
+                replace_field("operationId", Some(json!(42))),
+            ),
+            (
+                "unhyphenated operationId",
+                replace_field("operationId", Some(json!(MIXED_CASE_ID.replace('-', "")))),
+            ),
+            ("missing operation", replace_field("operation", None)),
+            (
+                "unknown operation",
+                replace_field("operation", Some(json!("other"))),
+            ),
+            (
+                "commit operation",
+                replace_field("operation", Some(json!("commit"))),
+            ),
+            (
+                "object-valued operation",
+                replace_field("operation", Some(json!({"stage": null}))),
+            ),
+            (
+                "repeated nodeUpdateId",
+                format!(r#"{without_close},"nodeUpdateId":"{node_id}"}}"#),
+            ),
+            (
+                "repeated operationId",
+                format!(r#"{without_close},"operationId":"{MIXED_CASE_ID}"}}"#),
+            ),
+            (
+                "escaped duplicate operationId",
+                format!(r#"{without_close},"\u006fperationId":"{MIXED_CASE_ID}"}}"#),
+            ),
+            (
+                "repeated operation",
+                format!(r#"{without_close},"operation":"stage"}}"#),
+            ),
+        ];
+        for (case, raw) in cases {
+            let before = WARNINGS.0.load(Ordering::Relaxed);
+            let node = fixture.node(raw);
+            assert_eq!(
+                fixture.reconcile(&node).await,
+                LoopControl::Continue,
+                "{case}"
+            );
+            assert_eq!(WARNINGS.0.load(Ordering::Relaxed), before + 1, "{case}");
+            assert!(fixture.patches.lock().unwrap().is_empty(), "{case}");
+            assert!(
+                fixture
+                    .orchestrator
+                    .state
+                    .load()
+                    .unwrap()
+                    .completed
+                    .is_empty(),
+                "{case}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn semantic_rejection_still_echoes_non_uuid_then_valid_stage_runs() {
+        let mut fixture = ReconcileFixture::new(RECONCILE_PREFIX).await;
+        let invalid = stage_request("not-a-uuid");
+        let node = fixture.node(serde_json::to_string(&invalid).unwrap());
+        assert_eq!(fixture.reconcile(&node).await, LoopControl::Continue);
+        let status: UpdateStatus = serde_json::from_value(fixture.status_json(1)).unwrap();
+        assert_eq!(status.code, StatusCode::InvalidRequest);
+        assert_eq!(status.operation_id, invalid.operation_id);
+        status
+            .finished_utc
+            .expect("semantic rejection must be terminal");
+
+        fixture.orchestrator.stage_version_probe = || Ok(CURRENT_VERSION.to_string());
+        let request = stage_request(MIXED_CASE_ID);
+        let node = fixture.node(serde_json::to_string(&request).unwrap());
+        assert_eq!(fixture.reconcile(&node).await, LoopControl::Continue);
+        let status: UpdateStatus = serde_json::from_value(fixture.status_json(2)).unwrap();
+        assert_eq!(status.code, StatusCode::AlreadyAtTarget);
+        assert_eq!(status.operation, Operation::Stage);
+        assert_eq!(status.operation_id, request.operation_id);
+        assert_eq!(status.from_version.as_deref(), Some(CURRENT_VERSION));
+        assert_eq!(status.to_version.as_deref(), Some(CURRENT_VERSION));
+        status.finished_utc.expect("no-op stage must be terminal");
+    }
 
     async fn cookie_orchestrator(
         dir: &std::path::Path,

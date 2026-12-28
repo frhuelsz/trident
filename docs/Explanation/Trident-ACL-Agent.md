@@ -221,7 +221,27 @@ A status annotation (`<prefix>/update-status` or
 | `OperationFailed` | Yes | The operation failed for a reason other than a boot/rollback outcome (e.g. the Omaha server has no update for the requested version, or the underlying `tridentd` call returned an error). See `message` for detail. |
 | `TargetBootFailed` | Yes | The post-reboot `commit` found the node had rolled back to its previous partition instead of booting the target — Trident's own health checks rejected the new boot. The node is back on `fromVersion`; the orchestrator should treat this as a failed update, not retry the same `nodeUpdateId` blindly. |
 | `AgentInternalError` | Yes | A failure in the agent itself rather than in Trident or the requested operation (e.g. it triggered a reboot but the reboot call failed, or it lost track of an in-flight commit). Distinct from `OperationFailed` so an orchestrator can decide to treat these differently (e.g. retry vs. escalate). |
-| `InvalidRequest` | Yes | The request annotation itself was rejected before any action was taken — malformed JSON, a schema/version mismatch, a missing required field (`server`/`appId`/`track`/`targetVersion`), a `finalize` whose `targetVersion` doesn't match what was staged, or a second `finalize`/`rollback` submitted while one is already pending its post-reboot `commit`. No Trident operation runs. |
+| `InvalidRequest` | Yes | The agent rejected the request without running the requested Trident operation. See below for which malformed annotations receive a status. Other examples include an unsupported `schemaVersion`, a missing required `track`, a `finalize` whose `targetVersion` doesn't match what was staged, or a second `finalize`/`rollback` submitted while one is already pending its post-reboot `commit`. |
+
+If the annotation cannot be deserialized as an update request (for example,
+because it has an unknown field), the agent makes a best-effort write of a
+terminal `InvalidRequest` to `<prefix>/update-status` only for an `operationId`
+that isn't already recorded as completed. To identify the rejected request,
+the entire annotation must be a single valid JSON object with exactly one
+of each of these top-level fields:
+
+- `nodeUpdateId`: a UUID string the agent can parse.
+- `operationId`: a hyphenated UUID string with `8-4-4-4-12` hex digits. The
+  status echoes this string exactly, including its case.
+- `operation`: the string `stage`, `finalize`, or `rollback` (not `commit`).
+
+Other fields don't affect attribution. If the JSON is syntactically invalid,
+is not a single object, or has a missing, invalid, or repeated identity
+field, the agent logs a warning and writes no status for that request.
+These identity rules apply only when deserialization fails. A request
+that deserializes but fails validation still receives `InvalidRequest`
+for a fresh `operationId`; for example, a non-UUID `operationId` string
+is echoed as supplied.
 
 See the request/status schema types in
 `crates/trident-acl-agent/src/annotations/protocol.rs` for the validation
