@@ -67,6 +67,7 @@ impl OsModifierContext {
 /// bootloader-type check (trident's boot subsystem does this — see
 /// `boot/mod.rs` which returns early for UKI before calling `modify_boot`).
 pub fn modify_os(ctx: &OsModifierContext, config: &OSModifierConfig) -> Result<(), Error> {
+    config.validate().context("Invalid OS modifier config")?;
     debug!("Applying OS modifications");
 
     if !config.users.is_empty() {
@@ -161,6 +162,7 @@ pub fn update_default_grub(ctx: &OsModifierContext) -> Result<(), Error> {
 /// [`BootConfig`]. Updates /etc/default/grub and regenerates via
 /// grub2-mkconfig.
 pub fn modify_boot(ctx: &OsModifierContext, config: &BootConfig) -> Result<(), Error> {
+    config.validate().context("Invalid boot config")?;
     info!("Applying boot configuration modifications");
 
     let mut default_grub = default_grub::DefaultGrub::read(ctx)?;
@@ -244,6 +246,7 @@ fn format_corruption_option(opt: &CorruptionOption) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn path_default_root_returns_absolute_path_unchanged() {
@@ -297,6 +300,106 @@ mod tests {
         };
         // A bare "/" should resolve to the root itself
         assert_eq!(ctx.path("/"), PathBuf::from("/tmp/testroot"));
+    }
+
+    #[test]
+    fn modify_os_validates_before_configuring_users_or_touching_root_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let etc = root.join("etc");
+        fs::create_dir_all(&etc).unwrap();
+        let passwd = etc.join("passwd");
+        let passwd_sentinel = "root:x:0:0:root:/root:/bin/sh\n";
+        fs::write(&passwd, passwd_sentinel).unwrap();
+        let hostname = etc.join("hostname");
+        let hostname_sentinel = "unchanged-host\n";
+        fs::write(&hostname, hostname_sentinel).unwrap();
+
+        let ctx = OsModifierContext {
+            root: root.to_path_buf(),
+        };
+        let config = OSModifierConfig {
+            users: vec![MICUser {
+                name: "root".to_string(),
+                uid: None,
+                password: None,
+                password_expires_days: None,
+                ssh_public_keys: Vec::new(),
+                primary_group: None,
+                secondary_groups: Vec::new(),
+                startup_command: Some("/bin/false".to_string()),
+                home_directory: None,
+            }],
+            hostname: Some("invalid_hostname".to_string()),
+            ..Default::default()
+        };
+
+        let error = modify_os(&ctx, &config).unwrap_err();
+
+        assert!(
+            format!("{error:#}").contains("Invalid OS modifier config"),
+            "unexpected error: {error:#}"
+        );
+        assert!(
+            format!("{error:#}").contains("hostname labels may only contain"),
+            "unexpected validation error: {error:#}"
+        );
+        assert_eq!(fs::read_to_string(passwd).unwrap(), passwd_sentinel);
+        assert_eq!(fs::read_to_string(hostname).unwrap(), hostname_sentinel);
+    }
+
+    #[test]
+    fn modify_boot_validates_before_reading_or_changing_default_grub() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let grub_dir = root.join("etc/default/grub");
+        fs::create_dir_all(&grub_dir).unwrap();
+        let grub_sentinel = grub_dir.join("sentinel");
+        fs::write(&grub_sentinel, "grub must not be read or changed\n").unwrap();
+
+        let ctx = OsModifierContext {
+            root: root.to_path_buf(),
+        };
+        let config = BootConfig {
+            selinux: None,
+            overlays: vec![
+                Overlay {
+                    lower_dir: "/lower".to_string(),
+                    upper_dir: "/upper".to_string(),
+                    work_dir: "/work".to_string(),
+                    partition: IdentifiedPartition::default(),
+                },
+                Overlay {
+                    lower_dir: "/lower".to_string(),
+                    upper_dir: "/upper".to_string(),
+                    work_dir: "/work".to_string(),
+                    partition: IdentifiedPartition::default(),
+                },
+            ],
+            verity: None,
+            root_device: None,
+        };
+
+        let error = modify_boot(&ctx, &config).unwrap_err();
+
+        assert!(
+            format!("{error:#}").contains("Invalid boot config"),
+            "unexpected error: {error:#}"
+        );
+        assert!(
+            format!("{error:#}")
+                .contains("duplicate upperDir (/upper) found in overlay at index 1"),
+            "upper duplicate must take precedence over work duplicate: {error:#}"
+        );
+        assert!(
+            !format!("{error:#}").contains("duplicate workDir"),
+            "work duplicate must not precede the upper duplicate: {error:#}"
+        );
+        assert!(grub_dir.is_dir(), "default grub sentinel directory changed");
+        assert_eq!(
+            fs::read_to_string(grub_sentinel).unwrap(),
+            "grub must not be read or changed\n"
+        );
     }
 }
 
