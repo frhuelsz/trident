@@ -50,11 +50,15 @@ Baseline observations to recheck, not assumed current failures:
   in `tools/storm/e2e/scenario/uefi_fallback.go` differed from
   `tests/e2e_tests/helpers/uefi_fallback_validation_script.txt`. This was a source/test
   failure, not an environment limitation; recheck it on each baseline.
+- At base `24800a8`, Go validation reported a vet error for `%w` in `logrus.Errorf` at
+  `tools/storm/servicing/tests/update.go:252`. Compare the diagnostic with the baseline before
+  classifying an integration failure.
 Do not skip these tests; compare baseline and change results.
 
-Tailor (`tools/tailor/`) is a separate Cargo workspace with its own pinned toolchain
+When present, Tailor (`tools/tailor/`) is a separate Cargo workspace with its own pinned toolchain
 (`tools/tailor/rust-toolchain.toml`); root-workspace Cargo commands and `make check` do not cover
-it. A coder or reviewer changing Tailor runs the Tailor lint row above, not only its tests:
+it. The validator reports it as not applicable when the directory is absent. A coder or reviewer
+changing Tailor runs the Tailor lint row above, not only its tests:
 `validate.sh tailor` fails on any fmt or clippy finding. Its CLI integration tests live in
 `tools/tailor/crates/tailor/tests/` and its dry-runs need no container daemon. The workspace
 reports four ignored live-network tests; a pass does not mean they ran. When probing mutations in
