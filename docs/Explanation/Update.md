@@ -37,6 +37,16 @@ less disruptive.
 If any other part of the Host Configuration has changed, Trident will
 automatically perform an A/B update instead of a runtime update.
 
+### COSI OS compatibility
+
+On every update invocation that loads a COSI, Trident compares its parsed `ID`
+and `VARIANT_ID` with the host's values before stage/finalize servicing
+dispatch; a mismatch rejects the update. Both fields must match exactly
+(including case); missing values match only when the corresponding value is
+also missing. `ID` is checked first. Other os-release fields, including
+`VERSION_ID`, are ignored. This applies to A/B and runtime updates, whether
+staging or finalizing.
+
 ## Operations
 
 Like an install, an update is split into two [operations](./Operations.md):
