@@ -24,7 +24,8 @@ final_verification_until: 0.85  # re-verifying committed, reviewed work may stil
 | Purpose | Command |
 |---|---|
 | Targeted Rust tests (task loop) | `cargo test -p <crate> <module or test name>` |
-| Rust lint | `make check` |
+| Rust lint (task loop) | `cargo clippy --locked -p <crate> -- -D warnings && cargo clippy --locked -p <crate> --all-features --tests -- -D warnings`. Run both: some lints, such as `items_after_test_module`, fire only with `--tests`. |
+| Rust lint (whole workspace) | `make check` |
 | Full source validation (integration test) | `scripts/cloud-agent/validate.sh all` |
 | Validation groups | `scripts/cloud-agent/validate.sh format`, `rust`, `go` or `tailor` |
 | Targeted Tailor tests (task loop) | `cd tools/tailor && cargo +1.98.1 test --locked -p <crate> [--test <target>] [<name>]` |
