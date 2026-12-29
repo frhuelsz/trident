@@ -41,6 +41,9 @@ If it fails, run each validation group it did not reach separately so all groups
 Within Rust, `make test` also stops at the first failing command. If the workspace tests fail,
 run the unreached client check separately:
 `cargo test --locked -p trident-client --all-features --no-fail-fast`.
+The catalog's `make-build` suite has a 30-minute pipeline budget and may still be compiling the
+release binary after three minutes. Do not cap the full suite at 180 seconds; if the available
+session budget cannot accommodate it, report the partial run and do not claim the suite passed.
 
 Baseline observations to recheck, not assumed current failures:
 - Storage tests in `crates/trident/src/subsystems/storage/mod.rs` use a fixture disk path
