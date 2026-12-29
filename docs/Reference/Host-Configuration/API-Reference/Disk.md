@@ -14,14 +14,6 @@ Per disk configuration.
 
 ## Properties
 
-### `device` **<span>(required)</span>**
-
-The device path of the disk. Points to the disk device in the host. It is recommended to use stable paths, such as the ones under `/dev/disk/by-path/` or [WWNs](https://en.wikipedia.org/wiki/World_Wide_Name).
-
-| Characteristic | Value    |
-| -------------- | -------- |
-| Type           | `string` |
-
 ### `id` **<span>(required)</span>**
 
 A unique identifier for the disk. This is a user defined string that allows to link the disk to what is consuming it and also to results in the Host Status. The identifier needs to be unique across all types of devices, not just disks.
@@ -73,4 +65,21 @@ Several options are available to match a partition to adopt. If more than one op
    | -------------- | ----------------------------------------- |
    | Type           | `AdoptedPartition`                        |
    | Link           | [AdoptedPartition](./AdoptedPartition.md) |
+
+### `device` (optional)
+
+The device path of the disk. Points to the disk device in the host. It is recommended to use stable paths, such as the ones under `/dev/disk/by-path/` or [WWNs](https://en.wikipedia.org/wiki/World_Wide_Name).
+
+| Characteristic | Value    |
+| -------------- | -------- |
+| Type           | `string` |
+
+### `selector` (optional)
+
+Optional strategy for selecting a disk from the host inventory.
+
+| Characteristic | Value                             |
+| -------------- | --------------------------------- |
+| Type           | `DiskSelector`                    |
+| Link           | [DiskSelector](./DiskSelector.md) |
 

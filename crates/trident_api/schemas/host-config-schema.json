@@ -216,7 +216,6 @@
       "description": "Per disk configuration.",
       "type": "object",
       "required": [
-        "device",
         "id",
         "partitionTableType",
         "partitions"
@@ -252,6 +251,52 @@
           "items": {
             "$ref": "#/definitions/Partition"
           }
+        },
+        "selector": {
+          "description": "Optional strategy for selecting a disk from the host inventory.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/DiskSelector"
+            }
+          ],
+          "nullable": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "DiskSelectionStrategy": {
+      "description": "Available disk selection strategies.",
+      "oneOf": [
+        {
+          "description": "Select the smallest disk that fits the requested partitions.",
+          "type": "string",
+          "enum": [
+            "smallest-fit"
+          ]
+        },
+        {
+          "description": "Select the smallest disk in the current tier that fits.",
+          "type": "string",
+          "enum": [
+            "tiered-smallest-fit"
+          ]
+        }
+      ]
+    },
+    "DiskSelector": {
+      "description": "A strategy for selecting a disk from the host inventory.",
+      "type": "object",
+      "required": [
+        "strategy"
+      ],
+      "properties": {
+        "strategy": {
+          "description": "The disk selection strategy.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/DiskSelectionStrategy"
+            }
+          ]
         }
       },
       "additionalProperties": false
