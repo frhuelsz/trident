@@ -5,10 +5,9 @@ Maintained by `factory-analyst`.
 
 ## Conventions
 
-- `.github/copilot-instructions.md` is the authoritative guide to this repository's conventions:
-  Rust nits (imports, visibility, error handling, logging, tests, serde types, Cargo hygiene),
-  the crate map, "where does this code go", layering rules, code reuse, review etiquette and pull
-  request descriptions. Read the sections relevant to your role before acting.
+- `.github/copilot-instructions.md` contains pull request review guidance, not a Rust or
+  architecture conventions guide. For subsystem layout, consult the relevant crate README and
+  existing code and tests.
 - `AGENTS.md` files, where present in a directory, add local rules for that directory.
 
 ## Session limit
@@ -37,23 +36,26 @@ On a standard hosted runner with a cold build cache, `validate.sh all` takes abo
 give it a timeout of at least 25 minutes and the integration run at least twice the baseline.
 The `all` group runs format, Rust, Go, then Tailor and stops on the first failure (`set -e`).
 If it fails, run each validation group it did not reach separately so all groups are covered.
-Within Rust, `make test` also stops at the first failing command. If the workspace tests fail,
-run the unreached client check separately:
+Within Rust, `make test` also stops at the first failing command. If the workspace tests fail
+and this revision has the client crate, run the unreached client check separately:
 `cargo test --locked -p trident-client --all-features --no-fail-fast`.
+The validation script does not record per-step wall times; distinguish measured total time from
+component build times in baseline reports.
 
 Baseline observations to recheck, not assumed current failures:
 - Storage tests in `crates/trident/src/subsystems/storage/mod.rs` use a fixture disk path
   that may not exist on a runner. Missing it caused two tests to fail at base `8f3b28e`;
   compare the actual error and environment before classifying a failure.
-- At the same base, `TestUefiFallbackScriptMatchesLegacy` failed because the embedded script
-  in `tools/storm/e2e/scenario/uefi_fallback.go` differed from
-  `tests/e2e_tests/helpers/uefi_fallback_validation_script.txt`. This was a source/test
-  failure, not an environment limitation; recheck it on each baseline.
+- At base `c36cf27`, Go 1.25.14 vet rejected the `%w` directive in
+  `tools/storm/servicing/tests/update.go:252`. The targeted reproduction was
+  `cd tools && go test -mod=readonly ./storm/servicing/tests`. Compare the diagnostic and Go
+  version against the current baseline rather than assuming it still fails.
 Do not skip these tests; compare baseline and change results.
 
 Tailor (`tools/tailor/`) is a separate Cargo workspace with its own pinned toolchain
 (`tools/tailor/rust-toolchain.toml`); root-workspace Cargo commands and `make check` do not cover
-it. A coder or reviewer changing Tailor runs the Tailor lint row above, not only its tests:
+it. Some revisions do not contain Tailor; `validate.sh tailor` reports those as not applicable.
+A coder or reviewer changing Tailor runs the Tailor lint row above, not only its tests:
 `validate.sh tailor` fails on any fmt or clippy finding. Its CLI integration tests live in
 `tools/tailor/crates/tailor/tests/` and its dry-runs need no container daemon. The workspace
 reports four ignored live-network tests; a pass does not mean they ran. When probing mutations in
@@ -62,8 +64,7 @@ mutated artifacts after the copy was removed.
 
 ## Rules
 
-- Follow the "Pull request descriptions" section of `.github/copilot-instructions.md` for the
-  final pull request.
+- Follow `.github/pull_request_template.md` for the final pull request.
 - Documentation under `docs/` is part of the contract; when behaviour changes, update the
   documentation in the same change.
 - Do not modify generated API schema or documentation files by hand; regenerate them with
