@@ -41,6 +41,21 @@ Baseline observations to recheck, not assumed current failures:
   failure, not an environment limitation; recheck it on each baseline.
 Do not skip these tests; compare baseline and change results.
 
+## Tailor artifact naming
+
+Tailor is a separate Rust workspace in `tools/tailor`. For targeted CLI tests, run
+`cd tools/tailor && cargo test -p tailor --test cli <test name>` for recipe builds or
+`cd tools/tailor && cargo test -p tailor --test convert <test name>` for standalone conversion.
+These dry-run tests render invocations without a container daemon or network.
+
+Recipe artifact names come from `artifact_name` in
+`tools/tailor/crates/tailor-core/src/orchestrator.rs`; standalone default extensions also use
+`format_extension` in `tools/tailor/crates/tailor/src/run.rs`. The Image Customizer format token
+is a separate mapping in `tools/tailor/crates/tailor-config/src/types.rs`. When changing naming,
+check both entry points and unchanged-format controls. Standalone convert dry-run shows the
+staging artifact, not the final published path; test final output selection separately via
+`resolve_convert_output` in `run.rs`.
+
 ## Rules
 
 - Follow the "Pull request descriptions" section of `.github/copilot-instructions.md` for the
