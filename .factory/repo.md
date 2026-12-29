@@ -24,6 +24,7 @@ final_verification_until: 0.85  # re-verifying committed, reviewed work may stil
 | Purpose | Command |
 |---|---|
 | Targeted Rust tests (task loop) | `cargo test -p <crate> <module or test name>` |
+| Targeted `trident_api` tests | `cargo test --locked -p trident_api --all-features <module or test name>` |
 | Rust lint | `make check` |
 | Full source validation (integration test) | `scripts/cloud-agent/validate.sh all` |
 | Validation groups | `scripts/cloud-agent/validate.sh format`, `rust`, `go` or `tailor` |
@@ -37,9 +38,21 @@ On a standard hosted runner with a cold build cache, `validate.sh all` takes abo
 give it a timeout of at least 25 minutes and the integration run at least twice the baseline.
 The `all` group runs format, Rust, Go, then Tailor and stops on the first failure (`set -e`).
 If it fails, run each validation group it did not reach separately so all groups are covered.
-Within Rust, `make test` also stops at the first failing command. If the workspace tests fail,
-run the unreached client check separately:
-`cargo test --locked -p trident-client --all-features --no-fail-fast`.
+The validation script reports group output but not individual command durations. Use
+`time -p scripts/cloud-agent/validate.sh <group>` for group timing; if individual timings are
+required, time the relevant commands separately as well, without replacing full validation.
+For `trident_api`, targeted tests without `--all-features` failed to compile; its all-features
+command above passed.
+
+The Go group generates TLS fixtures but not Harpoon protobufs. If the generated Harpoon package
+is absent, prepare it with `cd tools && go generate pkg/harpoon/harpoon.go` before Go validation;
+this requires `protoc`, `protoc-gen-go` and `protoc-gen-go-grpc`. The generator is defined in
+`tools/pkg/harpoon/harpoon.go`.
+
+Check workspace membership before running a separate client check: `trident-client` is absent
+from the current root workspace (`Cargo.toml`). If present on another revision and required,
+run `cargo test --locked -p trident-client --all-features --no-fail-fast`; otherwise record it
+as not applicable.
 
 Baseline observations to recheck, not assumed current failures:
 - Storage tests in `crates/trident/src/subsystems/storage/mod.rs` use a fixture disk path
@@ -49,9 +62,11 @@ Baseline observations to recheck, not assumed current failures:
   in `tools/storm/e2e/scenario/uefi_fallback.go` differed from
   `tests/e2e_tests/helpers/uefi_fallback_validation_script.txt`. This was a source/test
   failure, not an environment limitation; recheck it on each baseline.
+- At base `2769f75`, Go validation after Harpoon generation failed on a formatting directive in
+  `tools/storm/servicing/tests/update.go`; compare the actual Go vet result with the baseline.
 Do not skip these tests; compare baseline and change results.
 
-Tailor (`tools/tailor/`) is a separate Cargo workspace with its own pinned toolchain
+When present, Tailor (`tools/tailor/`) is a separate Cargo workspace with its own pinned toolchain
 (`tools/tailor/rust-toolchain.toml`); root-workspace Cargo commands and `make check` do not cover
 it. A coder or reviewer changing Tailor runs the Tailor lint row above, not only its tests:
 `validate.sh tailor` fails on any fmt or clippy finding. Its CLI integration tests live in
