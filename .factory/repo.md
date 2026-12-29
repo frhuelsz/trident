@@ -30,6 +30,13 @@ final_verification_until: 0.85  # re-verifying committed, reviewed work may stil
 | Targeted Tailor tests (task loop) | `cd tools/tailor && cargo +1.98.1 test --locked -p <crate> [--test <target>] [<name>]` |
 | Tailor lint (task loop) | `cd tools/tailor && cargo +1.98.1 fmt --all --check && cargo +1.98.1 clippy --workspace --all-targets --locked -- -D warnings` |
 
+Rust's test harness treats `--exact` literally and requires the fully qualified test name.
+For example, select the UKI staging test with
+`cargo test -p trident engine::boot::uki::tests::test_copy_uki_to_esp_with_addon -- --exact`.
+An unmatched exact filter exits successfully while running zero tests, so check the output
+reports the intended test (or use `-- --list` to confirm the selector) before relying on a
+targeted result.
+
 `validate.sh` runs source-only validation that does not need virtual machine images. Tests that
 need images, hardware or the end-to-end environments cannot run in the factory; record the
 acceptance criteria that depend on them as `unverified (environment)` with what a human must run.
@@ -40,6 +47,10 @@ If it fails, run each validation group it did not reach separately so all groups
 Within Rust, `make test` also stops at the first failing command. If the workspace tests fail,
 run the unreached client check separately:
 `cargo test --locked -p trident-client --all-features --no-fail-fast`.
+The complete `cargo test -p trident --all-features --no-fail-fast` run includes environment-
+dependent functional tests as well as unit tests. Do not treat those failures as source
+regressions or skip them based on the test name alone: compare the complete failing-test list
+against the same command on the base revision, and report environment limitations separately.
 
 Baseline observations to recheck, not assumed current failures:
 - Storage tests in `crates/trident/src/subsystems/storage/mod.rs` use a fixture disk path
