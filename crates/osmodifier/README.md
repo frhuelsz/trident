@@ -85,9 +85,11 @@ parser handles this read-only use case without porting ~500 lines of tokenizer
 code.
 
 **Limitation:** This is not a general GRUB parser. It recognizes generated
-`menuentry` and `submenu` headers and closing braces, while
-ignoring braces in quoted text and braced variable expansions. Other shell
-syntax and arbitrary GRUB scripts are outside this read-only parser's scope.
+`menuentry` and `submenu` headers and brace-based closures, including inline
+closing braces and trailing comments. It ignores braces in quoted text and
+braced variable expansions, and keeps standalone shell brace pairs from
+closing a menuentry or submenu. Other shell syntax and arbitrary GRUB scripts
+are outside this read-only parser's scope.
 
 ### Inlined imagecustomizerlib logic
 

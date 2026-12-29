@@ -129,10 +129,9 @@ fn extract_quoted_title(after_menuentry: &str) -> Option<&str> {
 /// - Collects `linux` lines from non-recovery menuentries.
 /// - Returns all matches; caller decides whether to require exactly one.
 ///
-/// Only top-level menuentries are considered. Structural braces are recognized
-/// on menuentry/submenu headers and closing-brace lines;
-/// quoted title text and braced variable expansions do not affect the block
-/// stack.
+/// Only top-level menuentries are considered. Structural braces on
+/// menuentry/submenu headers and their closing braces determine block
+/// boundaries; quoted text, comments, and braced variable expansions do not.
 fn find_non_recovery_linux_lines(content: &str) -> Result<Vec<String>, Error> {
     #[derive(Clone, Copy)]
     enum BlockKind {
@@ -142,6 +141,7 @@ fn find_non_recovery_linux_lines(content: &str) -> Result<Vec<String>, Error> {
 
     struct Block {
         kind: BlockKind,
+        shell_depth: usize,
     }
 
     let mut blocks: Vec<Block> = Vec::new();
@@ -149,61 +149,69 @@ fn find_non_recovery_linux_lines(content: &str) -> Result<Vec<String>, Error> {
     let mut linux_lines = Vec::new();
 
     for line in content.lines() {
-        let keyword = match first_word(line) {
+        let (braces, code_end) = structural_braces(line);
+        let code = &line[..code_end];
+        let keyword = match first_word(code) {
             Some(w) => w,
             None => continue,
         };
 
-        if matches!(keyword, "menuentry" | "submenu") {
-            let (open_braces, close_braces) = structural_braces(line);
-            if open_braces > 0 {
-                let kind = if keyword == "submenu" {
-                    BlockKind::Submenu
-                } else {
-                    // Match recovery against the quoted title alone, as Go does.
-                    let after_keyword = line.trim_start().strip_prefix(keyword).unwrap_or("");
-                    let non_recovery = !extract_quoted_title(after_keyword)
-                        .is_some_and(|title| title.contains("recovery"));
-                    BlockKind::Menuentry { non_recovery }
-                };
-                blocks.push(Block { kind });
-            }
-            for _ in 0..close_braces {
-                blocks.pop();
-            }
-        } else if keyword == "linux"
+        let capture_linux = keyword == "linux"
             && matches!(
                 blocks.as_slice(),
                 [Block {
                     kind: BlockKind::Menuentry { non_recovery: true },
                     ..
                 }]
-            )
-        {
-            // Capture everything after the "linux" keyword.
-            let after_linux = line.trim_start().strip_prefix("linux").unwrap_or("").trim();
-            if !after_linux.is_empty() {
-                linux_lines.push(after_linux.to_string());
+            );
+        let header_opening = if matches!(keyword, "menuentry" | "submenu") {
+            braces.iter().find(|(_, brace)| *brace == '{').map(|b| b.0)
+        } else {
+            None
+        };
+        let trailing_closes = trailing_block_closes(code, &braces);
+        let mut linux_end = code.len();
+
+        for &(index, brace) in &braces {
+            if Some(index) == header_opening {
+                let kind = if keyword == "submenu" {
+                    BlockKind::Submenu
+                } else {
+                    // Match recovery against the quoted title alone, as Go does.
+                    let after_keyword = code.trim_start().strip_prefix(keyword).unwrap_or("");
+                    let non_recovery = !extract_quoted_title(after_keyword)
+                        .is_some_and(|title| title.contains("recovery"));
+                    BlockKind::Menuentry { non_recovery }
+                };
+                blocks.push(Block {
+                    kind,
+                    shell_depth: shell_braces,
+                });
+            } else if brace == '{' && is_brace_token(code, index) {
+                // Shell braces do not change GRUB nesting, but their matching
+                // closes must not be mistaken for GRUB block boundaries.
+                shell_braces += 1;
+            } else if brace == '}' && is_brace_token(code, index) {
+                let block_depth = blocks.last().map_or(0, |block| block.shell_depth);
+                if shell_braces > block_depth {
+                    shell_braces -= 1;
+                    if trailing_closes.contains(&index) {
+                        linux_end = linux_end.min(index);
+                    }
+                } else if trailing_closes.contains(&index) && blocks.pop().is_some() {
+                    linux_end = linux_end.min(index);
+                } else if blocks.is_empty() {
+                    shell_braces = shell_braces.saturating_sub(1);
+                }
             }
         }
 
-        if !matches!(keyword, "menuentry" | "submenu") {
-            let (open_braces, close_braces) = structural_braces(line);
-            if line.trim() == "{" {
-                shell_braces = shell_braces.saturating_add(open_braces);
-            }
-            if line.trim() == "}" {
-                for _ in 0..close_braces {
-                    if shell_braces > 0 {
-                        shell_braces -= 1;
-                    } else {
-                        blocks.pop();
-                    }
-                }
-            } else if close_braces > 0 && line.trim().ends_with('}') {
-                for _ in 0..close_braces {
-                    blocks.pop();
-                }
+        if capture_linux {
+            let after_linux = code.trim_start().strip_prefix("linux").unwrap_or("");
+            let linux_start = code.len() - after_linux.len();
+            let after_linux = code.get(linux_start..linux_end).unwrap_or("").trim();
+            if !after_linux.is_empty() {
+                linux_lines.push(after_linux.to_string());
             }
         }
     }
@@ -215,14 +223,15 @@ fn find_non_recovery_linux_lines(content: &str) -> Result<Vec<String>, Error> {
     Ok(linux_lines)
 }
 
-/// Count structural braces outside quoted text and `${...}` expansions.
-fn structural_braces(line: &str) -> (usize, usize) {
-    let mut chars = line.chars().peekable();
+/// Find structural brace positions and the end of code before any comment.
+/// Braces in quoted text and `${...}` expansions are ignored. An unquoted
+/// `#` starts a comment only at a token boundary, not in the middle of a word.
+fn structural_braces(line: &str) -> (Vec<(usize, char)>, usize) {
+    let mut chars = line.char_indices().peekable();
     let mut quote = None;
-    let mut open_braces = 0;
-    let mut close_braces = 0;
+    let mut braces = Vec::new();
 
-    while let Some(ch) = chars.next() {
+    while let Some((index, ch)) = chars.next() {
         if let Some(delimiter) = quote {
             if ch == '\\' {
                 chars.next();
@@ -233,22 +242,60 @@ fn structural_braces(line: &str) -> (usize, usize) {
         }
 
         match ch {
-            '\'' | '"' => quote = Some(ch),
-            '$' if chars.peek() == Some(&'{') => {
+            '\\' => {
                 chars.next();
-                for expansion_char in chars.by_ref() {
+            }
+            '\'' | '"' => quote = Some(ch),
+            '$' if chars.peek().is_some_and(|(_, next)| *next == '{') => {
+                chars.next();
+                for (_, expansion_char) in chars.by_ref() {
                     if expansion_char == '}' {
                         break;
                     }
                 }
             }
-            '{' => open_braces += 1,
-            '}' => close_braces += 1,
+            '#' if index == 0
+                || line[..index]
+                    .chars()
+                    .next_back()
+                    .is_some_and(char::is_whitespace) =>
+            {
+                return (braces, index);
+            }
+            '{' | '}' => braces.push((index, ch)),
             _ => {}
         }
     }
 
-    (open_braces, close_braces)
+    (braces, line.len())
+}
+
+/// Shell grouping braces are standalone tokens, not characters in words.
+fn is_brace_token(code: &str, index: usize) -> bool {
+    let is_boundary = |ch: char| ch.is_whitespace() || matches!(ch, '{' | '}' | ';');
+    code[..index].chars().next_back().is_none_or(is_boundary)
+        && code[index + 1..].chars().next().is_none_or(is_boundary)
+}
+
+/// Return the byte positions of a trailing run of structural block closers.
+/// The caller distinguishes shell-group closes from GRUB block closes.
+fn trailing_block_closes(code: &str, braces: &[(usize, char)]) -> Vec<usize> {
+    let last_non_whitespace = code.trim_end().len();
+    if last_non_whitespace == 0 {
+        return Vec::new();
+    }
+
+    let mut closers = Vec::new();
+    let mut suffix_start = last_non_whitespace;
+    for (index, brace) in braces.iter().rev() {
+        if *brace != '}' || !code[index + 1..suffix_start].trim().is_empty() {
+            break;
+        }
+        closers.push(*index);
+        suffix_start = *index;
+    }
+
+    closers
 }
 
 /// Run grub2-mkconfig to regenerate the GRUB configuration.
@@ -573,12 +620,146 @@ mod tests {
     }
 
     #[test]
+    fn test_multiple_top_level_linux_lines_remain_multiple_helper_matches() {
+        let grub_cfg = indoc::indoc! {r#"
+            menuentry 'Linux A' {
+                linux /boot/vmlinuz-a root=/dev/a
+            }
+            menuentry 'Linux B' {
+                linux /boot/vmlinuz-b root=/dev/b
+            }
+        "#};
+
+        let lines = find_non_recovery_linux_lines(grub_cfg).unwrap();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].contains("vmlinuz-a"));
+        assert!(lines[1].contains("vmlinuz-b"));
+
+        let error = extract_from_grub_cfg_str(grub_cfg).unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("expected 1 non-recovery linux line, found 2"));
+    }
+
+    #[test]
     fn test_closing_braces_do_not_require_matching_indentation() {
         let grub_cfg = indoc::indoc! {r#"
         menuentry 'Linux' {
             linux /boot/vmlinuz root=/dev/sda1
       }
             linux /boot/stray-vmlinuz root=/dev/stray
+        "#};
+
+        let lines = find_non_recovery_linux_lines(grub_cfg).unwrap();
+        assert_eq!(lines, vec!["/boot/vmlinuz root=/dev/sda1"]);
+    }
+
+    #[test]
+    fn test_inline_closing_brace_with_comment_is_not_captured_as_linux_argument() {
+        let grub_cfg = indoc::indoc! {r#"
+            menuentry 'Linux' {
+                linux /boot/vmlinuz root=/dev/sda1 } # close menuentry
+            linux /boot/stray-vmlinuz root=/dev/stray
+        "#};
+
+        let lines = find_non_recovery_linux_lines(grub_cfg).unwrap();
+        assert_eq!(lines, vec!["/boot/vmlinuz root=/dev/sda1"]);
+    }
+
+    #[test]
+    fn test_hash_inside_linux_argument_is_preserved_but_comment_is_not() {
+        let grub_cfg = indoc::indoc! {r#"
+            menuentry 'Linux' {
+                linux /boot/vmlinuz root=LABEL=foo#bar quiet # kernel note
+            }
+        "#};
+
+        let lines = find_non_recovery_linux_lines(grub_cfg).unwrap();
+        assert_eq!(lines, vec!["/boot/vmlinuz root=LABEL=foo#bar quiet"]);
+    }
+
+    #[test]
+    fn test_closing_brace_after_ordinary_command_closes_menuentry() {
+        let grub_cfg = indoc::indoc! {r#"
+            menuentry 'Linux' {
+                linux /boot/vmlinuz root=/dev/sda1
+                set value=true } # close after ordinary command
+            linux /boot/stray-vmlinuz root=/dev/stray
+        "#};
+
+        let lines = find_non_recovery_linux_lines(grub_cfg).unwrap();
+        assert_eq!(lines, vec!["/boot/vmlinuz root=/dev/sda1"]);
+    }
+
+    #[test]
+    fn test_arbitrary_shell_brace_pairs_do_not_close_menuentry() {
+        let grub_cfg = indoc::indoc! {r#"
+            menuentry 'Linux' {
+                echo shell-brace {
+                    echo nested {
+                    }
+                }
+                echo inline { text }
+                linux /boot/vmlinuz root=/dev/sda1
+            }
+            linux /boot/stray root=/dev/stray
+        "#};
+
+        let lines = find_non_recovery_linux_lines(grub_cfg).unwrap();
+        assert_eq!(lines, vec!["/boot/vmlinuz root=/dev/sda1"]);
+    }
+
+    #[test]
+    fn test_shell_groups_and_menuentry_closers_are_matched_independently() {
+        let grub_cfg = indoc::indoc! {r#"
+            function wrapper {
+                menuentry 'Linux' {
+                    echo shell-brace {
+                        linux /boot/vmlinuz root=/dev/sda1
+                    echo close } }
+                linux /boot/stray root=/dev/stray
+            }
+        "#};
+
+        let lines = find_non_recovery_linux_lines(grub_cfg).unwrap();
+        assert_eq!(lines, vec!["/boot/vmlinuz root=/dev/sda1"]);
+    }
+
+    #[test]
+    fn test_shell_brace_characters_in_words_and_escapes_are_not_groups() {
+        let grub_cfg = indoc::indoc! {r#"
+            menuentry 'Linux' {
+                echo word{ word} \{ \}
+                linux /boot/vmlinuz root=/dev/sda1 token=value}
+            }
+            linux /boot/stray root=/dev/stray
+        "#};
+
+        let lines = find_non_recovery_linux_lines(grub_cfg).unwrap();
+        assert_eq!(lines, vec!["/boot/vmlinuz root=/dev/sda1 token=value}"]);
+    }
+
+    #[test]
+    fn test_inline_shell_and_menuentry_closers_are_not_linux_arguments() {
+        let grub_cfg = indoc::indoc! {r#"
+            menuentry 'Linux' {
+                echo shell-brace {
+                    linux /boot/vmlinuz root=/dev/sda1 } }
+            linux /boot/stray root=/dev/stray
+        "#};
+
+        let lines = find_non_recovery_linux_lines(grub_cfg).unwrap();
+        assert_eq!(lines, vec!["/boot/vmlinuz root=/dev/sda1"]);
+    }
+
+    #[test]
+    fn test_same_line_empty_menuentry_closure_does_not_leak_block_state() {
+        let grub_cfg = indoc::indoc! {r#"
+            menuentry 'Empty' {} # closed on header line
+            linux /boot/stray-vmlinuz root=/dev/stray
+            menuentry 'Linux' {
+                linux /boot/vmlinuz root=/dev/sda1
+            }
         "#};
 
         let lines = find_non_recovery_linux_lines(grub_cfg).unwrap();
