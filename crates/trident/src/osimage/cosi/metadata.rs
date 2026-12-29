@@ -122,6 +122,33 @@ pub(crate) struct CosiMetadata {
     /// Compression information.
     #[serde(default)]
     pub compression: Option<CompressionInfo>,
+
+    /// Optional bundled system and configuration extension images.
+    #[serde(default)]
+    pub extensions: Option<Extensions>,
+}
+
+#[derive(Debug, Deserialize, Clone, Eq, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Extensions {
+    #[serde(default)]
+    pub sysexts: Vec<ExtensionImage>,
+
+    #[serde(default)]
+    pub confexts: Vec<ExtensionImage>,
+}
+
+#[derive(Debug, Deserialize, Clone, Eq, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ExtensionImage {
+    pub id: String,
+
+    pub image: ImageFile,
+
+    pub uncompressed_sha384: Sha384Hash,
+
+    #[serde(default)]
+    pub path: Option<PathBuf>,
 }
 
 impl CosiMetadata {
@@ -532,13 +559,151 @@ pub(crate) struct CompressionInfo {
 mod tests {
     use super::*;
 
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     use serde_json::{json, Value};
 
     use crate::engine::EngineContext;
 
     const SAMPLE_SHA384: &str = "1d0f284efe3edea4b9ca3bd514fa134b17eae361ccc7a1eefeff801b9bd6604e01f21f6bf249ef030599f0c218f2ba8c";
+
+    #[test]
+    fn test_cosi_extensions_deserialization() {
+        let metadata: CosiMetadata = serde_json::from_value(json!({
+            "version": "1.3",
+            "osArch": "amd64",
+            "osRelease": "ID=test",
+            "images": [],
+            "unknownTopLevelField": true,
+            "extensions": {
+                "unknownExtensionsField": true,
+                "sysexts": [{
+                    "id": "node-tools",
+                    "image": {
+                        "path": "images/extensions/node-tools.raw.zst",
+                        "compressedSize": 4096,
+                        "uncompressedSize": 16384,
+                        "sha384": SAMPLE_SHA384,
+                        "unknownImageField": true
+                    },
+                    "uncompressedSha384": SAMPLE_SHA384,
+                    "unknownExtensionField": true
+                }],
+                "confexts": [{
+                    "id": "node-defaults",
+                    "image": {
+                        "path": "images/extensions/node-defaults.raw.zst",
+                        "compressedSize": 1024,
+                        "uncompressedSize": 8192,
+                        "sha384": SAMPLE_SHA384
+                    },
+                    "uncompressedSha384": SAMPLE_SHA384,
+                    "path": "/var/lib/confexts/node-defaults.raw"
+                }]
+            }
+        }))
+        .unwrap();
+
+        let extensions = metadata.extensions.unwrap();
+        assert_eq!(extensions.sysexts.len(), 1);
+        let sysext = &extensions.sysexts[0];
+        assert_eq!(sysext.id, "node-tools");
+        assert_eq!(
+            sysext.image.path,
+            PathBuf::from("images/extensions/node-tools.raw.zst")
+        );
+        assert_eq!(sysext.image.compressed_size, 4096);
+        assert_eq!(sysext.image.uncompressed_size, 16384);
+        assert_eq!(sysext.image.sha384, Sha384Hash::from(SAMPLE_SHA384));
+        assert_eq!(sysext.uncompressed_sha384, Sha384Hash::from(SAMPLE_SHA384));
+        assert_eq!(sysext.path, None);
+
+        assert_eq!(extensions.confexts.len(), 1);
+        let confext = &extensions.confexts[0];
+        assert_eq!(confext.id, "node-defaults");
+        assert_eq!(
+            confext.image.path,
+            PathBuf::from("images/extensions/node-defaults.raw.zst")
+        );
+        assert_eq!(confext.image.compressed_size, 1024);
+        assert_eq!(confext.image.uncompressed_size, 8192);
+        assert_eq!(confext.image.sha384, Sha384Hash::from(SAMPLE_SHA384));
+        assert_eq!(confext.uncompressed_sha384, Sha384Hash::from(SAMPLE_SHA384));
+        assert_eq!(
+            confext.path,
+            Some(PathBuf::from("/var/lib/confexts/node-defaults.raw"))
+        );
+    }
+
+    #[test]
+    fn test_cosi_extensions_absent_and_empty() {
+        fn metadata_with_extensions(extensions: Option<Value>) -> CosiMetadata {
+            let mut value = json!({
+                "version": "1.3",
+                "osArch": "amd64",
+                "osRelease": "ID=test",
+                "images": []
+            });
+            if let Some(extensions) = extensions {
+                value["extensions"] = extensions;
+            }
+            serde_json::from_value(value).unwrap()
+        }
+
+        assert_eq!(metadata_with_extensions(None).extensions, None);
+
+        let empty = metadata_with_extensions(Some(json!({})))
+            .extensions
+            .unwrap();
+        assert!(empty.sysexts.is_empty());
+        assert!(empty.confexts.is_empty());
+
+        let empty_lists = metadata_with_extensions(Some(json!({
+            "sysexts": [],
+            "confexts": []
+        })))
+        .extensions
+        .unwrap();
+        assert!(empty_lists.sysexts.is_empty());
+        assert!(empty_lists.confexts.is_empty());
+    }
+
+    #[test]
+    fn test_cosi_extensions_required_fields_and_sha384() {
+        let mut entry = json!({
+            "id": "node-tools",
+            "image": {
+                "path": "images/extensions/node-tools.raw.zst",
+                "compressedSize": 4096,
+                "uncompressedSize": 16384,
+                "sha384": SAMPLE_SHA384
+            },
+            "uncompressedSha384": SAMPLE_SHA384
+        });
+
+        for field in ["id", "image", "uncompressedSha384"] {
+            let mut invalid = entry.clone();
+            invalid.as_object_mut().unwrap().remove(field);
+            let value = json!({
+                "version": "1.3",
+                "osArch": "amd64",
+                "osRelease": "ID=test",
+                "images": [],
+                "extensions": { "sysexts": [invalid] }
+            });
+            serde_json::from_value::<CosiMetadata>(value).unwrap_err();
+        }
+
+        entry["uncompressedSha384"] = json!("not-a-sha384");
+        let value = json!({
+            "version": "1.3",
+            "osArch": "amd64",
+            "osRelease": "ID=test",
+            "images": [],
+            "extensions": { "sysexts": [entry] }
+        });
+        serde_json::from_value::<CosiMetadata>(value).unwrap_err();
+    }
 
     #[test]
     fn test_metadata_version_deserialization() {
@@ -673,6 +838,7 @@ mod tests {
             bootloader: None,
             disk: None,
             compression: Default::default(),
+            extensions: None,
         };
 
         // No images
@@ -745,6 +911,7 @@ mod tests {
             bootloader: None,
             disk: None,
             compression: Default::default(),
+            extensions: None,
         };
 
         // No images
