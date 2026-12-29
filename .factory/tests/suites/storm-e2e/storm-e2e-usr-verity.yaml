@@ -11,14 +11,14 @@ description: >-
   dm-verity protected /usr, Secure Boot with the image signing
   certificate, A/B update. Sibling: usr-verity-raid.
 run: |
-  .factory/tests/prepare-recipe-inputs.sh azl3 amd64
-  sudo bin/tailor --manifest tests/images/tailor/tailor.yaml build usrverity -s arch=amd64,distro=azl3,runtime=host,scenario=base --output-dir artifacts/test-image --clones 2
-  # Drop derived update aliases (v3 and later) from earlier runs; storm keeps existing ones.
-  sudo rm -f artifacts/test-image/usrverity_v*.cosi
-  mv artifacts/test-image/usrverity_amd64_base_host_azl3_cosi_clone0.cosi artifacts/test-image/usrverity.cosi
-  mv artifacts/test-image/usrverity_amd64_base_host_azl3_cosi_clone1.cosi artifacts/test-image/usrverity_v2.cosi
-  cp artifacts/test-image/usrverity_amd64_base_host_azl3_cosi.ca_cert.pem artifacts/test-image/ca_cert.pem
-  bin/storm-trident run usr-verity_vm-host -- --iso artifacts/trident-installer_amd64_base_host_azl3_iso.iso --signing-cert artifacts/test-image/ca_cert.pem
+  images=$(.factory/tests/prepare-storm-e2e.sh host)
+  sudo bin/tailor --manifest tests/images/tailor/tailor.yaml build usrverity -s arch=amd64,distro=azl3,runtime=host,scenario=base --output-dir "$images" --clones 2
+  # Storm keeps existing derived update aliases (v3 and later), so drop any from earlier runs.
+  sudo rm -f "$images"/usrverity_v*.cosi
+  sudo mv "$images/usrverity_amd64_base_host_azl3_cosi_clone0.cosi" "$images/usrverity.cosi"
+  sudo mv "$images/usrverity_amd64_base_host_azl3_cosi_clone1.cosi" "$images/usrverity_v2.cosi"
+  cp "$images/usrverity_amd64_base_host_azl3_cosi.ca_cert.pem" "$images/ca_cert.pem"
+  bin/storm-trident run usr-verity_vm-host -- --iso artifacts/trident-installer_amd64_base_host_azl3_iso.iso --signing-cert "$images/ca_cert.pem" --test-image-dir "$images"
 pipeline: ".pipelines/templates/stages/testing_e2e/test_execution_template.yml: Testing"
 requires: [rust, go, docker, root, kvm, libvirt, vm-image, network]
 minutes: 50

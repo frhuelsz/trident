@@ -257,7 +257,7 @@ def structural_errors(cat: dict) -> list[str]:
             if s not in seen["suite"]:
                 errors.append(f"{where}: unknown suite '{s}'")
 
-    for s in cat.get("always") or []:
+    for s in str_list("catalog", cat, "always"):
         if s not in seen["suite"]:
             errors.append(f"always: unknown suite '{s}'")
     return errors
@@ -600,11 +600,13 @@ def self_test() -> int:
             bad["suites"][1]["requires"] = None
             bad["areas"][0]["paths"] = "**"
             bad["rules"][0]["must"] = "unit"
+            bad["always"] = None
             errs = "\n".join(structural_errors(bad))
             for needle in (
                 "'requires' must be a list of non-empty strings",
                 "'paths' must be a list of non-empty strings",
                 "'must' must be a list of non-empty strings",
+                "'always' must be a list of non-empty strings",
             ):
                 self.assertIn(needle, errs)
 

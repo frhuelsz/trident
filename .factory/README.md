@@ -17,6 +17,7 @@ at the end of each factory job, and its changes ride on that job's pull request.
 | `roles/<role>.md` | Optional extra instructions for one role: `supervisor`, `architect`, `coder`, `quality`, `tester` or `analyst`. |
 | `tests/catalog.yaml` | Test-impact catalog: the test suites, the code areas they cover and which suites a change in each area needs (format and selector: skill `factory-tests`). Optional. |
 | `tests/suites/`, `tests/areas/` | One file per suite and per area, grouped in subdirectories; referenced by the rules in `tests/catalog.yaml`. |
+| `tests/prepare-storm-e2e.sh` | Builds what a storm e2e suite needs (RPMs, binaries, recipe inputs, base installer ISO and optionally the regular test images) so each suite runs on its own; prints the test-image directory. |
 | `tests/prepare-recipe-inputs.sh` | Stages the image-recipe inputs (RPMs, override directories, SSH key, RCP assets) that the image-building suites call before building. |
 | `knowledge/<topic>.md` | Durable, verified knowledge that helps the factory work here: subsystem notes, test harness tips, slow or flaky checks, environment limits. |
 

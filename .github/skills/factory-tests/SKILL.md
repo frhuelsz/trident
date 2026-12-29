@@ -61,9 +61,15 @@ python3 <skill>/select.py check                       # after editing the catalo
 ```
 
 `select` probes the environment unless `--capabilities a,b,c` is given. `vm-image`, `hardware`
-and `pipeline-only` cannot be detected; assert `vm-image` only after building the images the
-suite needs. The output lists every selected suite with its level (`must` or `should`), whether
-it can run here and what is missing, the reasons, the changed paths no area covers (`unmapped`),
+and `pipeline-only` cannot be detected, so `probe` never reports them. `vm-image` means the
+images a suite needs can be built or obtained here: where a suite's run commands build its own
+images, the environment has `vm-image` when it has the capabilities those builds need. Before
+the final selection, build or obtain the images (running the suites does this), then select again
+with `vm-image` in `--capabilities`; record a gap only for images that cannot be built or
+obtained, with the error that shows it.
+
+The output lists every selected suite with its level (`must` or `should`), whether it can run
+here and what is missing, the reasons, the changed paths no area covers (`unmapped`),
 and the must-run suites this environment cannot run (`blocking_gaps`).
 
 If the script cannot run (for example PyYAML is missing), apply the rules by hand from the
@@ -72,7 +78,9 @@ catalog and say so in your report.
 ## Rules for the factory
 
 - **Baseline (tester).** Run `probe` and record the capabilities in `baseline.md`. If the
-  environment can build the images some suites need, say so and how. Run on the base any `must`
+  environment can build the images some suites need, say so and how, and include `vm-image` in
+  the capabilities you select with; do not record a must suite as a gap just because its images
+  do not exist yet. Run on the base any `must`
   suite the change is likely to select; for each one that fails there, record the failing test ids,
   the reason, the command and the base commit, so integration can compare against it.
 - **Design (architect).** Run `select --paths` with the files the task plan will touch. Put the
