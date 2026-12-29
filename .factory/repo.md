@@ -60,6 +60,16 @@ it. A coder or reviewer changing Tailor runs the Tailor lint row above, not only
 reports four ignored live-network tests; a pass does not mean they ran. When probing mutations in
 a copy of the workspace, also give the copy its own `CARGO_TARGET_DIR`: a shared target kept
 mutated artifacts after the copy was removed.
+At a base revision with no `tools/tailor` workspace, report Tailor validation and Tailor-built
+image suites as unavailable rather than retrying or treating them as product failures.
+
+Known baseline failures to compare before classifying a validation regression:
+- Black can reject the factory's own `.github/skills/factory-tests/select.py`.
+- Go vet can reject `%w` used with `logrus.Errorf` in
+  `tools/storm/servicing/tests/update.go`.
+- The trident storage tests named in baseline logs require `/dev/sda`; the two tests in
+  `crates/trident/src/subsystems/storage/mod.rs` are environment failures when that fixture
+  device is absent.
 
 ## Rules
 
