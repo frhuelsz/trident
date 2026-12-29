@@ -5,10 +5,10 @@ Maintained by `factory-analyst`.
 
 ## Conventions
 
-- `.github/copilot-instructions.md` is the authoritative guide to this repository's conventions:
-  Rust nits (imports, visibility, error handling, logging, tests, serde types, Cargo hygiene),
-  the crate map, "where does this code go", layering rules, code reuse, review etiquette and pull
-  request descriptions. Read the sections relevant to your role before acting.
+- `.github/copilot-instructions.md` contains PR-review guidance, not a crate map or repository
+  architecture guide. Read it before review work. For placement and architecture, inspect
+  nearby modules, relevant docs under `docs/`, and `Cargo.toml`; do not assume an undocumented
+  repository-wide convention file.
 - `AGENTS.md` files, where present in a directory, add local rules for that directory.
 
 ## Session limit
@@ -34,6 +34,8 @@ final_verification_until: 0.85  # re-verifying committed, reviewed work may stil
 `validate.sh` runs source-only validation that does not need virtual machine images. Tests that
 need images, hardware or the end-to-end environments cannot run in the factory; record the
 acceptance criteria that depend on them as `unverified (environment)` with what a human must run.
+When a validation package or workspace is absent from the checked revision, record that subject
+as `N/A` with the absence confirmed by the command; do not report it as passed.
 On a standard hosted runner with a cold build cache, `validate.sh all` takes about 11 minutes;
 give it a timeout of at least 25 minutes and the integration run at least twice the baseline.
 The `all` group runs format, Rust, Go, then Tailor and stops on the first failure (`set -e`).
@@ -63,8 +65,8 @@ mutated artifacts after the copy was removed.
 
 ## Rules
 
-- Follow the "Pull request descriptions" section of `.github/copilot-instructions.md` for the
-  final pull request.
+- Follow the final pull request requirements recorded in the job status/spec and the factory
+  protocol for the final pull request.
 - Documentation under `docs/` is part of the contract; when behaviour changes, update the
   documentation in the same change.
 - Do not modify generated API schema or documentation files by hand; regenerate them with
