@@ -155,3 +155,9 @@ for the health check failure.
 
 The failures will also be reported in the Trident Host Status `lastError`
 field.
+
+When Trident recovers from an A/B health-check failure or a failed commit, the
+original rejection cause remains persisted in Host Status `lastError` while
+recovery is running and after recovery completes, including when the host
+returns to the `Provisioned` state. You can retrieve it with
+`trident get last-error`.

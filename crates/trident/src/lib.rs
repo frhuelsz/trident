@@ -300,7 +300,7 @@ impl Trident {
         Ok(())
     }
 
-    /// Records operation errors, preserving the original A/B validation error if recovery fails.
+    /// Records operation errors while preserving the original A/B validation error through recovery.
     fn execute_and_record_error<F, T>(
         &mut self,
         datastore: &mut DataStore,
@@ -309,27 +309,30 @@ impl Trident {
     where
         F: FnOnce(&mut DataStore) -> Result<T, TridentError>,
     {
-        // Preserve the original candidate rejection across failed recovery attempts.
+        // Preserve the original candidate rejection throughout recovery.
         debug!(
             "Execute and record error with servicing state: {:?} and last error: {:?}",
             datastore.host_status().servicing_state,
             datastore.host_status().last_error
         );
-        let last_error_to_preserve = if matches!(
+        let preserve_last_error = matches!(
             datastore.host_status().servicing_state,
             ServicingState::AbUpdateHealthCheckFailed | ServicingState::CommitFailed
-        ) {
+        );
+        let last_error_to_preserve = if preserve_last_error {
             datastore.host_status().last_error.clone()
         } else {
             None
         };
 
-        datastore.with_host_status(|host_status| {
-            if let Some(e) = host_status.last_error.take() {
-                warn!("Previously encountered error: {e:?}");
-                info!("Clearing last error");
-            }
-        })?;
+        if !preserve_last_error {
+            datastore.with_host_status(|host_status| {
+                if let Some(e) = host_status.last_error.take() {
+                    warn!("Previously encountered error: {e:?}");
+                    info!("Clearing last error");
+                }
+            })?;
+        }
 
         match f(datastore) {
             Ok(t) => Ok(t),
@@ -994,8 +997,8 @@ mod tests {
             ServicingState::AbUpdateHealthCheckFailed,
         ] {
             let directory = TempDir::new().unwrap();
-            let mut datastore =
-                DataStore::open_or_create(&directory.path().join("datastore.sqlite")).unwrap();
+            let datastore_path = directory.path().join("datastore.sqlite");
+            let mut datastore = DataStore::open_or_create(&datastore_path).unwrap();
             let original_error = serde_yaml::to_value(TridentError::new(
                 ServicingError::ValidateAbActiveEfiLoader {
                     expected_slot: "AZLB".into(),
@@ -1017,6 +1020,11 @@ mod tests {
 
             let error = trident
                 .execute_and_record_error(&mut datastore, |_| {
+                    let reopened = DataStore::open(&datastore_path).unwrap();
+                    assert_eq!(
+                        reopened.host_status().last_error.as_ref(),
+                        Some(&original_error)
+                    );
                     Err::<(), _>(TridentError::new(InternalError::SerializeError))
                 })
                 .unwrap_err();
@@ -1025,11 +1033,288 @@ mod tests {
                 &ErrorKind::Internal(InternalError::SerializeError)
             );
             assert_eq!(
-                datastore.host_status().last_error.as_ref(),
+                DataStore::open(&datastore_path)
+                    .unwrap()
+                    .host_status()
+                    .last_error
+                    .as_ref(),
                 Some(&original_error)
             );
             assert_eq!(datastore.host_status().servicing_state, state);
         }
+    }
+
+    #[test]
+    fn successful_recovery_preserves_original_validation_error() {
+        for state in [
+            ServicingState::CommitFailed,
+            ServicingState::AbUpdateHealthCheckFailed,
+        ] {
+            let directory = TempDir::new().unwrap();
+            let datastore_path = directory.path().join("datastore.sqlite");
+            let mut datastore = DataStore::open_or_create(&datastore_path).unwrap();
+            let original_error = serde_yaml::to_value(TridentError::new(
+                ServicingError::ValidateAbActiveEfiLoader {
+                    expected_slot: "AZLB".into(),
+                    observed_slot: Some("AZLA".into()),
+                },
+            ))
+            .unwrap();
+            datastore
+                .with_host_status(|status| {
+                    status.servicing_state = state;
+                    status.last_error = Some(original_error.clone());
+                })
+                .unwrap();
+            let mut trident = Trident {
+                host_config: None,
+                orchestrator: None,
+                is_stream_image: false,
+            };
+
+            trident
+                .execute_and_record_error(&mut datastore, |datastore| {
+                    datastore
+                        .with_host_status(|status| {
+                            status.servicing_state = ServicingState::Provisioned;
+                        })
+                        .unwrap();
+                    let reopened = DataStore::open(&datastore_path).unwrap();
+                    assert_eq!(
+                        reopened.host_status().last_error.as_ref(),
+                        Some(&original_error)
+                    );
+                    Ok(())
+                })
+                .unwrap();
+
+            let reopened = DataStore::open(&datastore_path).unwrap();
+            assert_eq!(
+                reopened.host_status().last_error.as_ref(),
+                Some(&original_error)
+            );
+            assert_eq!(
+                reopened.host_status().servicing_state,
+                ServicingState::Provisioned
+            );
+        }
+    }
+
+    #[test]
+    fn failed_recovery_after_provisioned_transition_preserves_original_validation_error() {
+        for state in [
+            ServicingState::CommitFailed,
+            ServicingState::AbUpdateHealthCheckFailed,
+        ] {
+            let directory = TempDir::new().unwrap();
+            let datastore_path = directory.path().join("datastore.sqlite");
+            let mut datastore = DataStore::open_or_create(&datastore_path).unwrap();
+            let original_error = serde_yaml::to_value(TridentError::new(
+                ServicingError::ValidateAbActiveEfiLoader {
+                    expected_slot: "AZLB".into(),
+                    observed_slot: Some("AZLA".into()),
+                },
+            ))
+            .unwrap();
+            datastore
+                .with_host_status(|status| {
+                    status.servicing_state = state;
+                    status.last_error = Some(original_error.clone());
+                })
+                .unwrap();
+            let mut trident = Trident {
+                host_config: None,
+                orchestrator: None,
+                is_stream_image: false,
+            };
+
+            let error = trident
+                .execute_and_record_error(&mut datastore, |datastore| {
+                    let during_recovery = DataStore::open(&datastore_path).unwrap();
+                    assert_eq!(
+                        during_recovery.host_status().last_error.as_ref(),
+                        Some(&original_error)
+                    );
+
+                    datastore
+                        .with_host_status(|status| {
+                            status.servicing_state = ServicingState::Provisioned;
+                        })
+                        .unwrap();
+                    let after_transition = DataStore::open(&datastore_path).unwrap();
+                    assert_eq!(
+                        after_transition.host_status().last_error.as_ref(),
+                        Some(&original_error)
+                    );
+
+                    Err::<(), _>(TridentError::new(InternalError::SerializeError))
+                })
+                .unwrap_err();
+            assert_eq!(
+                error.kind(),
+                &ErrorKind::Internal(InternalError::SerializeError)
+            );
+
+            let reopened = DataStore::open(&datastore_path).unwrap();
+            assert_eq!(
+                reopened.host_status().last_error.as_ref(),
+                Some(&original_error)
+            );
+            assert_eq!(
+                reopened.host_status().servicing_state,
+                ServicingState::Provisioned
+            );
+        }
+    }
+
+    #[test]
+    fn recovery_without_original_error_retains_success_and_records_failure() {
+        for state in [
+            ServicingState::CommitFailed,
+            ServicingState::AbUpdateHealthCheckFailed,
+        ] {
+            for should_fail in [false, true] {
+                let directory = TempDir::new().unwrap();
+                let datastore_path = directory.path().join("datastore.sqlite");
+                let mut datastore = DataStore::open_or_create(&datastore_path).unwrap();
+                datastore
+                    .with_host_status(|status| status.servicing_state = state)
+                    .unwrap();
+                let mut trident = Trident {
+                    host_config: None,
+                    orchestrator: None,
+                    is_stream_image: false,
+                };
+                let operation_error = TridentError::new(InternalError::SerializeError);
+                let expected_error = serde_yaml::to_value(&operation_error).unwrap();
+
+                let result = trident.execute_and_record_error(&mut datastore, |datastore| {
+                    let before_transition = DataStore::open(&datastore_path).unwrap();
+                    assert_eq!(before_transition.host_status().last_error, None);
+
+                    datastore
+                        .with_host_status(|status| {
+                            status.servicing_state = ServicingState::Provisioned;
+                        })
+                        .unwrap();
+                    let after_transition = DataStore::open(&datastore_path).unwrap();
+                    assert_eq!(after_transition.host_status().last_error, None);
+
+                    if should_fail {
+                        Err(operation_error)
+                    } else {
+                        Ok(())
+                    }
+                });
+
+                if should_fail {
+                    assert_eq!(
+                        result.unwrap_err().kind(),
+                        &ErrorKind::Internal(InternalError::SerializeError)
+                    );
+                    assert_eq!(
+                        DataStore::open(&datastore_path)
+                            .unwrap()
+                            .host_status()
+                            .last_error
+                            .as_ref(),
+                        Some(&expected_error)
+                    );
+                } else {
+                    result.unwrap();
+                    assert_eq!(
+                        DataStore::open(&datastore_path)
+                            .unwrap()
+                            .host_status()
+                            .last_error,
+                        None
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ordinary_operation_clears_previous_error_before_running() {
+        let directory = TempDir::new().unwrap();
+        let datastore_path = directory.path().join("datastore.sqlite");
+        let mut datastore = DataStore::open_or_create(&datastore_path).unwrap();
+        let original_error = serde_yaml::to_value(TridentError::new(
+            ServicingError::ValidateAbActiveEfiLoader {
+                expected_slot: "AZLB".into(),
+                observed_slot: Some("AZLA".into()),
+            },
+        ))
+        .unwrap();
+        datastore
+            .with_host_status(|status| {
+                status.servicing_state = ServicingState::Provisioned;
+                status.last_error = Some(original_error);
+            })
+            .unwrap();
+        let mut trident = Trident {
+            host_config: None,
+            orchestrator: None,
+            is_stream_image: false,
+        };
+
+        trident
+            .execute_and_record_error(&mut datastore, |_| {
+                let reopened = DataStore::open(&datastore_path).unwrap();
+                assert_eq!(reopened.host_status().last_error, None);
+                Ok(())
+            })
+            .unwrap();
+
+        let reopened = DataStore::open(&datastore_path).unwrap();
+        assert_eq!(reopened.host_status().last_error, None);
+    }
+
+    #[test]
+    fn ordinary_operation_failure_records_new_error_after_clearing_old_error() {
+        let directory = TempDir::new().unwrap();
+        let datastore_path = directory.path().join("datastore.sqlite");
+        let mut datastore = DataStore::open_or_create(&datastore_path).unwrap();
+        let old_error = serde_yaml::to_value(TridentError::new(
+            ServicingError::ValidateAbActiveEfiLoader {
+                expected_slot: "AZLB".into(),
+                observed_slot: Some("AZLA".into()),
+            },
+        ))
+        .unwrap();
+        datastore
+            .with_host_status(|status| {
+                status.servicing_state = ServicingState::Provisioned;
+                status.last_error = Some(old_error);
+            })
+            .unwrap();
+        let mut trident = Trident {
+            host_config: None,
+            orchestrator: None,
+            is_stream_image: false,
+        };
+        let operation_error = TridentError::new(InternalError::SerializeError);
+        let expected_error = serde_yaml::to_value(&operation_error).unwrap();
+
+        let error = trident
+            .execute_and_record_error(&mut datastore, |_| {
+                let reopened = DataStore::open(&datastore_path).unwrap();
+                assert_eq!(reopened.host_status().last_error, None);
+                Err::<(), _>(operation_error)
+            })
+            .unwrap_err();
+        assert_eq!(
+            error.kind(),
+            &ErrorKind::Internal(InternalError::SerializeError)
+        );
+        assert_eq!(
+            DataStore::open(&datastore_path)
+                .unwrap()
+                .host_status()
+                .last_error
+                .as_ref(),
+            Some(&expected_error)
+        );
     }
 
     #[test]
