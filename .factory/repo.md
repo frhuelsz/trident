@@ -37,9 +37,17 @@ On a standard hosted runner with a cold build cache, `validate.sh all` takes abo
 give it a timeout of at least 25 minutes and the integration run at least twice the baseline.
 The `all` group runs format, Rust, Go, then Tailor and stops on the first failure (`set -e`).
 If it fails, run each validation group it did not reach separately so all groups are covered.
+Before running the Go group on a clean checkout, generate the ignored Harpoon protobuf package if
+it is absent: `cd tools && go generate ./pkg/harpoon`. This generator is declared in
+`tools/pkg/harpoon/harpoon.go`; `validate.sh` generates TLS certificates but does not generate
+Harpoon protobufs. The generator requires `protoc` and the Go protobuf plugins to be available.
 Within Rust, `make test` also stops at the first failing command. If the workspace tests fail,
 run the unreached client check separately:
 `cargo test --locked -p trident-client --all-features --no-fail-fast`.
+The targeted API crate test command needs all features in this checkout:
+`cargo test -p trident_api --all-features`. Plain `cargo test -p trident_api` fails to compile
+optional test dependencies on the base as well as on changes, so do not treat that failure alone
+as a regression.
 
 Baseline observations to recheck, not assumed current failures:
 - Storage tests in `crates/trident/src/subsystems/storage/mod.rs` use a fixture disk path
