@@ -835,6 +835,31 @@ mod tests {
     }
 
     #[test]
+    fn baremetal_image_keeps_its_format_and_uses_a_cosi_artifact_for_both_operations() {
+        for operation in [Operation::Customize, Operation::Convert] {
+            let mut cell = sample_cell(
+                operation,
+                BaseSource::Path {
+                    path: "/base.vhdx".into(),
+                    arch: None,
+                },
+            );
+            cell.output.format = OutputFormat::BaremetalImage;
+            cell.slug = CellSlug("sample_amd64_baremetal-image".to_owned());
+            let context = sample_context();
+
+            let args = build_ic_args(&cell, &context).unwrap();
+
+            assert!(args.windows(2).any(|pair| {
+                pair == [FLAG_OUTPUT_IMAGE_FORMAT, "baremetal-image"]
+            }));
+            assert!(args.windows(2).any(|pair| {
+                pair == [FLAG_OUTPUT_IMAGE_FILE, "/host/out/sample_amd64_baremetal-image.cosi"]
+            }));
+        }
+    }
+
+    #[test]
     fn run_command_carries_the_docker_prelude() {
         let cell = sample_cell(
             Operation::Customize,

@@ -19,7 +19,10 @@ outputs:
 | `iso` | `.iso` |
 | `pxe-dir` | directory named as the cell slug |
 | `pxe-tar` | `.tar.gz` |
-| `baremetal-image` | `.raw` |
+| `baremetal-image` | `.cosi` |
+
+`baremetal-image` artifacts use the `.cosi` filename extension; the Image Customizer format
+remains `baremetal-image`.
 
 Optional output fields:
 

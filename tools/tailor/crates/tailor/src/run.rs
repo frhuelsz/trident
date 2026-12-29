@@ -1324,23 +1324,12 @@ async fn convert(args: &ConvertArgs, engine: &EngineOverride) -> Result<(), AppE
         }
     };
 
-    // Default the output beside the input (its name with the target extension); an explicit `-o` is
-    // resolved against the current directory.
-    let default_name = format!(
-        "{}.{}",
-        input
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("converted"),
-        format_extension(args.to)
-    );
+    // Default the output beside the input; an explicit `-o` is resolved against the current
+    // directory. Use the same artifact naming rule as recipe builds.
+    let final_output = convert_output_path(&input, &cwd, args.to, args.output.as_deref());
     let input_parent = input
         .parent()
         .map_or_else(|| cwd.clone(), Path::to_path_buf);
-    let final_output = match &args.output {
-        Some(path) => tailor_config::absolutize(path, &cwd),
-        None => input_parent.join(&default_name),
-    };
     let output_parent = final_output
         .parent()
         .map_or_else(|| cwd.clone(), Path::to_path_buf);
@@ -1463,18 +1452,23 @@ async fn convert(args: &ConvertArgs, engine: &EngineOverride) -> Result<(), AppE
     Ok(())
 }
 
-/// The output-file extension for a format (mirrors [`artifact_name`]); `convert` never produces the
-/// directory/`pxe` forms, so every convert format has a real extension.
-fn format_extension(format: OutputFormat) -> &'static str {
-    match format {
-        OutputFormat::Cosi => "cosi",
-        OutputFormat::Vhd | OutputFormat::VhdFixed => "vhd",
-        OutputFormat::Vhdx => "vhdx",
-        OutputFormat::Qcow2 => "qcow2",
-        OutputFormat::Raw | OutputFormat::BaremetalImage => "raw",
-        OutputFormat::Iso => "iso",
-        OutputFormat::PxeTar => "tar.gz",
-        OutputFormat::PxeDir => "",
+/// Select the final destination for workspace-free convert, preserving the explicit `-o` path and
+/// otherwise using the canonical recipe artifact name beside the input.
+fn convert_output_path(
+    input: &Path,
+    cwd: &Path,
+    format: OutputFormat,
+    output: Option<&Path>,
+) -> PathBuf {
+    if let Some(path) = output {
+        tailor_config::absolutize(path, cwd)
+    } else {
+        let stem = input
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("converted");
+        let input_parent = input.parent().unwrap_or(cwd);
+        input_parent.join(core::artifact_name(stem, format))
     }
 }
 
@@ -2866,6 +2860,17 @@ mod tests {
         testing::{FakeExecutor, FakeResolver},
     };
     use tokio_util::sync::CancellationToken;
+
+    #[test]
+    fn convert_output_path_preserves_an_explicit_destination() {
+        let cwd = Path::new("/workspace");
+        let output = Path::new("out/disk.img");
+
+        assert_eq!(
+            convert_output_path(Path::new("/images/disk.vhdx"), cwd, OutputFormat::BaremetalImage, Some(output)),
+            PathBuf::from("/workspace/out/disk.img")
+        );
+    }
 
     #[derive(Debug, Clone, Default)]
     struct MockRuntime {

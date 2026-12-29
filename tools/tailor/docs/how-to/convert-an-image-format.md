@@ -8,10 +8,14 @@ via the same janitor as `tailor build`).
 ```bash
 tailor convert ./disk.qcow2 --to raw
 # → ./disk.raw
+
+tailor convert ./disk.vhdx --to baremetal-image
+# → ./disk.cosi
 ```
 
 By default the output is written **beside the input**, with the target format's extension. Use `-o`
-to choose a path (its parent directories are created as needed):
+to choose a path (its parent directories are created as needed). The `baremetal-image` target
+produces a COSI artifact named with the `.cosi` extension.
 
 ```bash
 tailor convert ./disk.vhdx --to vhd-fixed -o ./out/gallery.vhd

@@ -905,11 +905,11 @@ pub fn output_slug(slug: &str, clone_index: Option<u32>) -> String {
 /// artifact tailor publishes when `compression:` is set.
 pub fn artifact_name(slug: &str, format: OutputFormat) -> String {
     let extension = match format {
-        OutputFormat::Cosi => "cosi",
+        OutputFormat::Cosi | OutputFormat::BaremetalImage => "cosi",
         OutputFormat::Vhd | OutputFormat::VhdFixed => "vhd",
         OutputFormat::Vhdx => "vhdx",
         OutputFormat::Qcow2 => "qcow2",
-        OutputFormat::Raw | OutputFormat::BaremetalImage => "raw",
+        OutputFormat::Raw => "raw",
         OutputFormat::Iso => "iso",
         OutputFormat::PxeTar => "tar.gz",
         OutputFormat::PxeDir => return slug.to_owned(),
@@ -986,6 +986,26 @@ mod tests {
         assert_eq!(
             published_artifact_name("img_amd64_raw", OutputFormat::Raw, Some(Compression::Zstd)),
             "img_amd64_raw.raw.zst"
+        );
+        assert_eq!(
+            artifact_name("img_amd64_baremetal-image", OutputFormat::BaremetalImage),
+            "img_amd64_baremetal-image.cosi"
+        );
+        assert_eq!(
+            published_artifact_name(
+                "img_amd64_baremetal-image",
+                OutputFormat::BaremetalImage,
+                Some(Compression::Zstd)
+            ),
+            "img_amd64_baremetal-image.cosi.zst"
+        );
+        assert_eq!(
+            artifact_name("img_amd64_cosi", OutputFormat::Cosi),
+            "img_amd64_cosi.cosi"
+        );
+        assert_eq!(
+            artifact_name("img_amd64_raw", OutputFormat::Raw),
+            "img_amd64_raw.raw"
         );
     }
 
