@@ -302,6 +302,181 @@ async fn load_client_config(config: &KubernetesConfig) -> Result<Config, Error> 
 mod tests {
     use super::*;
 
+    use std::io::Write;
+
+    use indoc::formatdoc;
+    use tempfile::NamedTempFile;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+        sync::oneshot,
+        time::timeout,
+    };
+
+    const TEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+    fn kubeconfig_with_proxy(
+        api_url: &str,
+        proxy_url: Option<&str>,
+    ) -> (NamedTempFile, KubernetesConfig) {
+        let proxy_line = proxy_url
+            .map(|proxy| format!("proxy-url: {proxy}"))
+            .unwrap_or_default();
+        let kubeconfig = formatdoc! {r#"
+            apiVersion: v1
+            kind: Config
+            current-context: test
+            contexts:
+            - name: test
+              context:
+                cluster: test
+            clusters:
+            - name: test
+              cluster:
+                server: {api_url}
+                {proxy_line}
+        "#};
+
+        let mut file = NamedTempFile::new().expect("failed to create kubeconfig tempfile");
+        file.write_all(kubeconfig.as_bytes())
+            .expect("failed to write kubeconfig tempfile");
+        file.flush().expect("failed to flush kubeconfig tempfile");
+
+        let config = KubernetesConfig {
+            kubeconfig: file.path().to_path_buf(),
+            ..Default::default()
+        };
+        (file, config)
+    }
+
+    #[tokio::test]
+    async fn load_client_config_preserves_http_proxy_url() {
+        let (_file, config) =
+            kubeconfig_with_proxy("https://127.0.0.1:6443", Some("http://127.0.0.1:18080"));
+
+        let client_config = load_client_config(&config)
+            .await
+            .expect("proxy kubeconfig should load");
+
+        assert_eq!(
+            client_config.proxy_url.as_ref().map(ToString::to_string),
+            Some("http://127.0.0.1:18080/".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn node_client_constructs_with_unreachable_configured_proxy() {
+        let (_file, config) =
+            kubeconfig_with_proxy("https://127.0.0.1:1", Some("http://127.0.0.1:1"));
+
+        NodeClient::new(&config)
+            .await
+            .expect("client construction should not require a listening proxy or API server");
+    }
+
+    #[tokio::test]
+    async fn node_request_reaches_configured_proxy_as_connect() {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("failed to bind local HTTP proxy");
+        let proxy_addr = listener
+            .local_addr()
+            .expect("failed to read local HTTP proxy address");
+        let (connect_tx, connect_rx) = oneshot::channel();
+
+        let proxy_task = tokio::spawn(async move {
+            let (mut stream, _) = timeout(TEST_TIMEOUT, listener.accept())
+                .await
+                .expect("timed out waiting for proxy connection")
+                .expect("failed to accept proxy connection");
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n") {
+                let mut chunk = [0u8; 128];
+                let read = timeout(TEST_TIMEOUT, stream.read(&mut chunk))
+                    .await
+                    .expect("timed out reading proxy request")
+                    .expect("failed to read proxy request");
+                assert_ne!(
+                    read, 0,
+                    "proxy connection closed before request line terminator"
+                );
+                request.extend_from_slice(&chunk[..read]);
+                assert!(
+                    request.len() <= 4096,
+                    "proxy request line exceeded test buffer"
+                );
+            }
+            let request = String::from_utf8_lossy(&request);
+            let connect_line = request.lines().next().unwrap().to_string();
+            connect_tx.send(connect_line).unwrap();
+            timeout(
+                TEST_TIMEOUT,
+                stream.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n"),
+            )
+            .await
+            .expect("timed out sending proxy response")
+            .expect("failed to send proxy response");
+        });
+
+        let proxy_url = format!("http://{proxy_addr}");
+        let (_file, config) = kubeconfig_with_proxy("https://127.0.0.1:6443", Some(&proxy_url));
+        let client = NodeClient::new(&config)
+            .await
+            .expect("client construction should succeed");
+
+        let request_result = timeout(TEST_TIMEOUT, client.get_node("test")).await;
+
+        let connect_line = timeout(TEST_TIMEOUT, connect_rx)
+            .await
+            .expect("local proxy did not observe an HTTP request")
+            .expect("proxy task dropped the CONNECT line");
+        timeout(TEST_TIMEOUT, proxy_task)
+            .await
+            .expect("proxy task did not finish")
+            .expect("proxy task failed");
+        assert_eq!(
+            connect_line, "CONNECT 127.0.0.1:6443 HTTP/1.1",
+            "Kubernetes API requests must use the configured HTTP proxy"
+        );
+        assert!(
+            request_result.is_ok(),
+            "configured proxy request should finish within the test timeout"
+        );
+    }
+
+    #[tokio::test]
+    async fn no_proxy_request_reaches_local_api_directly() {
+        let mut server = mockito::Server::new_async().await;
+        let node_mock = server
+            .mock("GET", "/api/v1/nodes/test")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"kind":"Node","apiVersion":"v1","metadata":{"name":"test"}}"#)
+            .expect(1)
+            .create_async()
+            .await;
+
+        let api_url = server.url();
+        let (_file, config) = kubeconfig_with_proxy(&api_url, None);
+        let client_config = load_client_config(&config)
+            .await
+            .expect("no-proxy kubeconfig should load");
+        assert!(
+            client_config.proxy_url.is_none(),
+            "no-proxy kubeconfig must not retain a proxy URL"
+        );
+        let client = NodeClient::new(&config)
+            .await
+            .expect("no-proxy client construction should succeed");
+
+        let node = client
+            .get_node("test")
+            .await
+            .expect("no-proxy node request should reach the local API");
+        assert_eq!(node.metadata.name.as_deref(), Some("test"));
+        node_mock.assert_async().await;
+    }
+
     fn error_response(code: u16) -> ErrorResponse {
         ErrorResponse {
             status: "Failure".to_string(),

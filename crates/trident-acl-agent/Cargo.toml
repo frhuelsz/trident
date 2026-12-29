@@ -18,7 +18,7 @@ hostname = { workspace = true }
 humantime = { workspace = true }
 hex = { workspace = true }
 k8s-openapi = { workspace = true }
-kube = { workspace = true }
+kube = { workspace = true, features = ["http-proxy"] }
 log = { workspace = true }
 openssl = { workspace = true }
 quick-xml = { workspace = true, features = ["serialize"] }
