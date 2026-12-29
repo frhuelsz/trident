@@ -222,12 +222,32 @@ fn read_umask() -> Result<u32, Error> {
 /// need the original SELinux context should run `restorecon` after this
 /// function returns.
 pub fn atomic_write_file(path: &Path, content: &str) -> Result<(), Error> {
+    atomic_write_file_inner(path, content.as_bytes(), None)
+}
+
+/// Atomically replace `path` with `content`, applying the provided permissions.
+///
+/// Existing ownership is preserved when the destination already exists. The
+/// provided permissions take precedence over the destination's permissions.
+pub fn atomic_write_file_with_permissions(
+    path: &Path,
+    content: &[u8],
+    permissions: &Permissions,
+) -> Result<(), Error> {
+    atomic_write_file_inner(path, content, Some(permissions))
+}
+
+fn atomic_write_file_inner(
+    path: &Path,
+    content: &[u8],
+    explicit_permissions: Option<&Permissions>,
+) -> Result<(), Error> {
     let parent = path.parent().context("Cannot determine parent directory")?;
 
     let mut tmp = NamedTempFile::new_in(parent)
         .with_context(|| format!("Failed to create temp file in '{}'", parent.display()))?;
 
-    tmp.write_all(content.as_bytes())
+    tmp.write_all(content)
         .with_context(|| format!("Failed to write temp file for '{}'", path.display()))?;
 
     tmp.flush()
@@ -240,8 +260,9 @@ pub fn atomic_write_file(path: &Path, content: &str) -> Result<(), Error> {
         .sync_all()
         .with_context(|| format!("Failed to fsync temp file for '{}'", path.display()))?;
 
-    // Preserve ownership and permissions from the original file, or apply
-    // 0666 & !umask for new files to match fs::write / open(O_CREAT) behavior.
+    // Preserve existing ownership. Permissions are either explicitly
+    // supplied, inherited from the existing destination, or derived from the
+    // process umask for a new file to match fs::write / open(O_CREAT).
     match fs::metadata(path) {
         Ok(metadata) => {
             unistd::fchown(
@@ -256,7 +277,10 @@ pub fn atomic_write_file(path: &Path, content: &str) -> Result<(), Error> {
                 )
             })?;
 
-            fs::set_permissions(tmp.path(), metadata.permissions()).with_context(|| {
+            let permissions = explicit_permissions
+                .cloned()
+                .unwrap_or_else(|| metadata.permissions());
+            fs::set_permissions(tmp.path(), permissions).with_context(|| {
                 format!(
                     "Failed to set permissions on temp file for '{}'",
                     path.display()
@@ -264,16 +288,27 @@ pub fn atomic_write_file(path: &Path, content: &str) -> Result<(), Error> {
             })?;
         }
         Err(e) if e.kind() == ErrorKind::NotFound => {
-            // New file: apply 0666 masked by the process umask, matching
-            // fs::write / open(O_CREAT, 0666) behavior. Read umask from
-            // /proc/self/status to avoid the thread-unsafe umask(2) dance.
-            let mode = 0o666 & !read_umask()?;
-            fs::set_permissions(tmp.path(), Permissions::from_mode(mode)).with_context(|| {
-                format!(
-                    "Failed to set default permissions on temp file for '{}'",
-                    path.display()
-                )
-            })?;
+            if let Some(permissions) = explicit_permissions {
+                fs::set_permissions(tmp.path(), permissions.clone()).with_context(|| {
+                    format!(
+                        "Failed to set permissions on temp file for '{}'",
+                        path.display()
+                    )
+                })?;
+            } else {
+                // New file: apply 0666 masked by the process umask, matching
+                // fs::write / open(O_CREAT, 0666) behavior. Read umask from
+                // /proc/self/status to avoid the thread-unsafe umask(2) dance.
+                let mode = 0o666 & !read_umask()?;
+                fs::set_permissions(tmp.path(), Permissions::from_mode(mode)).with_context(
+                    || {
+                        format!(
+                            "Failed to set default permissions on temp file for '{}'",
+                            path.display()
+                        )
+                    },
+                )?;
+            }
         }
         Err(e) => {
             return Err(
@@ -510,5 +545,38 @@ mod tests {
         atomic_write_file(&path, "").unwrap();
 
         assert_eq!(fs::read_to_string(&path).unwrap(), "");
+    }
+
+    #[test]
+    fn test_atomic_write_bytes_with_explicit_permissions() {
+        let tmp = tempdir().unwrap();
+        let path = tmp.path().join("binary.conf");
+        fs::write(&path, "old content").unwrap();
+        fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
+
+        let content = [0x00, 0x7f, 0xff];
+        let permissions = Permissions::from_mode(0o444);
+        atomic_write_file_with_permissions(&path, &content, &permissions).unwrap();
+
+        assert_eq!(fs::read(&path).unwrap(), content);
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o444
+        );
+    }
+
+    #[test]
+    fn test_atomic_write_bytes_with_explicit_permissions_creates_file() {
+        let tmp = tempdir().unwrap();
+        let path = tmp.path().join("new_binary.conf");
+        let permissions = Permissions::from_mode(0o444);
+
+        atomic_write_file_with_permissions(&path, b"new content", &permissions).unwrap();
+
+        assert_eq!(fs::read(&path).unwrap(), b"new content");
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o444
+        );
     }
 }
