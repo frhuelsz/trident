@@ -94,6 +94,10 @@ this protocol; everything else applies unchanged.
   section included, in the repository's pull request template rather than as a checklist, and
   its final report ends with that same description in a section headed
   `Pull request description (use verbatim)`, so the main agent can publish it unchanged.
+  The runtime may still rewrite the description from the pull request template when the session
+  ends, so the evidence must not live only there: the body of the job's last commit message
+  carries the validation table (baseline and change result per check) and the list of
+  acceptance criteria with their status.
 - **Clean working tree at the end.** A runtime may commit whatever is left in the working tree
   when the session ends, under a generic message. Before the final report the supervisor runs
   `git status`. The analyst's declared `files` are part of the job's delivery: commit them with
