@@ -199,7 +199,7 @@ impl Cosi {
 
         let next_header = self.entries.next_entry_offset();
 
-        let mut reader = self
+        let reader = self
             .reader
             .reader()
             .context("Failed to create COSI archive reader")?;
@@ -210,8 +210,7 @@ impl Cosi {
             path.as_ref().display()
         );
 
-        reader
-            .seek(SeekFrom::Start(next_header))
+        let reader = OffsetReader::new(reader, next_header)
             .with_context(|| format!("Failed to seek to position {}", next_header))?;
 
         let mut archive = Archive::new(reader);
@@ -220,7 +219,7 @@ impl Cosi {
             .context("Failed to read COSI entries")?
         {
             let (entry_path, entry) = entry.context("Failed to read COSI entry")?;
-            self.entries.register(&entry_path, entry);
+            self.entries.register(&entry_path, entry)?;
             if entry_path == path.as_ref() {
                 return self
                     .reader
@@ -385,13 +384,59 @@ fn read_entries_until_file<R: Read + Seek>(
     let mut entries = CosiEntries::default();
     for entry in read_entries(&mut Archive::new(cosi_reader))? {
         let (path, entry) = entry?;
-        entries.register(&path, entry);
+        entries.register(&path, entry)?;
         if path == file_name.as_ref() {
             break;
         }
     }
 
     Ok(entries)
+}
+
+/// Presents a reader positioned at an archive offset as a reader whose origin
+/// is that offset. This keeps tar's seek positions relative to the scanned
+/// archive section while entry offsets are adjusted by `read_entries_with_offset`.
+struct OffsetReader<R> {
+    reader: R,
+    offset: u64,
+}
+
+impl<R: Read> Read for OffsetReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.reader.read(buf)
+    }
+}
+
+impl<R: Seek> OffsetReader<R> {
+    fn new(mut reader: R, offset: u64) -> io::Result<Self> {
+        reader.seek(SeekFrom::Start(offset))?;
+        Ok(Self { reader, offset })
+    }
+
+    fn relative_position(&self, absolute_position: u64) -> io::Result<u64> {
+        absolute_position.checked_sub(self.offset).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "seek moved before the archive section origin",
+            )
+        })
+    }
+}
+
+impl<R: Seek> Seek for OffsetReader<R> {
+    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+        let absolute_position = match position {
+            SeekFrom::Start(position) => {
+                let position = self.offset.checked_add(position).ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidInput, "seek position overflow")
+                })?;
+                self.reader.seek(SeekFrom::Start(position))?
+            }
+            SeekFrom::Current(offset) => self.reader.seek(SeekFrom::Current(offset))?,
+            SeekFrom::End(offset) => self.reader.seek(SeekFrom::End(offset))?,
+        };
+        self.relative_position(absolute_position)
+    }
 }
 
 /// Iterate over entries from the given COSI tar archive.
@@ -578,6 +623,23 @@ mod tests {
         // Finish the archive, retrieve inner Vec.
         archive.finish().unwrap();
         archive.into_inner().unwrap()
+    }
+
+    #[test]
+    fn test_read_entries_until_file_duplicate_path() {
+        let tarball = generate_test_tarball(
+            [
+                ("duplicate.txt", b"first".as_slice()),
+                ("duplicate.txt", b"second".as_slice()),
+                ("stop.txt", b"stop".as_slice()),
+            ]
+            .into_iter(),
+        );
+
+        let err = read_entries_until_file("stop.txt", Cursor::new(tarball)).unwrap_err();
+        let message = format!("{err:#}");
+        assert!(message.contains("Found multiple entries in COSI file with path"));
+        assert!(message.contains(&format!("{:?}", Path::new("duplicate.txt"))));
     }
 
     /// Generate a sample COSI v1.0 metadata file from the given entries.
@@ -1067,7 +1129,7 @@ mod tests {
                 offset: data.position(),
                 size: file_data.len() as u64,
             };
-            entries.register(&filename, entry);
+            entries.register(&filename, entry).unwrap();
 
             data.write_all(file_data.as_bytes()).unwrap();
 
@@ -1361,7 +1423,7 @@ mod tests {
             let mut archive = Archive::new(Cursor::new(&tarball));
             for entry in read_entries(&mut archive).unwrap() {
                 let (path, entry) = entry.unwrap();
-                entries.register(&path, entry);
+                entries.register(&path, entry).unwrap();
                 // Only cache the first file.
                 if path == Path::new("file_a.txt") {
                     break;
@@ -1439,6 +1501,149 @@ mod tests {
                 err_msg
             );
         }
+    }
+
+    #[test]
+    fn test_get_file_reader_duplicate_lazy_entry() {
+        let tarball = generate_test_tarball(
+            [
+                ("duplicate.txt", b"first".as_slice()),
+                ("duplicate.txt", b"second".as_slice()),
+                ("requested.txt", b"requested".as_slice()),
+            ]
+            .into_iter(),
+        );
+
+        let mut temp_file = NamedTempFile::new().unwrap();
+        temp_file.write_all(&tarball).unwrap();
+        let url = Url::from_file_path(temp_file.path()).unwrap();
+        let reader = FileReader::new(&url, Duration::from_secs(5)).unwrap();
+
+        let mut cosi = Cosi {
+            source: url,
+            metadata: CosiMetadata {
+                version: KnownMetadataVersion::V1_0.as_version(),
+                id: Some(Uuid::new_v4()),
+                os_arch: SystemArchitecture::Amd64,
+                os_release: OsRelease::default(),
+                os_packages: None,
+                images: vec![],
+                bootloader: None,
+                disk: None,
+                compression: Default::default(),
+            },
+            reader,
+            metadata_sha384: Sha384Hash::from("0".repeat(96)),
+            entries: CosiEntries::default(),
+            gpt: None,
+        };
+
+        let result = cosi.get_file_reader("requested.txt");
+        let Err(err) = result else {
+            panic!("expected duplicate COSI entry to fail lazy lookup");
+        };
+        let message = format!("{err:#}");
+        assert!(message.contains("Found multiple entries in COSI file with path"));
+        assert!(message.contains(&format!("{:?}", Path::new("duplicate.txt"))));
+    }
+
+    #[test]
+    fn test_get_file_reader_duplicate_after_cosi_new() {
+        let requested_data = b"requested";
+        let requested_hash = format!("{:x}", Sha384::digest(requested_data));
+        let metadata = generate_sample_metadata_v1_0(
+            [(
+                "requested.txt",
+                requested_data.len() as u64,
+                requested_hash.as_str(),
+            )]
+            .into_iter(),
+        );
+        let tarball = generate_test_tarball(
+            [
+                (COSI_METADATA_PATH, metadata.as_bytes()),
+                ("duplicate.txt", b"first".as_slice()),
+                ("duplicate.txt", b"second".as_slice()),
+                ("requested.txt", requested_data.as_slice()),
+            ]
+            .into_iter(),
+        );
+
+        let mut temp_file = NamedTempFile::new().unwrap();
+        temp_file.write_all(&tarball).unwrap();
+        let url = Url::from_file_path(temp_file.path()).unwrap();
+        let mut cosi = Cosi::new(
+            &OsImage {
+                url,
+                sha384: ImageSha384::Ignored,
+            },
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        assert!(cosi.entries.next_entry_offset() > 0);
+
+        let result = cosi.get_file_reader("requested.txt");
+        let Err(err) = result else {
+            panic!("expected duplicate COSI entry to fail lazy lookup after Cosi::new");
+        };
+        let message = format!("{err:#}");
+        assert!(message.contains("Found multiple entries in COSI file with path"));
+        assert!(message.contains(&format!("{:?}", Path::new("duplicate.txt"))));
+    }
+
+    #[test]
+    fn test_get_file_reader_after_cosi_new_skips_multiple_members() {
+        let large_data = vec![b'L'; 1300];
+        let middle_data = b"middle member";
+        let requested_data = b"requested member";
+        let requested_hash = format!("{:x}", Sha384::digest(requested_data));
+        let metadata = generate_sample_metadata_v1_0(
+            [(
+                "requested.txt",
+                requested_data.len() as u64,
+                requested_hash.as_str(),
+            )]
+            .into_iter(),
+        );
+        let tarball = generate_test_tarball(
+            [
+                (COSI_METADATA_PATH, metadata.as_bytes()),
+                ("large.bin", large_data.as_slice()),
+                ("middle.txt", middle_data.as_slice()),
+                ("requested.txt", requested_data.as_slice()),
+            ]
+            .into_iter(),
+        );
+
+        let mut temp_file = NamedTempFile::new().unwrap();
+        temp_file.write_all(&tarball).unwrap();
+        let url = Url::from_file_path(temp_file.path()).unwrap();
+        let mut cosi = Cosi::new(
+            &OsImage {
+                url,
+                sha384: ImageSha384::Ignored,
+            },
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let next_header = cosi.entries.next_entry_offset();
+        assert!(next_header > 0);
+
+        let mut requested_reader = cosi.get_file_reader("requested.txt").unwrap();
+        let mut requested_contents = Vec::new();
+        requested_reader
+            .read_to_end(&mut requested_contents)
+            .unwrap();
+        assert_eq!(requested_contents, requested_data);
+
+        let large_entry = cosi.entries.get("large.bin").unwrap();
+        assert_eq!(large_entry.offset, next_header + 512);
+        assert_eq!(large_entry.size, large_data.len() as u64);
+
+        let mut cached_reader = cosi.get_file_reader("large.bin").unwrap();
+        let mut cached_contents = Vec::new();
+        cached_reader.read_to_end(&mut cached_contents).unwrap();
+        assert_eq!(cached_contents, large_data);
     }
 
     /// Tests [`Cosi::stream_image`] and [`Cosi::get_file_data`] for reading compressed images.
