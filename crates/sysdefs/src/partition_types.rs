@@ -363,6 +363,31 @@ mod tests {
     use strum::IntoEnumIterator;
 
     use super::*;
+
+    #[test]
+    fn signature_partition_names_and_uuid_roundtrips() {
+        for (dpt, name, uuid) in [
+            (
+                DiscoverablePartitionType::UsrVeritySig,
+                "usr-verity-sig",
+                "e7bb33fb-06cf-4e81-8273-e543b413e2e2",
+            ),
+            (
+                DiscoverablePartitionType::UsrAmd64VeritySig,
+                "usr-x86-64-verity-sig",
+                "e7bb33fb-06cf-4e81-8273-e543b413e2e2",
+            ),
+            (
+                DiscoverablePartitionType::UsrArm64VeritySig,
+                "usr-arm64-verity-sig",
+                "c23ce4ff-44bd-4b00-b2d4-b41b3419e02a",
+            ),
+        ] {
+            assert_eq!(dpt.name(), name);
+            assert_eq!(DiscoverablePartitionType::try_from_str(name).unwrap(), dpt);
+            assert_eq!(dpt.to_uuid().hyphenated().to_string(), uuid);
+        }
+    }
     #[test]
     fn test_repart_types() {
         // Iterate over all partition types and check that the round-trip is ok

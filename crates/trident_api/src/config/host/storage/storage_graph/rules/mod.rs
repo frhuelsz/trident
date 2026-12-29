@@ -528,6 +528,7 @@ impl PartitionType {
             Self::Tmp => AllowBlockList::new_allow(["/var/tmp"]),
             Self::Usr => AllowBlockList::new_allow(["/usr"]),
             Self::UsrVerity => AllowBlockList::None,
+            Self::UsrVeritySig => AllowBlockList::None,
             Self::Var => AllowBlockList::new_allow(["/var"]),
             Self::Xbootldr => AllowBlockList::new_allow(["/boot"]),
             Self::Unknown(_) => AllowBlockList::Any,
@@ -587,5 +588,19 @@ impl BlkDevReferrerKind {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn usr_verity_signature_has_no_mountpoints_or_verity() {
+        assert!(matches!(
+            PartitionType::UsrVeritySig.valid_mountpoints(),
+            AllowBlockList::None
+        ));
+        assert_eq!(PartitionType::UsrVeritySig.to_verity(), None);
     }
 }
