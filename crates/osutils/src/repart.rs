@@ -107,7 +107,7 @@ impl RepartPartitionEntry {
         repart_config.set(
             repart_partition_section,
             "Type",
-            Some(self.partition_type.to_str().into()),
+            Some(self.partition_type.to_name_or_uuid()),
         );
 
         // While set() accepts an Option<String>, we don't want to pass it on directly, because when
@@ -338,7 +338,7 @@ impl SystemdRepartInvoker {
                             "Failed to write systemd-repart config ({}) for partition #{} of type {}",
                             path.display(),
                             index,
-                            partition_entry.partition_type.to_str()
+                            partition_entry.partition_type.to_name_or_uuid()
                         )
                     })?;
 
@@ -588,6 +588,17 @@ mod tests {
                 size_min_bytes: None,
                 size_max_bytes: None,
             },
+            RepartPartitionEntry {
+                id: "test4".to_owned(),
+                partition_type: DiscoverablePartitionType::Unknown(
+                    Uuid::parse_str("123e4567-e89b-12d3-a456-426614174000")
+                        .expect("Failed to parse UUID"),
+                ),
+                label: None,
+                uuid: None,
+                size_min_bytes: None,
+                size_max_bytes: None,
+            },
         ];
 
         let repart_root = tempfile::tempdir()
@@ -628,9 +639,15 @@ mod tests {
                     "Wrong filename"
                 );
 
+                let expected_type = match index {
+                    0 | 1 => "esp",
+                    2 => "linux-generic",
+                    3 => "123e4567-e89b-12d3-a456-426614174000",
+                    _ => unreachable!("Unexpected partition index"),
+                };
                 assert_eq!(
                     ini.get("Partition", "Type").unwrap(),
-                    partition.partition_type.to_str(),
+                    expected_type,
                     "Type mismatch in {}",
                     filename.to_string_lossy()
                 );
@@ -699,6 +716,33 @@ mod tests {
                 }
             },
         );
+    }
+
+    #[test]
+    fn test_generate_config_write_error_reports_unknown_partition_uuid() {
+        let partition_uuid = Uuid::parse_str("123e4567-e89b-12d3-a456-426614174000").unwrap();
+        let partitions = vec![RepartPartitionEntry {
+            id: "custom".to_owned(),
+            partition_type: DiscoverablePartitionType::Unknown(partition_uuid),
+            label: None,
+            uuid: None,
+            size_min_bytes: None,
+            size_max_bytes: None,
+        }];
+        let repart_root = tempfile::tempdir()
+            .expect("Failed to create temporary directory for systemd-repart files");
+        std::fs::create_dir(repart_root.path().join("000.conf"))
+            .expect("Failed to create directory at config file path");
+
+        let error = SystemdRepartInvoker::new("/dev/null", RepartEmptyMode::Force)
+            .with_partition_entries(partitions)
+            .generate_config(repart_root.path())
+            .expect_err("Expected writing a config over a directory to fail");
+        let error_chain = format!("{error:#}");
+
+        assert!(error_chain.contains("Failed to write systemd-repart config"));
+        assert!(error_chain.contains("123e4567-e89b-12d3-a456-426614174000"));
+        assert!(!error_chain.contains("type unknown"));
     }
 
     #[test]

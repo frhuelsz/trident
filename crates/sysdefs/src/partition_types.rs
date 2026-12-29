@@ -133,7 +133,7 @@ impl DiscoverablePartitionType {
         }
     }
 
-    pub fn to_str(&self) -> &'static str {
+    pub fn name(&self) -> &'static str {
         match self {
             DiscoverablePartitionType::Esp => "esp",
             DiscoverablePartitionType::Xbootldr => "xbootldr",
@@ -170,6 +170,15 @@ impl DiscoverablePartitionType {
 
             // Unknown type
             DiscoverablePartitionType::Unknown(_) => "unknown",
+        }
+    }
+
+    /// Returns the partition type name or UUID in the format expected by tools
+    /// that accept either value.
+    pub fn to_name_or_uuid(&self) -> String {
+        match self {
+            Self::Unknown(uuid) => uuid.hyphenated().to_string(),
+            _ => self.name().to_owned(),
         }
     }
 
@@ -350,7 +359,7 @@ mod tests {
                 partition_type.resolve(), // We need to resolve aliases
                 partition_type_from_uuid,
                 "Round-trip failed for partition type {}",
-                partition_type.to_str()
+                partition_type.name()
             );
         }
     }
@@ -370,14 +379,94 @@ mod tests {
     #[test]
     fn test_name_roundtrip() {
         for partition_type in DiscoverablePartitionType::iter().filter(|pt| !pt.is_unknown()) {
-            let name = partition_type.to_str();
+            let name = partition_type.name();
             let partition_type_from_name = DiscoverablePartitionType::try_from_str(name).unwrap();
             assert_eq!(
                 partition_type, // We need to resolve aliases
                 partition_type_from_name,
                 "Round-trip failed for partition type {}",
-                partition_type.to_str()
+                partition_type.name()
             );
         }
+    }
+
+    #[test]
+    fn test_name() {
+        let names = [
+            (DiscoverablePartitionType::Esp, "esp"),
+            (DiscoverablePartitionType::Xbootldr, "xbootldr"),
+            (DiscoverablePartitionType::Swap, "swap"),
+            (DiscoverablePartitionType::Home, "home"),
+            (DiscoverablePartitionType::Srv, "srv"),
+            (DiscoverablePartitionType::Var, "var"),
+            (DiscoverablePartitionType::Tmp, "tmp"),
+            (DiscoverablePartitionType::LinuxGeneric, "linux-generic"),
+            (DiscoverablePartitionType::Root, "root"),
+            (DiscoverablePartitionType::RootVerity, "root-verity"),
+            (DiscoverablePartitionType::RootVeritySig, "root-verity-sig"),
+            (DiscoverablePartitionType::Usr, "usr"),
+            (DiscoverablePartitionType::UsrVerity, "usr-verity"),
+            (DiscoverablePartitionType::UsrVeritySig, "usr-verity-sig"),
+            (DiscoverablePartitionType::RootAmd64, "root-x86-64"),
+            (
+                DiscoverablePartitionType::RootAmd64Verity,
+                "root-x86-64-verity",
+            ),
+            (
+                DiscoverablePartitionType::RootAmd64VeritySig,
+                "root-x86-64-verity-sig",
+            ),
+            (DiscoverablePartitionType::UsrAmd64, "usr-x86-64"),
+            (
+                DiscoverablePartitionType::UsrAmd64Verity,
+                "usr-x86-64-verity",
+            ),
+            (
+                DiscoverablePartitionType::UsrAmd64VeritySig,
+                "usr-x86-64-verity-sig",
+            ),
+            (DiscoverablePartitionType::RootArm64, "root-arm64"),
+            (
+                DiscoverablePartitionType::RootArm64Verity,
+                "root-arm64-verity",
+            ),
+            (
+                DiscoverablePartitionType::RootArm64VeritySig,
+                "root-arm64-verity-sig",
+            ),
+            (DiscoverablePartitionType::UsrArm64, "usr-arm64"),
+            (
+                DiscoverablePartitionType::UsrArm64Verity,
+                "usr-arm64-verity",
+            ),
+            (
+                DiscoverablePartitionType::UsrArm64VeritySig,
+                "usr-arm64-verity-sig",
+            ),
+        ];
+
+        for (partition_type, expected_name) in names {
+            assert_eq!(partition_type.name(), expected_name);
+        }
+
+        let unknown = DiscoverablePartitionType::Unknown(Uuid::nil());
+        assert_eq!(unknown.name(), "unknown");
+    }
+
+    #[test]
+    fn test_to_name_or_uuid() {
+        for partition_type in DiscoverablePartitionType::iter().filter(|pt| !pt.is_unknown()) {
+            assert_eq!(partition_type.to_name_or_uuid(), partition_type.name());
+        }
+
+        let custom_uuid = Uuid::parse_str("123E4567-E89B-12D3-A456-426614174000").unwrap();
+        assert_eq!(
+            DiscoverablePartitionType::Unknown(custom_uuid).to_name_or_uuid(),
+            "123e4567-e89b-12d3-a456-426614174000"
+        );
+        assert_eq!(
+            DiscoverablePartitionType::Unknown(Uuid::nil()).to_name_or_uuid(),
+            "00000000-0000-0000-0000-000000000000"
+        );
     }
 }
