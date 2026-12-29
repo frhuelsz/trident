@@ -177,7 +177,7 @@ mod tests {
             if name.contains('%') {
                 assert!(url.as_str().contains("%25"), "URL should encode '%': {url}");
             }
-            if name.chars().any(|character| !character.is_ascii()) {
+            if !name.is_ascii() {
                 assert!(
                     url.as_str().contains('%'),
                     "URL should percent-encode Unicode: {url}"
