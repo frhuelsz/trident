@@ -38,18 +38,19 @@ On a standard hosted runner with a cold build cache, `validate.sh all` takes abo
 give it a timeout of at least 25 minutes and the integration run at least twice the baseline.
 The `all` group runs format, Rust, Go, then Tailor and stops on the first failure (`set -e`).
 If it fails, run each validation group it did not reach separately so all groups are covered.
-Within Rust, `make test` also stops at the first failing command. If the workspace tests fail,
-run the unreached client check separately:
-`cargo test --locked -p trident-client --all-features --no-fail-fast`.
+Within Rust, `make test` also stops at the first failing command. Before running any suggested
+package-specific follow-up after a workspace failure, verify that the package is a member of the
+current Cargo workspace (for example, inspect the root `Cargo.toml`); a package name from older
+guidance may no longer exist.
 
-Baseline observations to recheck, not assumed current failures:
-- Storage tests in `crates/trident/src/subsystems/storage/mod.rs` use a fixture disk path
-  that may not exist on a runner. Missing it caused two tests to fail at base `8f3b28e`;
-  compare the actual error and environment before classifying a failure.
-- At the same base, `TestUefiFallbackScriptMatchesLegacy` failed because the embedded script
-  in `tools/storm/e2e/scenario/uefi_fallback.go` differed from
-  `tests/e2e_tests/helpers/uefi_fallback_validation_script.txt`. This was a source/test
-  failure, not an environment limitation; recheck it on each baseline.
+Validation caveats observed in this checkout; recheck against the current base and environment
+before classifying failures:
+- Two storage tests in `crates/trident/src/subsystems/storage/mod.rs` expect `/dev/sda`.
+  When that device is absent, they fail with a missing-disk error; compare the actual error and
+  environment before treating the failure as a regression.
+- `scripts/cloud-agent/validate.sh go` has failed at vet/build on the `%w` format directive in
+  `tools/storm/servicing/tests/update.go`. This was present on both the unchanged base and the
+  tested change; recheck it before attributing a Go validation failure to new work.
 Do not skip these tests; compare baseline and change results.
 
 Tailor (`tools/tailor/`) is a separate Cargo workspace with its own pinned toolchain
