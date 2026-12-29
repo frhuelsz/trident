@@ -98,7 +98,7 @@ mod tests {
         let omaha_mock = server
             .mock("POST", "/")
             .match_body(Matcher::Regex(
-                r#"(?s)<request[^>]*>.*<app[^>]*appid="test"[^>]*version="[^"]+"[^>]*track="track"[^>]*machineid="[^"]+"[^>]*/>.*</request>"#
+                r#"(?s)^\s*<\?xml[^?]*\?>\s*<request[^>]*>\s*<os[^>]*/>\s*<app[^>]*appid="test"[^>]*version="[^"]+"[^>]*track="track"[^>]*machineid="[^"]+"[^>]*/>\s*</request>\s*$"#
                     .to_string(),
             ))
             .with_status(200)
