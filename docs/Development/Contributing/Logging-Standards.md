@@ -418,6 +418,17 @@ These logs allow the developers to see what command is being run at the lowest
 level, while other logs, such as `DEBUG` will provide more context on why this
 command was executed in the first place.
 
+For commands with neither stdin nor sensitive-output opt-in, the
+post-execution TRACE includes the captured output report:
+
+Commands configured with stdin render only the `(with stdin)` marker, never the
+input bytes. Commands with stdin or `.with_sensitive_output()` retain
+rendered-command and status TRACE messages but omit captured output from the
+post-execution TRACE; commands with neither retain the output-report TRACE.
+Sensitive-output opt-in also replaces captured stdout, stderr, and formatted
+output in `ExecutionFailed` with `[redacted]`, while `CommandOutput` and its
+`output()` and `output_report()` retain the raw captured bytes.
+
 ```rust
 fn run_and_check(&mut self) -> Result<(), Error> {
     let rendered_command = self.render_command();
