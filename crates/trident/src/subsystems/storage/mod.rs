@@ -183,11 +183,13 @@ impl Subsystem for StorageSubsystem {
             return Ok(());
         }
 
-        fstab::generate_fstab(ctx, Path::new(fstab::DEFAULT_FSTAB_PATH)).structured(
-            ServicingError::GenerateFstab {
-                fstab_path: fstab::DEFAULT_FSTAB_PATH.to_string(),
-            },
-        )?;
+        if should_generate_fstab(ctx) {
+            fstab::generate_fstab(ctx, Path::new(fstab::DEFAULT_FSTAB_PATH)).structured(
+                ServicingError::GenerateFstab {
+                    fstab_path: fstab::DEFAULT_FSTAB_PATH.to_string(),
+                },
+            )?;
+        }
 
         // TODO: Update /etc/repart.d directly for the matching disk, derive it from where the root
         // is located
@@ -203,6 +205,10 @@ impl Subsystem for StorageSubsystem {
     }
 }
 
+fn should_generate_fstab(ctx: &EngineContext) -> bool {
+    !ctx.image_distro().is_acl()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -216,17 +222,19 @@ mod tests {
     use tempfile::NamedTempFile;
     use url::Url;
 
-    use osutils::encryption;
+    use osutils::{encryption, osrelease::OsRelease};
     use trident_api::{
         config::{
             AbUpdate, Disk as DiskConfig, Encryption, FileSystem, HostConfiguration, MountPoint,
             Partition as PartitionConfig, PartitionSize, PartitionType, Raid, RaidLevel,
-            SoftwareRaidArray, Storage as StorageConfig,
+            SoftwareRaidArray, Storage as StorageConfig, Swap,
         },
         error::ErrorKind,
     };
 
     use sysdefs::tpm2::Pcr;
+
+    use crate::osimage::mock::MockOsImage;
 
     fn get_ctx() -> EngineContext {
         EngineContext {
@@ -234,6 +242,84 @@ mod tests {
             is_uki: Some(false),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn should_generate_fstab_rejects_acl_image_regardless_of_host_distro() {
+        let mut ctx = EngineContext::default().with_image(MockOsImage {
+            os_release: OsRelease {
+                id: Some("azurelinux".to_owned()),
+                variant_id: Some("azurecontainerlinux".to_owned()),
+                ..Default::default()
+            },
+            ..MockOsImage::new()
+        });
+        ctx.host_os_release.id = Some("ubuntu".to_owned());
+
+        assert!(!should_generate_fstab(&ctx));
+    }
+
+    #[test]
+    fn should_generate_fstab_accepts_other_azure_linux_image_regardless_of_host_distro() {
+        let mut ctx = EngineContext::default().with_image(MockOsImage {
+            os_release: OsRelease {
+                id: Some("azurelinux".to_owned()),
+                ..Default::default()
+            },
+            ..MockOsImage::new()
+        });
+        ctx.host_os_release.id = Some("azurelinux".to_owned());
+        ctx.host_os_release.variant_id = Some("azurecontainerlinux".to_owned());
+
+        assert!(should_generate_fstab(&ctx));
+    }
+
+    #[test]
+    fn should_generate_fstab_accepts_context_without_image() {
+        assert!(should_generate_fstab(&EngineContext::default()));
+    }
+
+    fn ctx_with_unresolved_swap(os_release: OsRelease) -> EngineContext {
+        let mut ctx = EngineContext::default().with_image(MockOsImage {
+            os_release,
+            ..MockOsImage::new()
+        });
+        ctx.is_uki = Some(false);
+        ctx.spec.storage.swap = vec![Swap {
+            device_id: "missing-device".into(),
+        }];
+        ctx
+    }
+
+    #[test]
+    fn configure_skips_fstab_generation_for_acl_image() {
+        let ctx = ctx_with_unresolved_swap(OsRelease {
+            id: Some("azurelinux".to_owned()),
+            variant_id: Some("azurecontainerlinux".to_owned()),
+            ..Default::default()
+        });
+
+        // The unresolved swap would make fstab generation fail before its write call.
+        // Encryption and RAID are unset, so their configure steps also do not write files.
+        StorageSubsystem.configure(&ctx).unwrap();
+    }
+
+    #[test]
+    fn configure_reports_fstab_error_for_non_acl_image_before_writing() {
+        let ctx = ctx_with_unresolved_swap(OsRelease {
+            id: Some("azurelinux".to_owned()),
+            ..Default::default()
+        });
+
+        // Swap device lookup fails during entry construction, before fstab::generate_fstab
+        // reaches its filesystem write. Encryption and RAID are unset.
+        let err = StorageSubsystem.configure(&ctx).unwrap_err();
+        assert_eq!(
+            err.kind(),
+            &ErrorKind::Servicing(ServicingError::GenerateFstab {
+                fstab_path: fstab::DEFAULT_FSTAB_PATH.to_owned(),
+            })
+        );
     }
 
     // Create a temporary recovery key file. The file will be deleted once
