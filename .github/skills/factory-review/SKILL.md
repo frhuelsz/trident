@@ -70,7 +70,8 @@ probe in place.
 - Run the repository's full validation once per round (see `.factory/repo.md`), plus any tests the
   design's test strategy lists.
 - For each acceptance criterion record the evidence that proves it, or `unverified` with the
-  reason.
+  reason. Account for each conditional verification: record evidence that it ran, or that its
+  condition did not apply. Do not mark the whole criterion verified if that remains unknown.
 - Classify each failure: `code` (the change is wrong), `regression` (existing behaviour broke),
   `test` (a test is wrong), `environment` (the check could not run here), or `pre-existing`
   (fails on the base branch too; prove it by running it there).
