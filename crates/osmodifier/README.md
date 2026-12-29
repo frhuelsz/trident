@@ -154,11 +154,11 @@ inventory of runtime dependencies.
 | `Usermod` | `users.rs` — modify groups |
 | `Chown` | `users.rs` — set file ownership |
 
-Two tools still use `std::process::Command` directly because the Dependency
-`Command` wrapper does not yet support stdin piping:
-
-- **`openssl passwd`** (`hash_password`) — reads plaintext from stdin
-- **`chpasswd -e`** (`set_password_via_chpasswd`) — reads `user:hash` from stdin
+The Dependency `Command` wrapper supports stdin piping. Password handling uses
+it for both **`openssl passwd`** (`hash_password`, plaintext on stdin) and
+**`chpasswd -e`** (`set_password_via_chpasswd`, `user:hash` on stdin), keeping
+password material out of process arguments and redacting captured output from
+wrapper diagnostics.
 
 ## Keeping the Port in Sync
 

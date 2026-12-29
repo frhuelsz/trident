@@ -3,7 +3,7 @@
 
 //! User management — create/update users, passwords, SSH keys, groups.
 
-use std::{fs, io::Write, os::unix::fs::PermissionsExt, path::Path, process::Command};
+use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 
 use anyhow::{bail, Context, Error};
 use log::{debug, info};
@@ -164,35 +164,14 @@ fn validate_shadow_value(value: &str) -> Result<(), Error> {
 }
 
 fn hash_password(plaintext: &str) -> Result<String, Error> {
-    // Use Dependency::Openssl to resolve the binary path for consistent
-    // detection, but use std::process::Command for stdin piping which
-    // the Dependency Command wrapper doesn't yet support.
-    let openssl_path = Dependency::Openssl
-        .path()
-        .context("openssl is required for password hashing")?;
-
-    let mut child = Command::new(openssl_path)
-        .args(["passwd", "-6", "-stdin"])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .context("Failed to start openssl passwd")?;
-
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(plaintext.as_bytes())
-            .context("Failed to write password to openssl stdin")?;
-    }
-
-    let output = child
-        .wait_with_output()
-        .context("Failed to wait for openssl passwd")?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        bail!("openssl passwd failed: {stderr}");
-    }
+    let mut command = Dependency::Openssl
+        .cmd()
+        .with_stdin(plaintext.as_bytes())
+        .with_redacted_output();
+    command.args(["passwd", "-6", "-stdin"]);
+    let output = command
+        .raw_output_and_check()
+        .context("Failed to hash password with openssl passwd")?;
 
     Ok(String::from_utf8(output.stdout)
         .context("openssl passwd produced non-UTF-8 output")?
@@ -266,38 +245,17 @@ fn update_user_password(ctx: &OsModifierContext, username: &str, hash: &str) -> 
 /// Set password on a newly created user via chpasswd -e (stdin), avoiding
 /// leaking the hash through /proc/cmdline.
 fn set_password_via_chpasswd(username: &str, hash: &str) -> Result<(), Error> {
-    // Use Dependency::Chpasswd to resolve the binary path for consistent
-    // detection, but use std::process::Command for stdin piping which
-    // the Dependency Command wrapper doesn't yet support.
-    let chpasswd_path = Dependency::Chpasswd
-        .path()
-        .context("chpasswd is required for setting user passwords")?;
-
     debug!("Setting password for new user '{username}' via chpasswd");
     let input = format!("{username}:{hash}\n");
 
-    let mut child = Command::new(chpasswd_path)
-        .arg("-e")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .context("Failed to start chpasswd")?;
-
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(input.as_bytes())
-            .context("Failed to write to chpasswd stdin")?;
-    }
-
-    let output = child
-        .wait_with_output()
-        .context("Failed to wait for chpasswd")?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        bail!("chpasswd failed for '{username}': {stderr}");
-    }
+    let mut command = Dependency::Chpasswd
+        .cmd()
+        .with_stdin(input)
+        .with_redacted_output();
+    command.arg("-e");
+    command
+        .run_and_check()
+        .with_context(|| format!("chpasswd failed for '{username}'"))?;
     Ok(())
 }
 
@@ -643,4 +601,151 @@ fn atomic_write_file(path: &std::path::Path, content: &str) -> Result<(), Error>
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod password_command_tests {
+    use std::{env, fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
+
+    use super::{hash_password, set_password_via_chpasswd};
+
+    const CHILD_TEST: &str =
+        "users::password_command_tests::password_helpers_use_wrapper_stdin_and_redact_failure_output";
+    const CHILD_MODE: &str = "OSMODIFIER_FAKE_PASSWORD_HELPERS";
+    const CHILD_DIR: &str = "OSMODIFIER_FAKE_PASSWORD_HELPERS_DIR";
+    const CHILD_DONE: &str = "FAKE_PASSWORD_HELPER_SCENARIOS_COMPLETED";
+
+    fn write_fake(path: &Path, script: &str) {
+        fs::write(path, script).unwrap();
+        let mut permissions = fs::metadata(path).unwrap().permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(path, permissions).unwrap();
+    }
+
+    #[test]
+    fn password_helpers_use_wrapper_stdin_and_redact_failure_output() {
+        if env::var_os(CHILD_MODE).is_some() {
+            run_fake_password_helper_scenarios();
+            return;
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let bin = temp.path().join("bin");
+        fs::create_dir(&bin).unwrap();
+        write_fake(&bin.join("openssl"), "#!/bin/sh\nexit 99\n");
+        write_fake(&bin.join("chpasswd"), "#!/bin/sh\nexit 99\n");
+
+        let output = Command::new(env::current_exe().unwrap())
+            .args(["--exact", CHILD_TEST, "--nocapture"])
+            .env("PATH", &bin)
+            .env(CHILD_MODE, "1")
+            .env(CHILD_DIR, temp.path())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "isolated helper test failed:\n{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains(CHILD_DONE),
+            "isolated test process exited without running all helper scenarios:\n{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    fn run_fake_password_helper_scenarios() {
+        let dir = env::var_os(CHILD_DIR).expect("parent supplies temp directory");
+        let dir = Path::new(&dir);
+        let openssl_input = dir.join("openssl-input");
+        let openssl_args = dir.join("openssl-args");
+        let chpasswd_input = dir.join("chpasswd-input");
+        let chpasswd_args = dir.join("chpasswd-args");
+        let fake_path = env::var_os("PATH").expect("parent supplies fake PATH");
+        let bin = Path::new(&fake_path);
+        let openssl = bin.join("openssl");
+        let chpasswd = bin.join("chpasswd");
+
+        write_fake(
+            &openssl,
+            &format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n/bin/cat > '{}'\nprintf '  hashed-result  \\n'\n",
+                openssl_args.display(),
+                openssl_input.display()
+            ),
+        );
+        assert_eq!(hash_password("plain secret").unwrap(), "hashed-result");
+        assert_eq!(fs::read(&openssl_input).unwrap(), b"plain secret");
+        assert_eq!(
+            fs::read_to_string(&openssl_args).unwrap(),
+            "passwd\n-6\n-stdin\n"
+        );
+
+        // The helper must retain strict UTF-8 conversion of successful output.
+        write_fake(
+            &openssl,
+            &format!(
+                "#!/bin/sh\n/bin/cat > '{}'\nprintf '\\377'\n",
+                openssl_input.display()
+            ),
+        );
+        let invalid_utf8 = hash_password("another secret").unwrap_err().to_string();
+        assert!(invalid_utf8.contains("non-UTF-8"), "{invalid_utf8}");
+        assert_eq!(fs::read(&openssl_input).unwrap(), b"another secret");
+
+        // Even child-controlled stdout/stderr must not escape through the
+        // wrapper's failure diagnostics.
+        write_fake(
+            &openssl,
+            &format!(
+                "#!/bin/sh\n/bin/cat > '{}'\nprintf 'OPENSSL-OUTPUT-SECRET-271'\nprintf 'OPENSSL-ERROR-SECRET-271' >&2\nexit 17\n",
+                openssl_input.display()
+            ),
+        );
+        let openssl_failure = format!("{:#}", hash_password("failure plaintext").unwrap_err());
+        assert!(
+            openssl_failure.contains("(with stdin)"),
+            "{openssl_failure}"
+        );
+        assert!(!openssl_failure.contains("OPENSSL-OUTPUT-SECRET-271"));
+        assert!(!openssl_failure.contains("OPENSSL-ERROR-SECRET-271"));
+        assert_eq!(fs::read(&openssl_input).unwrap(), b"failure plaintext");
+
+        write_fake(
+            &chpasswd,
+            &format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n/bin/cat > '{}'\nexit 0\n",
+                chpasswd_args.display(),
+                chpasswd_input.display()
+            ),
+        );
+        assert!(set_password_via_chpasswd("alice", "$6$hash").is_ok());
+        assert_eq!(fs::read(&chpasswd_input).unwrap(), b"alice:$6$hash\n");
+        assert_eq!(fs::read_to_string(&chpasswd_args).unwrap(), "-e\n");
+
+        write_fake(
+            &chpasswd,
+            &format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n/bin/cat > '{}'\nprintf 'CHPASSWD-OUTPUT-SECRET-271'\nprintf 'CHPASSWD-ERROR-SECRET-271' >&2\nexit 19\n",
+                chpasswd_args.display(),
+                chpasswd_input.display()
+            ),
+        );
+        let chpasswd_failure = format!(
+            "{:#}",
+            set_password_via_chpasswd("alice", "$6$hash").unwrap_err()
+        );
+        assert!(
+            chpasswd_failure.contains("(with stdin)"),
+            "{chpasswd_failure}"
+        );
+        assert!(!chpasswd_failure.contains("CHPASSWD-OUTPUT-SECRET-271"));
+        assert!(!chpasswd_failure.contains("CHPASSWD-ERROR-SECRET-271"));
+        assert_eq!(fs::read(&chpasswd_input).unwrap(), b"alice:$6$hash\n");
+        assert_eq!(fs::read_to_string(&chpasswd_args).unwrap(), "-e\n");
+
+        println!("{CHILD_DONE}");
+    }
 }
