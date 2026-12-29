@@ -46,8 +46,10 @@ impl FileReader {
         Ok(match source.scheme() {
             "file" => {
                 // Load from local file
-                debug!("Loading file: '{}'", source.path());
-                let path = PathBuf::from(source.path());
+                let path = source
+                    .to_file_path()
+                    .map_err(|_| Error::msg(format!("Invalid local file URL: '{source}'")))?;
+                debug!("Loading file: '{}'", path.display());
                 ensure!(
                     path.exists(),
                     format!("Path '{}' does not exist", path.display()),
@@ -198,6 +200,44 @@ mod tests {
         check_section(7, 6); // World!
         check_section(3, 6); // llo, W
         check_section(0, 13); // Hello, World!
+    }
+
+    #[test]
+    fn test_file_reader_factory_file_with_escaped_path() {
+        let temp_dir = tempfile::tempdir().expect("Failed to create temp directory");
+        let path = temp_dir.path().join("installer image #1.cosi");
+        let original_data = b"Encoded path contents";
+        let mut file = File::create(&path).expect("Failed to create temp file");
+        file.write_all(original_data)
+            .expect("Failed to write data to file");
+        file.flush().expect("Failed to flush file");
+
+        let url = Url::from_file_path(&path).expect("Failed to create file:// URL");
+        assert!(url.as_str().contains("%20"));
+        assert!(url.as_str().contains("%23"));
+
+        let reader_factory = FileReader::new(&url, Duration::from_secs(5)).unwrap();
+        let mut reader = reader_factory.reader().expect("Failed to create reader");
+        let mut data = Vec::new();
+        reader
+            .read_to_end(&mut data)
+            .expect("Failed to read data from file");
+
+        assert_eq!(data, original_data);
+    }
+
+    #[test]
+    fn test_file_reader_factory_file_with_remote_host() {
+        let file = NamedTempFile::new().expect("Failed to create temp file");
+        let local_url = Url::from_file_path(file.path()).expect("Failed to create file:// URL");
+        let url = Url::parse(&format!("file://remote.example{}", local_url.path()))
+            .expect("Failed to create remote-host file:// URL");
+
+        let error = FileReader::new(&url, Duration::from_secs(5)).unwrap_err();
+        assert!(
+            error.to_string().contains("Invalid local file URL"),
+            "Expected invalid local file URL error, got '{error}'"
+        );
     }
 
     #[test]
