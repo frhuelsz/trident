@@ -1458,17 +1458,24 @@ async fn build(
     let mut cell_selectors = args.select.cell.clone();
     cell_selectors.extend(positional_slugs);
     let selection = Selector::parse(&args.select.select, &cell_selectors, &args.arch)?;
-    // The user selector applies only to the explicitly requested images; a transitively pulled-in
-    // producer instead builds exactly the cells its consumers need. Walk the schedule upstream
-    // (reverse topological order) so each consumer registers the producer coordinates it requires
-    // *before* those producers are planned, so a `-s`/`--cell` selection meant for a consumer never
-    // drops (or errors on) a producer's paired cell (`inter-image-dependencies.md` §4).
+    // The user selector applies only to explicitly requested images. Base/input producers build
+    // exactly the cells their consumers need, while explicit `dependsOn` targets build all eligible
+    // cells. Walk upstream (reverse topological order) so each consumer registers paired producer
+    // cells and all-cell prerequisites *before* those targets are planned; a consumer's `-s`/`--cell`
+    // filter therefore never drops a producer's paired cell (`inter-image-dependencies.md` §4).
     let requested: BTreeSet<String> = targets.iter().map(|t| t.name().to_owned()).collect();
+    let mut all_cells = BTreeSet::new();
     let mut required: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for node in ordered.iter().rev() {
         let apply_selector = requested.contains(node.name());
-        let node_cells =
-            select_node_cells(node, &selection, apply_selector, required.get(node.name()))?;
+        let node_cells = select_node_cells(
+            node,
+            &selection,
+            apply_selector,
+            all_cells.contains(node.name()),
+            required.get(node.name()),
+        )?;
+        all_cells.extend(node.definition.depends_on.iter().cloned());
         for cell in &node_cells {
             for (producer, slug) in imagedep::required_producers(cell, &all_members)? {
                 required.entry(producer).or_default().insert(slug);
@@ -1478,6 +1485,7 @@ async fn build(
     let build_selection = BuildSelection {
         selector: &selection,
         requested,
+        all_cells,
         required,
     };
     let output_dir = tailor_config::absolutize(
@@ -1501,7 +1509,13 @@ async fn build(
             .get_or_insert_with(Runtime::default)
             .build_dir_base = Some(output_dir.join(TAILOR_STATE_DIR).join(BUILD_DIR));
     }
-    let signing = signing_requirements(&targets, tool.signing.as_ref())?;
+    let mut scheduled_targets = Vec::new();
+    for target in &ordered {
+        if !build_selection.cells_for(target)?.is_empty() {
+            scheduled_targets.push(Arc::clone(target));
+        }
+    }
+    let signing = signing_requirements(&scheduled_targets, tool.signing.as_ref())?;
     ensure_signing_preview(&tool, &signing)?;
     // Build one signer per required profile (a shared CA per build); `signer_for` resolves a cell to
     // its signer via the image name (meta/docs/2026-06-29-signing.md §6). Empty when nothing signs.
@@ -3082,6 +3096,7 @@ toolsDirSources:
         let selection = BuildSelection {
             selector: &selector,
             requested: BTreeSet::from(["consumer".to_owned()]),
+            all_cells: BTreeSet::new(),
             required: BTreeMap::from([(
                 "producer".to_owned(),
                 BTreeSet::from([producer_slug.clone()]),

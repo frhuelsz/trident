@@ -18,7 +18,7 @@ An image definition lives in an `image.yaml`. The top level belongs to tailor. T
 | `operation` | `customize` or `convert` | no | Default: `customize`. |
 | `signing` | `true` or profile id | no | Opt in to the signed-image pipeline. `true` ⇒ the workspace `signing.default` profile; a string ⇒ that named profile; omitted ⇒ unsigned. See [Sign an image](../how-to/sign-an-image.md). |
 | `extraDependencies` | path list | no | Extra files/directories to hash for incremental checks; use for IC-config-referenced assets. |
-| `dependsOn` | string list | no | Order-only build dependencies on other workspace images. See [Inter-image dependencies](#inter-image-dependencies). |
+| `dependsOn` | string list | no | Order-only build dependencies on other workspace images. When building a consumer, tailor builds every eligible cell of each `dependsOn` image, regardless of the consumer's cell filters; this includes transitive `dependsOn` prerequisites. Fragment-level `skip` cells and cells excluded by the prerequisite's own `selectors:` remain excluded. An image-wide `skip: true` image can still be built when pulled in as a dependency. See [Inter-image dependencies](#inter-image-dependencies). |
 | `inputs` | list of `{name, image, output?, cell?}` | no | Named producer artifacts embedded in `config:` via `${inputs.<name>}`. See [Embedding an artifact with `inputs:`](#embedding-an-artifact-with-inputs). |
 | `extraParams` | list of `{param, value?}` | no | Extra Image Customizer command-line flags, appended verbatim after every flag tailor manages. For experimental/non-standard IC builds. See [Extra params](#extra-params). |
 | `config` | mapping or path string | conditional | Required for `customize`, forbidden for `convert`. Opaque IC config. |
@@ -229,9 +229,15 @@ all surfaced by `tailor validate`.
 extension; tailor derives the extension (and appends `.zst` if that output is compressed). It is
 optional only when the producer declares a single output.
 
-`dependsOn: [<image>, …]` declares an **order-only** dependency: the listed images build first, but
-they contribute nothing to this image's fingerprint. Use it when an image must run after another but
-references none of its output. (An `image` base or input already implies the edge — don't restate it.)
+`dependsOn: [<image>, …]` declares an **order-only** dependency: every eligible cell of each listed
+image builds first, irrespective of the consumer's `-s`, `--cell`, or `--arch` filters, but the
+dependency contributes nothing to this image's fingerprint. The same applies transitively, including
+to `dependsOn` declared by an image reached through an `image` base or `inputs:`. Eligibility still
+honors the prerequisite's own `selectors:` and fragment-level `skip`; image-wide `skip: true` only
+excludes an image from bulk roots and does not prevent it being built as a dependency. Use
+`dependsOn` when an image must run after another but references none of its output. (An `image` base
+or input already implies the artifact edge — don't restate it.) Unlike `dependsOn`, base and input
+dependencies continue to require only the producer cell paired to each selected consumer cell.
 
 ### Embedding an artifact with `inputs:`
 

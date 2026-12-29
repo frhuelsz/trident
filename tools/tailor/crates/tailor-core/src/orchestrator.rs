@@ -713,6 +713,9 @@ pub struct BuildSelection<'a> {
     /// Names of explicitly requested targets; empty means "every target is requested" (the selector
     /// applies everywhere, preserving the plain single-image behavior).
     pub requested: BTreeSet<String>,
+    /// Targets reached through an explicit `dependsOn` edge, whose eligible cells all need to be
+    /// built regardless of the user selector.
+    pub all_cells: BTreeSet<String>,
     /// Per-target set of cell slugs a downstream consumer requires — always built regardless of the
     /// selector or a cell's `skip`.
     pub required: BTreeMap<String, BTreeSet<String>>,
@@ -725,6 +728,7 @@ impl<'a> BuildSelection<'a> {
         Self {
             selector,
             requested: BTreeSet::new(),
+            all_cells: BTreeSet::new(),
             required: BTreeMap::new(),
         }
     }
@@ -736,19 +740,22 @@ impl<'a> BuildSelection<'a> {
             target,
             self.selector,
             apply_selector,
+            self.all_cells.contains(target.name()),
             self.required.get(target.name()),
         )
     }
 }
 
 /// Choose a node's cells: the `selector`-matched cells (only when `apply_selector` — i.e. the node
-/// was explicitly requested) unioned with any dependency-`required` cells (looked up by slug and
-/// always included, even when `skip`ped or excluded by the selector). A pure transitive producer is
-/// built with `apply_selector = false`, so a consumer's `-s` selection never filters it.
+/// was explicitly requested), all eligible cells when it was reached through `dependsOn`, unioned
+/// with any dependency-`required` cells (looked up by slug and always included, even when `skip`ped
+/// or excluded by the selector). A pure transitive producer is built with `apply_selector = false`,
+/// so a consumer's `-s` selection never filters it.
 pub fn select_node_cells(
     target: &Arc<Target>,
     selector: &Selector,
     apply_selector: bool,
+    require_all_cells: bool,
     required: Option<&BTreeSet<String>>,
 ) -> Result<Vec<Cell>, CoreError> {
     let mut chosen = Vec::new();
@@ -757,6 +764,13 @@ pub fn select_node_cells(
         for cell in cells_selected(target, selector)? {
             seen.insert(cell.slug.as_ref().to_owned());
             chosen.push(cell);
+        }
+    }
+    if require_all_cells {
+        for cell in cells_selected(target, &Selector::default())? {
+            if seen.insert(cell.slug.as_ref().to_owned()) {
+                chosen.push(cell);
+            }
         }
     }
     if let Some(required) = required {
@@ -1334,6 +1348,49 @@ mod tests {
             cells_selected(&target, &no_match).unwrap_err(),
             CoreError::NoCellsSelected { .. }
         ));
+    }
+
+    #[test]
+    fn all_cell_requirements_ignore_cli_filters_but_honor_selectors_and_skips() {
+        let (tmp, target) = target_with(indoc! {"
+            name: mini
+            matrix:
+              edition: [lite, pro, excluded]
+              arch: [amd64, arm64]
+            selectors:
+              include:
+                - { edition: [lite, pro] }
+            base:
+              path: ./b.img
+            config:
+              os:
+                hostname: mini
+        "});
+        write(tmp.path(), "by-edition/pro.yaml", "skip: true\n");
+        let selector = Selector::parse(&["edition=lite".to_owned()], &[], &[]).unwrap();
+        let selection = BuildSelection {
+            selector: &selector,
+            requested: BTreeSet::from(["consumer".to_owned()]),
+            all_cells: BTreeSet::from(["mini".to_owned()]),
+            required: BTreeMap::from([(
+                "mini".to_owned(),
+                BTreeSet::from([
+                    "mini_lite_amd64_cosi".to_owned(),
+                    "mini_pro_amd64_cosi".to_owned(),
+                ]),
+            )]),
+        };
+
+        let selected = selection.cells_for(&target).unwrap();
+        let slugs: Vec<&str> = selected.iter().map(|cell| cell.slug.as_ref()).collect();
+        assert_eq!(
+            slugs,
+            [
+                "mini_lite_amd64_cosi",
+                "mini_lite_arm64_cosi",
+                "mini_pro_amd64_cosi",
+            ]
+        );
     }
 
     /// Build a single-cell target from `body`. With no `arch` axis and no base arch, a cell resolves
