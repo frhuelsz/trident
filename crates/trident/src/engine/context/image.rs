@@ -1,17 +1,33 @@
 use log::debug;
+use osutils::osrelease::{Distro, OsRelease};
 
 use trident_api::{
     config::{HostConfigurationDynamicValidationError, ImageSha384},
     error::{InvalidInputError, TridentError},
 };
 
-use crate::engine::EngineContext;
+use crate::{engine::EngineContext, osimage::OsImage};
 
 /// Checks if the host needs an A/B update. Checks if the new Host Configuration
 /// requests an OS image. If yes, update is needed, unless the old Host
 /// Configuration also requested an OS image and the URLs and SHA256 checksums
 /// are the same.
 impl EngineContext {
+    /// Returns the OS release metadata carried by the image, if present.
+    #[allow(dead_code)] // Retained as a crate-visible context API for OS detection consumers.
+    pub(crate) fn image_os_release(&self) -> &OsRelease {
+        self.image
+            .as_ref()
+            .map(OsImage::os_release)
+            .unwrap_or(&OsRelease::EMPTY)
+    }
+
+    /// Returns the distribution identified by the image's OS release metadata.
+    #[allow(dead_code)] // Retained as a crate-visible context API for OS detection consumers.
+    pub(crate) fn image_distro(&self) -> Distro {
+        self.image_os_release().get_distro()
+    }
+
     pub(crate) fn ab_update_required(&self) -> Result<bool, TridentError> {
         debug!("Checking OS image to determine if an A/B update is required");
         match (&self.spec_old.image, &self.spec.image) {
@@ -70,6 +86,34 @@ mod tests {
     };
 
     const OSIMAGE_DUMMY_SOURCE: &str = "http://example/osimage";
+
+    #[test]
+    fn image_os_release_without_image_is_empty_and_other() {
+        let ctx = EngineContext::default();
+
+        assert_eq!(ctx.image_os_release(), &OsRelease::EMPTY);
+        assert_eq!(ctx.image_distro(), Distro::Other);
+    }
+
+    #[test]
+    fn image_os_release_and_distro_use_mock_metadata() {
+        let os_release = OsRelease {
+            id: Some("azurelinux".to_owned()),
+            variant_id: Some("azurecontainerlinux".to_owned()),
+            version_id: Some("3.0".to_owned()),
+            ..Default::default()
+        };
+        let ctx = EngineContext {
+            image: Some(OsImage::mock(MockOsImage {
+                os_release: os_release.clone(),
+                ..MockOsImage::new()
+            })),
+            ..Default::default()
+        };
+
+        assert_eq!(ctx.image_os_release(), &os_release);
+        assert_eq!(ctx.image_distro(), Distro::AzureContainerLinux);
+    }
 
     /// Validates that the logic in ab_update_required() is correct when OS image is used.
     #[test]
