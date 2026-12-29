@@ -23,9 +23,15 @@ stop_new_work_at: 0.7       # start no new rework loop or task after this fracti
 | Purpose | Command |
 |---|---|
 | Targeted Rust tests (task loop) | `cargo test -p <crate> <module or test name>` |
+| Tailor CLI dependency and signing integration tests | `cargo +1.98.1 test --manifest-path tools/tailor/Cargo.toml -p tailor --test dependencies --test signing --locked` |
 | Rust lint | `make check` |
 | Full source validation (integration test) | `scripts/cloud-agent/validate.sh all` |
 | Validation groups | `scripts/cloud-agent/validate.sh format`, `rust`, `go` or `tailor` |
+
+Tailor's real-binary CLI integration tests live under `tools/tailor/crates/tailor/tests/`.
+The dependency suite creates temporary workspaces and checks complete ordered dry-run cell
+markers; it does not need a container engine. Run the exact targeted command above for changes
+to dependency scheduling or signing, in addition to the Tailor validation group when appropriate.
 
 `validate.sh` runs source-only validation that does not need virtual machine images. Tests that
 need images, hardware or the end-to-end environments cannot run in the factory; record the
