@@ -1,0 +1,19 @@
+name: consumer
+matrix:
+  channel: [stable, edge]
+dependsOn: [prepare, foundation]
+inputs:
+  - name: payload
+    image: producer
+
+base:
+  azureLinux:
+    version: "3.0"
+    variant: minimal-os
+
+config:
+  os:
+    hostname: consumer
+    additionalFiles:
+      - source: "${inputs.payload}"
+        destination: /payload.cosi

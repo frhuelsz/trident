@@ -1,0 +1,14 @@
+name: prepare
+matrix:
+  arch: [amd64, arm64]
+signing: true
+dependsOn: [foundation]
+
+base:
+  azureLinux:
+    version: "3.0"
+    variant: minimal-os
+
+config:
+  os:
+    hostname: prepare

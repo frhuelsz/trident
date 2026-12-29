@@ -1,0 +1,22 @@
+schemaVersion: 1
+
+previewFeatures:
+  - signing
+
+toolchains:
+  default: ic
+  entries:
+    - name: ic
+      container: registry.example/imagecustomizer
+      tag: "1.0.0"
+
+defaults:
+  outputs:
+    - format: cosi
+
+signing:
+  default: test-ca
+  profiles:
+    test-ca:
+      backend: local-test-ca
+      publishCaCert: ./artifacts/ca_cert.pem

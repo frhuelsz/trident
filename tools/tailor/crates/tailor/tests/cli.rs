@@ -98,6 +98,292 @@ fn build_accepts_a_cell_slug_as_a_positional() {
         .stdout(predicate::str::contains("1 cell(s) (dry-run)"));
 }
 
+fn cell_marker_slug(line: &str) -> Option<&str> {
+    let marker = line.strip_prefix("# ")?;
+    if marker.starts_with("pass ") {
+        return None;
+    }
+    Some(marker.split(" — ").next().unwrap())
+}
+
+fn depends_on_cell_markers(stdout: &str) -> Vec<&str> {
+    stdout.lines().filter_map(cell_marker_slug).collect()
+}
+
+fn dry_run_cell_block(stdout: &str, slug: &str) -> Option<String> {
+    let lines: Vec<_> = stdout.lines().collect();
+    let start = lines
+        .iter()
+        .position(|line| cell_marker_slug(line) == Some(slug))?;
+    let end = lines
+        .iter()
+        .enumerate()
+        .skip(start + 1)
+        .find_map(|(index, line)| cell_marker_slug(line).map(|_| index))
+        .unwrap_or(lines.len());
+    Some(lines[start..end].join("\n"))
+}
+
+fn assert_depends_on_prerequisites(stdout: &str) {
+    let markers = depends_on_cell_markers(stdout);
+    let expected = [
+        "foundation_east_amd64_cosi",
+        "foundation_north_amd64_cosi",
+        "prepare_amd64_cosi",
+        "prepare_arm64_cosi",
+        "inputsetup_cold_amd64_cosi",
+        "inputsetup_warm_amd64_cosi",
+        "producer_amd64_cosi",
+    ];
+    let consumer = "consumer_stable_amd64_cosi";
+
+    for slug in expected.into_iter().chain([consumer]) {
+        assert_eq!(
+            markers.iter().filter(|marker| **marker == slug).count(),
+            1,
+            "expected exactly one `{slug}` cell marker, got {markers:?}"
+        );
+    }
+    assert_eq!(
+        markers.len(),
+        expected.len() + 1,
+        "unexpected scheduled cells: {markers:?}"
+    );
+
+    let consumer_position = markers
+        .iter()
+        .position(|marker| *marker == consumer)
+        .unwrap();
+    for slug in expected {
+        let prerequisite_position = markers.iter().position(|marker| *marker == slug).unwrap();
+        assert!(
+            prerequisite_position < consumer_position,
+            "prerequisite `{slug}` must be scheduled before `{consumer}`: {markers:?}"
+        );
+    }
+    for foundation in ["foundation_east_amd64_cosi", "foundation_north_amd64_cosi"] {
+        for prepare in ["prepare_amd64_cosi", "prepare_arm64_cosi"] {
+            assert_cell_precedes(&markers, foundation, prepare);
+        }
+    }
+    for setup in ["inputsetup_cold_amd64_cosi", "inputsetup_warm_amd64_cosi"] {
+        assert_cell_precedes(&markers, setup, "producer_amd64_cosi");
+    }
+    assert!(
+        !markers.iter().any(|marker| marker.contains("_west_")),
+        "fragment-skipped foundation cell must not be scheduled: {markers:?}"
+    );
+    assert!(
+        !markers
+            .iter()
+            .any(|marker| marker == &"consumer_edge_amd64_cosi"),
+        "the consumer's unselected channel must not be scheduled: {markers:?}"
+    );
+}
+
+fn assert_cell_precedes(markers: &[&str], prerequisite: &str, dependent: &str) {
+    let prerequisite_position = markers
+        .iter()
+        .position(|marker| *marker == prerequisite)
+        .unwrap();
+    let dependent_position = markers
+        .iter()
+        .position(|marker| *marker == dependent)
+        .unwrap();
+    assert!(
+        prerequisite_position < dependent_position,
+        "`{prerequisite}` must be scheduled before `{dependent}`: {markers:?}"
+    );
+}
+
+#[test]
+fn build_prepare_schedules_its_nested_depends_on_cells() {
+    let output = in_dir("depends-on")
+        .args(["build", "--dry-run", "prepare"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let stdout = String::from_utf8_lossy(&output);
+    let markers = depends_on_cell_markers(&stdout);
+    let expected = [
+        "foundation_east_amd64_cosi",
+        "foundation_north_amd64_cosi",
+        "prepare_amd64_cosi",
+        "prepare_arm64_cosi",
+    ];
+
+    assert!(
+        stdout.contains("4 cell(s) (dry-run)"),
+        "expected the four-cell nested dependency schedule, got {:?}",
+        stdout.lines().next()
+    );
+    for slug in expected {
+        assert_eq!(
+            markers.iter().filter(|marker| **marker == slug).count(),
+            1,
+            "expected one `{slug}` marker, got {markers:?}"
+        );
+    }
+    assert_eq!(
+        markers.len(),
+        expected.len(),
+        "unexpected schedule: {markers:?}"
+    );
+    for foundation in ["foundation_east_amd64_cosi", "foundation_north_amd64_cosi"] {
+        for prepare in ["prepare_amd64_cosi", "prepare_arm64_cosi"] {
+            assert_cell_precedes(&markers, foundation, prepare);
+        }
+    }
+    assert!(
+        !markers.iter().any(|marker| marker.contains("_west_")),
+        "fragment-skipped foundation cell must not be scheduled: {markers:?}"
+    );
+}
+
+#[test]
+fn build_nested_consumer_schedules_transitive_depends_on_cells() {
+    // This image depends only on prepare; foundation is reachable only through prepare's
+    // dependsOn. Keep this separate from the consumer fixture, which also names foundation directly.
+    let output = in_dir("depends-on")
+        .args(["build", "--dry-run", "nestedconsumer"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let stdout = String::from_utf8_lossy(&output);
+    let markers = depends_on_cell_markers(&stdout);
+    let expected = [
+        "foundation_east_amd64_cosi",
+        "foundation_north_amd64_cosi",
+        "prepare_amd64_cosi",
+        "prepare_arm64_cosi",
+        "nestedconsumer_amd64_cosi",
+    ];
+
+    assert!(
+        stdout.contains("5 cell(s) (dry-run)"),
+        "expected the five-cell transitive dependency schedule, got {:?}",
+        stdout.lines().next()
+    );
+    for slug in expected {
+        assert_eq!(
+            markers.iter().filter(|marker| **marker == slug).count(),
+            1,
+            "expected one `{slug}` marker, got {markers:?}"
+        );
+    }
+    assert_eq!(
+        markers.len(),
+        expected.len(),
+        "unexpected transitive schedule: {markers:?}"
+    );
+    for foundation in ["foundation_east_amd64_cosi", "foundation_north_amd64_cosi"] {
+        for prepare in ["prepare_amd64_cosi", "prepare_arm64_cosi"] {
+            assert_cell_precedes(&markers, foundation, prepare);
+            assert_cell_precedes(&markers, foundation, "nestedconsumer_amd64_cosi");
+        }
+    }
+    for prepare in ["prepare_amd64_cosi", "prepare_arm64_cosi"] {
+        assert_cell_precedes(&markers, prepare, "nestedconsumer_amd64_cosi");
+    }
+    assert!(
+        !markers.iter().any(|marker| marker.contains("_west_")),
+        "fragment-skipped foundation cell must not be scheduled: {markers:?}"
+    );
+}
+
+#[test]
+fn build_selected_consumer_schedules_all_enabled_depends_on_cells() {
+    let output = in_dir("depends-on")
+        .args(["build", "--dry-run", "consumer", "-s", "channel=stable"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let stdout = String::from_utf8_lossy(&output);
+
+    assert!(
+        stdout.contains("8 cell(s) (dry-run)"),
+        "expected the eight-cell dependency schedule, got {:?}",
+        stdout.lines().next()
+    );
+    assert_depends_on_prerequisites(&stdout);
+}
+
+#[test]
+fn build_consumer_slug_schedules_all_enabled_depends_on_cells() {
+    let output = in_dir("depends-on")
+        .args(["build", "--dry-run", "consumer_stable_amd64_cosi"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let stdout = String::from_utf8_lossy(&output);
+
+    assert!(
+        stdout.contains("8 cell(s) (dry-run)"),
+        "expected the eight-cell dependency schedule, got {:?}",
+        stdout.lines().next()
+    );
+    assert_depends_on_prerequisites(&stdout);
+}
+
+#[test]
+fn dry_run_signs_a_scheduled_depends_on_prerequisite() {
+    let output = in_dir("depends-on")
+        .args(["build", "--dry-run", "consumer", "-s", "channel=stable"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let stdout = String::from_utf8_lossy(&output);
+
+    assert!(
+        (stdout.contains("signing profile `test-ca` ready")
+            || stdout.contains("signing profile `test-ca` not ready:"))
+            && stdout.contains("image(s): prepare"),
+        "the signed prerequisite should report its workspace profile and image; output began {:?}",
+        stdout.lines().take(2).collect::<Vec<_>>()
+    );
+    for slug in ["prepare_amd64_cosi", "prepare_arm64_cosi"] {
+        let invocation = dry_run_cell_block(&stdout, slug)
+            .unwrap_or_else(|| panic!("missing signed prerequisite `{slug}`: {stdout}"));
+        assert!(
+            invocation.contains("--output-image-format raw")
+                && invocation.contains("inject-files")
+                && invocation.contains("ca_cert.pem"),
+            "signed prerequisite `{slug}` should render the signed pass: {invocation}"
+        );
+    }
+}
+
+#[test]
+fn dry_run_reports_missing_signing_tools_without_failing() {
+    let output = in_dir("depends-on")
+        .env("PATH", "/nonexistent")
+        .args(["build", "--dry-run", "prepare"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let stdout = String::from_utf8_lossy(&output);
+
+    assert!(
+        stdout.contains("signing profile `test-ca` not ready:")
+            && stdout.contains("`openssl` not found on PATH")
+            && stdout.contains("`sbsign` not found on PATH")
+            && stdout.contains("image(s): prepare"),
+        "missing signing tools should produce non-fatal profile reports: {stdout}"
+    );
+}
+
 #[test]
 fn build_rejects_an_unknown_positional_with_a_clear_error() {
     in_dir("workspace")

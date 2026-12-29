@@ -1,0 +1,12 @@
+name: nestedconsumer
+# This is the only dependency: foundation must be discovered through prepare.
+dependsOn: [prepare]
+
+base:
+  azureLinux:
+    version: "3.0"
+    variant: minimal-os
+
+config:
+  os:
+    hostname: nestedconsumer
