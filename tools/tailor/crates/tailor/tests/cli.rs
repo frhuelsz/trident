@@ -315,6 +315,32 @@ fn build_selected_consumer_schedules_all_enabled_depends_on_cells() {
 }
 
 #[test]
+fn build_explicit_prerequisite_preserves_complete_depends_on_schedule() {
+    let output = in_dir("depends-on")
+        .args([
+            "build",
+            "--dry-run",
+            "consumer",
+            "prepare",
+            "-s",
+            "channel=stable",
+        ])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let stdout = String::from_utf8_lossy(&output);
+
+    assert!(
+        stdout.contains("8 cell(s) (dry-run)"),
+        "expected the eight-cell dependency schedule, got {:?}",
+        stdout.lines().next()
+    );
+    assert_depends_on_prerequisites(&stdout);
+}
+
+#[test]
 fn build_consumer_slug_schedules_all_enabled_depends_on_cells() {
     let output = in_dir("depends-on")
         .args(["build", "--dry-run", "consumer_stable_amd64_cosi"])
@@ -331,6 +357,64 @@ fn build_consumer_slug_schedules_all_enabled_depends_on_cells() {
         stdout.lines().next()
     );
     assert_depends_on_prerequisites(&stdout);
+}
+
+#[test]
+fn build_explicit_skipped_prerequisite_slug_is_preserved() {
+    let output = in_dir("depends-on")
+        .args([
+            "build",
+            "--dry-run",
+            "consumer_stable_amd64_cosi",
+            "foundation_west_amd64_cosi",
+        ])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let stdout = String::from_utf8_lossy(&output);
+    let markers = depends_on_cell_markers(&stdout);
+    let skipped_prerequisite = "foundation_west_amd64_cosi";
+    let consumer = "consumer_stable_amd64_cosi";
+    let enabled_prerequisites = [
+        "foundation_east_amd64_cosi",
+        "foundation_north_amd64_cosi",
+        "prepare_amd64_cosi",
+        "prepare_arm64_cosi",
+        "inputsetup_cold_amd64_cosi",
+        "inputsetup_warm_amd64_cosi",
+        "producer_amd64_cosi",
+    ];
+
+    assert!(
+        stdout.contains("9 cell(s) (dry-run)"),
+        "expected the eight enabled cells plus explicitly selected skipped cell, got {:?}",
+        stdout.lines().next()
+    );
+    for slug in enabled_prerequisites
+        .iter()
+        .copied()
+        .chain([skipped_prerequisite, consumer])
+    {
+        assert_eq!(
+            markers.iter().filter(|marker| **marker == slug).count(),
+            1,
+            "expected one `{slug}` marker, got {markers:?}"
+        );
+    }
+    for slug in enabled_prerequisites
+        .iter()
+        .copied()
+        .chain([skipped_prerequisite])
+    {
+        assert_cell_precedes(&markers, slug, consumer);
+    }
+    assert_eq!(
+        markers.len(),
+        enabled_prerequisites.len() + 2,
+        "expected the full prerequisite schedule plus skipped cell and consumer: {markers:?}"
+    );
 }
 
 #[test]

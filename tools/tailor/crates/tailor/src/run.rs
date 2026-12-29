@@ -524,14 +524,16 @@ fn explain(
     with_config: bool,
 ) -> Result<(), AppError> {
     let all_members = all_member_targets(workspace)?;
-    let (image_names, positional_slugs) =
-        classify_build_positionals(&[name.to_owned()], &all_members)?;
+    let ClassifiedBuildPositionals {
+        image_names,
+        cell_slugs: positional_slugs,
+    } = classify_build_positionals(&[name.to_owned()], &all_members)?;
     let targets = build_targets(workspace, &image_names)?;
     let target = targets
         .first()
         .ok_or_else(|| AppError::Message(format!("unknown image `{name}`")))?;
     let mut cell_slugs = select.cell.clone();
-    cell_slugs.extend(positional_slugs);
+    cell_slugs.extend(positional_slugs.into_iter().map(|(_, slug)| slug));
     let selection = Selector::parse(&select.select, &cell_slugs, &[])?;
     let cells = cells_selected(target, &selection)?;
 
@@ -1446,7 +1448,10 @@ async fn build(
     let all_members = all_member_targets(workspace)?;
     // Positionals may name images *or* cell slugs: a slug builds exactly that cell (of its owning
     // image), so `tailor build <slug>` works without naming the image.
-    let (image_names, positional_slugs) = classify_build_positionals(&args.images, &all_members)?;
+    let ClassifiedBuildPositionals {
+        image_names,
+        cell_slugs: positional_slugs,
+    } = classify_build_positionals(&args.images, &all_members)?;
     let targets = build_targets(workspace, &image_names)?;
     // Build the selected images plus their transitive producers, in topological order, so a consumer
     // is planned *after* its producers (its base hashes then reflect the fresh artifacts —
@@ -1456,7 +1461,7 @@ async fn build(
     let ordered = imagedep::topological_order(&closure, &all_members)?;
     // Positional slugs join any explicit `--cell` selection.
     let mut cell_selectors = args.select.cell.clone();
-    cell_selectors.extend(positional_slugs);
+    cell_selectors.extend(positional_slugs.iter().map(|(_, slug)| slug.to_owned()));
     let selection = Selector::parse(&args.select.select, &cell_selectors, &args.arch)?;
     // The user selector applies only to the explicitly requested images; a transitively pulled-in
     // producer instead builds exactly the cells its consumers need. Walk the schedule upstream
@@ -1465,19 +1470,55 @@ async fn build(
     // drops (or errors on) a producer's paired cell (`inter-image-dependencies.md` §4).
     let requested: BTreeSet<String> = targets.iter().map(|t| t.name().to_owned()).collect();
     let mut required: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut scheduled: BTreeSet<String> = BTreeSet::new();
+    let mut order_only_prerequisites: BTreeSet<String> = BTreeSet::new();
     for node in ordered.iter().rev() {
-        let apply_selector = requested.contains(node.name());
+        if false {
+            for (owner, slug) in positional_slugs
+                .iter()
+                .filter(|(owner, _)| owner == node.name())
+            {
+                required
+                    .entry(owner.clone())
+                    .or_default()
+                    .insert(slug.clone());
+            }
+        }
+        let apply_selector =
+            requested.contains(node.name()) && !order_only_prerequisites.contains(node.name());
         let node_cells =
             select_node_cells(node, &selection, apply_selector, required.get(node.name()))?;
+        if !node_cells.is_empty() {
+            scheduled.insert(node.name().to_owned());
+        }
         for cell in &node_cells {
             for (producer, slug) in imagedep::required_producers(cell, &all_members)? {
                 required.entry(producer).or_default().insert(slug);
             }
         }
+        if !node_cells.is_empty() {
+            for prerequisite in &node.definition.depends_on {
+                if let Some(target) = all_members
+                    .iter()
+                    .find(|member| member.name() == prerequisite.as_str())
+                {
+                    order_only_prerequisites.insert(prerequisite.clone());
+                    for prerequisite_cell in cells_selected(target, &Selector::default())? {
+                        required
+                            .entry(prerequisite.clone())
+                            .or_default()
+                            .insert(prerequisite_cell.slug.as_ref().to_owned());
+                    }
+                }
+            }
+        }
     }
     let build_selection = BuildSelection {
         selector: &selection,
-        requested,
+        requested: requested
+            .difference(&order_only_prerequisites)
+            .cloned()
+            .collect(),
         required,
     };
     let output_dir = tailor_config::absolutize(
@@ -1501,7 +1542,12 @@ async fn build(
             .get_or_insert_with(Runtime::default)
             .build_dir_base = Some(output_dir.join(TAILOR_STATE_DIR).join(BUILD_DIR));
     }
-    let signing = signing_requirements(&targets, tool.signing.as_ref())?;
+    let signing_targets: Vec<Arc<Target>> = ordered
+        .iter()
+        .filter(|target| scheduled.contains(target.name()))
+        .cloned()
+        .collect();
+    let signing = signing_requirements(&signing_targets, tool.signing.as_ref())?;
     ensure_signing_preview(&tool, &signing)?;
     // Build one signer per required profile (a shared CA per build); `signer_for` resolves a cell to
     // its signer via the image name (meta/docs/2026-06-29-signing.md §6). Empty when nothing signs.
@@ -2099,6 +2145,11 @@ fn all_member_targets(workspace: &Workspace) -> Result<Vec<Arc<Target>>, AppErro
     build_targets(workspace, &names)
 }
 
+struct ClassifiedBuildPositionals {
+    image_names: Vec<String>,
+    cell_slugs: Vec<(String, String)>,
+}
+
 /// Split `build` positionals into image names and cell slugs. A positional that names a workspace
 /// image is an image target; one that matches a cell slug resolves to that cell (its owning image is
 /// built, restricted to that slug). Anything matching neither is an error. Empty input yields empty
@@ -2106,9 +2157,9 @@ fn all_member_targets(workspace: &Workspace) -> Result<Vec<Arc<Target>>, AppErro
 fn classify_build_positionals(
     names: &[String],
     all_members: &[Arc<Target>],
-) -> Result<(Vec<String>, Vec<String>), AppError> {
+) -> Result<ClassifiedBuildPositionals, AppError> {
     let mut image_names: Vec<String> = Vec::new();
-    let mut cell_slugs: Vec<String> = Vec::new();
+    let mut cell_slugs: Vec<(String, String)> = Vec::new();
     for name in names {
         if all_members.iter().any(|target| target.name() == name) {
             if !image_names.iter().any(|existing| existing == name) {
@@ -2126,7 +2177,7 @@ fn classify_build_positionals(
         }
         match owner {
             Some(image) => {
-                cell_slugs.push(name.clone());
+                cell_slugs.push((image.clone(), name.clone()));
                 if !image_names.contains(&image) {
                     image_names.push(image);
                 }
@@ -2138,7 +2189,10 @@ fn classify_build_positionals(
             }
         }
     }
-    Ok((image_names, cell_slugs))
+    Ok(ClassifiedBuildPositionals {
+        image_names,
+        cell_slugs,
+    })
 }
 
 fn build_targets(workspace: &Workspace, names: &[String]) -> Result<Vec<Arc<Target>>, AppError> {
