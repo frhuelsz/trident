@@ -716,6 +716,8 @@ pub struct BuildSelection<'a> {
     /// Per-target set of cell slugs a downstream consumer requires — always built regardless of the
     /// selector or a cell's `skip`.
     pub required: BTreeMap<String, BTreeSet<String>>,
+    /// Targets reached through `dependsOn`; every cell except fragment-skipped cells is required.
+    pub required_all: BTreeSet<String>,
 }
 
 impl<'a> BuildSelection<'a> {
@@ -726,6 +728,7 @@ impl<'a> BuildSelection<'a> {
             selector,
             requested: BTreeSet::new(),
             required: BTreeMap::new(),
+            required_all: BTreeSet::new(),
         }
     }
 
@@ -737,19 +740,20 @@ impl<'a> BuildSelection<'a> {
             self.selector,
             apply_selector,
             self.required.get(target.name()),
+            self.required_all.contains(target.name()),
         )
     }
 }
 
-/// Choose a node's cells: the `selector`-matched cells (only when `apply_selector` — i.e. the node
-/// was explicitly requested) unioned with any dependency-`required` cells (looked up by slug and
-/// always included, even when `skip`ped or excluded by the selector). A pure transitive producer is
-/// built with `apply_selector = false`, so a consumer's `-s` selection never filters it.
+/// Choose a node's cells: selector-matched cells unioned with exact paired producer cells and
+/// all eligible cells required by `dependsOn`. Exact paired cells preserve existing skip behavior;
+/// all-cell dependencies exclude fragment-skipped cells regardless of the consumer's selector.
 pub fn select_node_cells(
     target: &Arc<Target>,
     selector: &Selector,
     apply_selector: bool,
     required: Option<&BTreeSet<String>>,
+    require_all: bool,
 ) -> Result<Vec<Cell>, CoreError> {
     let mut chosen = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
@@ -762,6 +766,14 @@ pub fn select_node_cells(
     if let Some(required) = required {
         for cell in cells(target)? {
             if required.contains(cell.slug.as_ref()) && seen.insert(cell.slug.as_ref().to_owned()) {
+                chosen.push(cell);
+            }
+        }
+    }
+    if require_all {
+        for cell in cells(target)? {
+            let fragment_skipped = cell.skip && !cell.skip_pins.is_empty();
+            if !fragment_skipped && seen.insert(cell.slug.as_ref().to_owned()) {
                 chosen.push(cell);
             }
         }
@@ -1319,6 +1331,55 @@ mod tests {
         let selected = cells_selected(&target, &one).unwrap();
         assert_eq!(selected.len(), 1);
         assert_eq!(selected[0].slug.as_ref(), "mini_lite_amd64_cosi");
+    }
+
+    #[test]
+    fn depends_on_expansion_ignores_consumer_selector_deduplicates_and_drops_fragment_skips() {
+        let tmp = TempDir::new().unwrap();
+        write(
+            tmp.path(),
+            "image.yaml",
+            indoc! {"
+                name: mini
+                matrix:
+                  edition: [lite, pro]
+                  arch: [amd64, arm64]
+                outputs:
+                  - format: cosi
+                base:
+                  path: ./b.img
+                config:
+                  os:
+                    hostname: mini
+            "},
+        );
+        write(tmp.path(), "by-edition/pro.yaml", "skip: true\n");
+        let definition = load_image(tmp.path().join("image.yaml")).unwrap();
+        let target = Arc::new(Target {
+            definition,
+            dir: tmp.path().to_path_buf(),
+            default_outputs: Vec::new(),
+            output_artifacts: OutputArtifactsPolicy::default(),
+            root: tmp.path().to_path_buf(),
+            base_images: BaseImageCatalogue::default(),
+            tools_dir_sources: Vec::new(),
+        });
+        let selector = Selector::parse(&["edition=pro".to_owned()], &[], &[]).unwrap();
+        let cells = select_node_cells(&target, &selector, false, None, true).unwrap();
+        assert_eq!(cells.len(), 2);
+        assert!(cells.iter().all(|cell| cell.axes["edition"] == "lite"));
+
+        let required = BTreeSet::from([cells[0].slug.as_ref().to_owned()]);
+        let deduplicated =
+            select_node_cells(&target, &selector, false, Some(&required), true).unwrap();
+        assert_eq!(deduplicated.len(), 2);
+        assert_eq!(
+            deduplicated
+                .iter()
+                .filter(|cell| cell.slug == cells[0].slug)
+                .count(),
+            1
+        );
     }
 
     #[test]
