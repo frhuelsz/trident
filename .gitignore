@@ -374,3 +374,4 @@ vendor/
 /logstream*.log
 /*-metrics*.jsonl
 /metrics-*.jsonl
+/.factory-work/
