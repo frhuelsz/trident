@@ -106,11 +106,13 @@ this protocol; everything else applies unchanged.
   repeating work itself. It does not apply to `factory-quality` and `factory-tester`, whose role
   is independent verification of the coder's work: never pass it on to them, and never reduce
   their review or integration test to a read-only one because of it.
-- **Protected agent files.** Treat `.github/agents/` as protected only when an edit or commit
-  there has actually failed in this session, never by assumption: Copilot cloud agent sessions,
-  for example, commit agent files normally. When it has failed, the analyst changes only what it
-  may and returns the proposed agent or skill change in its `summary`; the supervisor lists it
-  under "Factory configuration updates" as a proposal for a human.
+- **Agent and skill changes in cloud sessions.** In a Copilot cloud agent session the analyst
+  changes only `.factory/`. It returns any proposed change to `.github/agents/` or
+  `.github/skills/` in its `summary`, and the supervisor lists it under "Factory configuration
+  updates" as a proposal for a human. (Supervisors in these sessions have repeatedly treated
+  uncommitted agent-file edits as unpublishable and left them for the runtime to sweep up.) In
+  other runtimes, treat those directories as protected only when an edit or commit there has
+  actually failed.
 - **Draft pull requests.** If the runtime opens a draft pull request at the start and the change
   becomes ready, mark it ready for review if the runtime allows it; otherwise say in the final
   report that it is ready for a human to mark ready. A change that is not ready stays a draft.

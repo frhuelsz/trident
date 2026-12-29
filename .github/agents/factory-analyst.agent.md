@@ -141,8 +141,8 @@ request (or of the pull request opened once the job resumes, if it stopped to as
   the session's progress-reporting tool to commit and push.
 - **When only the supervisor can commit** (see "Runtime differences" in `factory-protocol`), do
   not commit: leave your changes in the working tree and list every changed path in the `files`
-  field of your outcome. Only if an edit under `.github/agents/` actually fails, put the
-  proposed agent change in your `summary` instead.
+  field of your outcome. In a Copilot cloud agent session, or if an edit under `.github/`
+  fails, do not edit agents or skills: put the proposed change in your `summary` instead.
 - **Orchestrated:** follow the orchestrator's instructions for getting changes onto the job's
   branch; if it owns commits, leave the changes in the working tree and declare them in your
   outcome.
