@@ -1326,21 +1326,10 @@ async fn convert(args: &ConvertArgs, engine: &EngineOverride) -> Result<(), AppE
 
     // Default the output beside the input (its name with the target extension); an explicit `-o` is
     // resolved against the current directory.
-    let default_name = format!(
-        "{}.{}",
-        input
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("converted"),
-        format_extension(args.to)
-    );
     let input_parent = input
         .parent()
         .map_or_else(|| cwd.clone(), Path::to_path_buf);
-    let final_output = match &args.output {
-        Some(path) => tailor_config::absolutize(path, &cwd),
-        None => input_parent.join(&default_name),
-    };
+    let final_output = resolve_convert_output(&input, &cwd, args.to, args.output.as_deref());
     let output_parent = final_output
         .parent()
         .map_or_else(|| cwd.clone(), Path::to_path_buf);
@@ -1467,14 +1456,38 @@ async fn convert(args: &ConvertArgs, engine: &EngineOverride) -> Result<(), AppE
 /// directory/`pxe` forms, so every convert format has a real extension.
 fn format_extension(format: OutputFormat) -> &'static str {
     match format {
-        OutputFormat::Cosi => "cosi",
+        OutputFormat::Cosi | OutputFormat::BaremetalImage => "cosi",
         OutputFormat::Vhd | OutputFormat::VhdFixed => "vhd",
         OutputFormat::Vhdx => "vhdx",
         OutputFormat::Qcow2 => "qcow2",
-        OutputFormat::Raw | OutputFormat::BaremetalImage => "raw",
+        OutputFormat::Raw => "raw",
         OutputFormat::Iso => "iso",
         OutputFormat::PxeTar => "tar.gz",
         OutputFormat::PxeDir => "",
+    }
+}
+
+fn resolve_convert_output(
+    input: &Path,
+    cwd: &Path,
+    format: OutputFormat,
+    explicit_output: Option<&Path>,
+) -> PathBuf {
+    if let Some(path) = explicit_output {
+        tailor_config::absolutize(path, cwd)
+    } else {
+        let default_name = format!(
+            "{}.{}",
+            input
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("converted"),
+            format_extension(format)
+        );
+        let input_parent = input
+            .parent()
+            .map_or_else(|| cwd.to_path_buf(), Path::to_path_buf);
+        input_parent.join(default_name)
     }
 }
 
@@ -2928,6 +2941,39 @@ mod tests {
         LocalImage {
             architecture: architecture.to_owned(),
             ..local_image(Vec::new())
+        }
+    }
+
+    #[test]
+    fn resolve_convert_output_keeps_explicit_path() {
+        let cwd = Path::new("/tmp/tailor-work");
+        let input = cwd.join("imgs/disk.vhdx");
+        assert_eq!(
+            resolve_convert_output(
+                &input,
+                cwd,
+                OutputFormat::BaremetalImage,
+                Some(Path::new("chosen/custom.img")),
+            ),
+            cwd.join("chosen/custom.img")
+        );
+    }
+
+    #[test]
+    fn format_extension_maps_every_convert_format() {
+        let cases = [
+            (OutputFormat::Cosi, "cosi"),
+            (OutputFormat::Vhd, "vhd"),
+            (OutputFormat::VhdFixed, "vhd"),
+            (OutputFormat::Vhdx, "vhdx"),
+            (OutputFormat::Qcow2, "qcow2"),
+            (OutputFormat::Raw, "raw"),
+            (OutputFormat::BaremetalImage, "cosi"),
+            (OutputFormat::PxeTar, "tar.gz"),
+            (OutputFormat::PxeDir, ""),
+        ];
+        for (format, expected) in cases {
+            assert_eq!(format_extension(format), expected);
         }
     }
 

@@ -905,11 +905,11 @@ pub fn output_slug(slug: &str, clone_index: Option<u32>) -> String {
 /// artifact tailor publishes when `compression:` is set.
 pub fn artifact_name(slug: &str, format: OutputFormat) -> String {
     let extension = match format {
-        OutputFormat::Cosi => "cosi",
+        OutputFormat::Cosi | OutputFormat::BaremetalImage => "cosi",
         OutputFormat::Vhd | OutputFormat::VhdFixed => "vhd",
         OutputFormat::Vhdx => "vhdx",
         OutputFormat::Qcow2 => "qcow2",
-        OutputFormat::Raw | OutputFormat::BaremetalImage => "raw",
+        OutputFormat::Raw => "raw",
         OutputFormat::Iso => "iso",
         OutputFormat::PxeTar => "tar.gz",
         OutputFormat::PxeDir => return slug.to_owned(),
@@ -946,6 +946,25 @@ mod tests {
     };
 
     use crate::testing::{FakeExecutor, FakeResolver};
+
+    #[test]
+    fn artifact_name_maps_every_output_format() {
+        let cases = [
+            (OutputFormat::Cosi, "image.cosi"),
+            (OutputFormat::Vhd, "image.vhd"),
+            (OutputFormat::VhdFixed, "image.vhd"),
+            (OutputFormat::Vhdx, "image.vhdx"),
+            (OutputFormat::Qcow2, "image.qcow2"),
+            (OutputFormat::Raw, "image.raw"),
+            (OutputFormat::BaremetalImage, "image.cosi"),
+            (OutputFormat::Iso, "image.iso"),
+            (OutputFormat::PxeTar, "image.tar.gz"),
+        ];
+        for (format, expected) in cases {
+            assert_eq!(artifact_name("image", format), expected);
+        }
+        assert_eq!(artifact_name("image", OutputFormat::PxeDir), "image");
+    }
 
     #[test]
     fn output_slug_suffixes_each_clone_distinctly() {

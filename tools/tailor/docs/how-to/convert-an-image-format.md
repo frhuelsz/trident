@@ -8,6 +8,9 @@ via the same janitor as `tailor build`).
 ```bash
 tailor convert ./disk.qcow2 --to raw
 # → ./disk.raw
+
+tailor convert ./disk.vhdx --to baremetal-image
+# → ./disk.cosi
 ```
 
 By default the output is written **beside the input**, with the target format's extension. Use `-o`

@@ -19,7 +19,7 @@ outputs:
 | `iso` | `.iso` |
 | `pxe-dir` | directory named as the cell slug |
 | `pxe-tar` | `.tar.gz` |
-| `baremetal-image` | `.raw` |
+| `baremetal-image` | `.cosi` |
 
 Optional output fields:
 
