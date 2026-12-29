@@ -8,7 +8,10 @@ use anyhow::{bail, Context, Error};
 use filesystem::FileSystemData;
 use log::{debug, trace};
 
-use osutils::osrelease::{Distro, OsRelease};
+use osutils::{
+    container,
+    osrelease::{Distro, OsRelease},
+};
 use trident_api::{
     config::{HostConfiguration, Partition, VerityDevice},
     constants::{
@@ -148,6 +151,21 @@ impl EngineContext {
     /// `filesystems` field is initialized to an empty vector and should be
     /// populated later if needed via [`EngineContext::populate_filesystems`].
     pub fn new(params: EngineContextParams) -> Result<Self, TridentError> {
+        let in_container = container::is_running_in_container()?;
+        let host_root = if in_container {
+            Some(container::get_host_root_path()?)
+        } else {
+            None
+        };
+        Self::new_with_roots(params, in_container, host_root.as_deref(), Path::new("/"))
+    }
+
+    fn new_with_roots(
+        params: EngineContextParams,
+        in_container: bool,
+        host_root: Option<&Path>,
+        native_root: &Path,
+    ) -> Result<Self, TridentError> {
         let graph = super::build_storage_graph(&params.spec.storage)?;
 
         // Get the ESP mount path from the storage graph. This should be
@@ -160,7 +178,17 @@ impl EngineContext {
                 )))?
                 .to_path_buf();
 
-        let os_release = OsRelease::read().structured(InternalError::Internal(
+        let os_release = if in_container {
+            let host_root = host_root.ok_or_else(|| {
+                TridentError::new(InternalError::Internal(
+                    "Host root path is required when running in a container",
+                ))
+            })?;
+            OsRelease::read_root(host_root)
+        } else {
+            OsRelease::read_root(native_root)
+        }
+        .structured(InternalError::Internal(
             "Failed to read OS release information",
         ))?;
         let bootloader = params.image.as_ref().and_then(OsImage::bootloader);
@@ -476,13 +504,93 @@ mod tests {
     use const_format::formatcp;
     use maplit::btreemap;
 
-    use osutils::testutils::repart::TEST_DISK_DEVICE_PATH;
+    use osutils::{osrelease::AzureLinuxRelease, testutils::repart::TEST_DISK_DEVICE_PATH};
 
     use trident_api::config::{
         self, AbUpdate, AbVolumePair, Disk, FileSystem, FileSystemSource, HostConfiguration,
         MountOptions, MountPoint, Partition, PartitionSize, PartitionType, Raid, RaidLevel,
         SoftwareRaidArray, Storage, VerityDevice,
     };
+
+    fn engine_context_params() -> EngineContextParams {
+        EngineContextParams {
+            spec: HostConfiguration {
+                storage: config::Storage {
+                    disks: vec![Disk {
+                        id: "os".to_owned(),
+                        device: PathBuf::from("/dev/sda"),
+                        partitions: vec![Partition {
+                            id: "esp".to_owned(),
+                            size: 4096.into(),
+                            partition_type: PartitionType::Esp,
+                            uuid: None,
+                            label: None,
+                        }],
+                        ..Default::default()
+                    }],
+                    filesystems: vec![FileSystem {
+                        device_id: Some("esp".to_owned()),
+                        mount_point: Some(MountPoint {
+                            path: PathBuf::from("/boot/efi"),
+                            options: MountOptions::empty(),
+                        }),
+                        source: FileSystemSource::Image,
+                        is_esp: true,
+                    }],
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            spec_old: HostConfiguration::default(),
+            servicing_type: ServicingType::NoActiveServicing,
+            is_stream_image: false,
+            partition_paths: Default::default(),
+            ab_active_volume: None,
+            disk_uuids: Default::default(),
+            install_index: 0,
+            image: None,
+            is_uki: None,
+        }
+    }
+
+    #[test]
+    fn test_new_reads_host_os_release_from_selected_root() {
+        let host_root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(host_root.path().join("etc")).unwrap();
+        std::fs::write(
+            host_root.path().join("etc/os-release"),
+            "ID=azurelinux\nVERSION_ID=3.0\nVARIANT_ID=azurecontainerlinux\n",
+        )
+        .unwrap();
+
+        let container_ctx = EngineContext::new_with_roots(
+            engine_context_params(),
+            true,
+            Some(host_root.path()),
+            Path::new("/"),
+        )
+        .unwrap();
+        assert_eq!(
+            container_ctx.host_os_release.get_distro(),
+            Distro::AzureContainerLinux
+        );
+
+        let native_root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(native_root.path().join("etc")).unwrap();
+        std::fs::write(
+            native_root.path().join("etc/os-release"),
+            "ID=azurelinux\nVERSION_ID=3.0\n",
+        )
+        .unwrap();
+
+        let native_ctx =
+            EngineContext::new_with_roots(engine_context_params(), false, None, native_root.path())
+                .unwrap();
+        assert_eq!(
+            native_ctx.host_os_release.get_distro(),
+            Distro::AzureLinux(AzureLinuxRelease::AzL3)
+        );
+    }
 
     #[test]
     fn test_get_root_block_device_path() {

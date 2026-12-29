@@ -1,4 +1,7 @@
-use std::{fs, path::PathBuf};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Context, Error};
 use chrono::Utc;
@@ -8,7 +11,7 @@ use log::{debug, error, info, trace, warn};
 use osutils::{block_devices, container, efivar, lsblk, pcrlock, veritysetup, virt};
 use trident_api::{
     constants::internal_params::VIRTDEPLOY_BOOT_ORDER_WORKAROUND,
-    constants::ROOT_MOUNT_POINT_PATH,
+    constants::{ROOT_MOUNT_POINT_PATH, USR_MOUNT_POINT_PATH},
     error::{
         HealthChecksError, InternalError, ReportError, ServicingError, TridentError,
         TridentResultExt,
@@ -92,17 +95,17 @@ pub fn validate_boot(datastore: &mut DataStore) -> Result<BootValidationResult, 
     })?;
 
     // Get the block device path of the current root
-    let current_root_path =
-        get_current_root_device_path(&ctx).message("Failed to get root block device path")?;
+    let current_device_path =
+        get_current_device_path(&ctx).message("Failed to get boot device path")?;
 
-    // Get expected root device path
-    let expected_root_path =
-        get_expected_root_device_path(&ctx).message("Failed to get expected root device path")?;
+    // Get expected boot device path
+    let expected_device_path =
+        get_expected_device_path(&ctx).message("Failed to get expected boot device path")?;
 
-    // Check that the machine booted from the expected root device
+    // Check that the machine booted from the expected device
     let booted_to_expected_root =
-        compare_root_device_paths(current_root_path.clone(), expected_root_path.clone())
-            .message("Host failed to boot from expected root device")?;
+        compare_device_paths(current_device_path.clone(), expected_device_path.clone())
+            .message("Host failed to boot from expected device")?;
 
     match (booted_to_expected_root, current_servicing_state) {
         (true, ServicingState::CleanInstallFinalized)
@@ -127,8 +130,8 @@ pub fn validate_boot(datastore: &mut DataStore) -> Result<BootValidationResult, 
             // and leave host status alone
             error!("Host failed to rollback into the servicing OS");
             return Err(TridentError::new(ServicingError::AbUpdateRebootCheck {
-                root_device_path: current_root_path.to_string_lossy().to_string(),
-                expected_device_path: expected_root_path.to_string_lossy().to_string(),
+                root_device_path: current_device_path.to_string_lossy().to_string(),
+                expected_device_path: expected_device_path.to_string_lossy().to_string(),
             }));
         }
         (false, ServicingState::CleanInstallFinalized) => {
@@ -141,8 +144,8 @@ pub fn validate_boot(datastore: &mut DataStore) -> Result<BootValidationResult, 
             })?;
 
             return Err(TridentError::new(ServicingError::CleanInstallRebootCheck {
-                root_device_path: current_root_path.to_string_lossy().to_string(),
-                expected_device_path: expected_root_path.to_string_lossy().to_string(),
+                root_device_path: current_device_path.to_string_lossy().to_string(),
+                expected_device_path: expected_device_path.to_string_lossy().to_string(),
             }));
         }
         (true, ServicingState::AbUpdateHealthCheckFailed) => {
@@ -157,7 +160,7 @@ pub fn validate_boot(datastore: &mut DataStore) -> Result<BootValidationResult, 
 
             return Err(TridentError::new(
                 HealthChecksError::AbUpdateHealthCheckCommitCheck {
-                    expected_device_path: current_root_path.to_string_lossy().to_string(),
+                    expected_device_path: current_device_path.to_string_lossy().to_string(),
                 },
             ));
         }
@@ -172,8 +175,8 @@ pub fn validate_boot(datastore: &mut DataStore) -> Result<BootValidationResult, 
             })?;
 
             return Err(TridentError::new(ServicingError::AbUpdateRebootCheck {
-                root_device_path: current_root_path.to_string_lossy().to_string(),
-                expected_device_path: expected_root_path.to_string_lossy().to_string(),
+                root_device_path: current_device_path.to_string_lossy().to_string(),
+                expected_device_path: expected_device_path.to_string_lossy().to_string(),
             }));
         }
         (false, ServicingState::ManualRollbackAbFinalized) => {
@@ -188,8 +191,8 @@ pub fn validate_boot(datastore: &mut DataStore) -> Result<BootValidationResult, 
 
             return Err(TridentError::new(
                 ServicingError::ManualRollbackRebootCheck {
-                    root_device_path: current_root_path.to_string_lossy().to_string(),
-                    expected_device_path: expected_root_path.to_string_lossy().to_string(),
+                    root_device_path: current_device_path.to_string_lossy().to_string(),
+                    expected_device_path: expected_device_path.to_string_lossy().to_string(),
                 },
             ));
         }
@@ -398,145 +401,188 @@ fn run_health_checks(
     Ok(BootValidationResult::ValidBootProvisioned)
 }
 
-/// Returns the current root device path, i.e., the path of the root block device that the host
-/// booted from. The path is given in its canonical form.
-fn get_current_root_device_path(ctx: &EngineContext) -> Result<PathBuf, TridentError> {
-    let current_root_device_path = if ctx.storage_graph.root_fs_is_verity() {
-        let root_device_id = ctx
-            .get_root_block_device_id()
-            .structured(ServicingError::GetRootBlockDeviceId)?;
-        debug!("Root device ID: {}", root_device_id);
+/// Returns the current boot device path. The path is given in its canonical form.
+fn get_current_device_path(ctx: &EngineContext) -> Result<PathBuf, TridentError> {
+    get_current_device_path_with(
+        ctx,
+        block_devices::get_root_device_path,
+        block_devices::get_usr_device_path,
+        get_verity_data_device_path,
+    )
+}
+
+/// Resolves the current boot device with injectable OS path lookups. The selection of `/`, `/usr`,
+/// or the selected filesystem's verity data device remains here so unit tests exercise the
+/// production decision while supplying deterministic paths.
+fn get_current_device_path_with<RootPath, UsrPath, VerityPath>(
+    ctx: &EngineContext,
+    root_device_path: RootPath,
+    usr_device_path: UsrPath,
+    verity_data_device_path: VerityPath,
+) -> Result<PathBuf, TridentError>
+where
+    RootPath: FnOnce() -> Result<PathBuf, TridentError>,
+    UsrPath: FnOnce() -> Result<PathBuf, TridentError>,
+    VerityPath: FnOnce(&EngineContext, &BlockDeviceId) -> Result<PathBuf, Error>,
+{
+    let is_acl = ctx.host_os_release.get_distro().is_acl();
+    let (device_id, is_verity) = get_boot_device_selection(ctx);
+
+    let current_device_path = if is_verity {
+        let device_id = device_id.structured(ServicingError::GetRootBlockDeviceId)?;
+        debug!("Boot device ID: {}", device_id);
 
         // Fetch the actual verity data device path in the system
-        get_verity_data_device_path(ctx, &root_device_id)
+        verity_data_device_path(ctx, &device_id)
             .structured(ServicingError::GetRootVerityDataDevPath)?
+    } else if is_acl {
+        let _device_id = device_id.structured(ServicingError::GetRootBlockDeviceId)?;
+        usr_device_path()?
     } else {
-        block_devices::get_root_device_path()?
+        root_device_path()?
     };
 
     // Try to canonicalize the path
-    let root_path_canonical = match current_root_device_path.canonicalize() {
+    let device_path_canonical = match current_device_path.canonicalize() {
         Ok(canonical_path) => {
             // If the paths are different, log both
-            if canonical_path != current_root_device_path {
+            if canonical_path != current_device_path {
                 info!(
-                    "Current root device path: '{}' ('{}')",
+                    "Current boot device path: '{}' ('{}')",
                     canonical_path.display(),
-                    current_root_device_path.display(),
+                    current_device_path.display(),
                 );
-            } else if let Some(partuuid_path) =
-                construct_by_partuuid_path(&current_root_device_path)
-            {
+            } else if let Some(partuuid_path) = construct_by_partuuid_path(&current_device_path) {
                 // If they are the same, try to construct the by-partuuid path
                 info!(
-                    "Current root device path: '{}' ('{}')",
+                    "Current boot device path: '{}' ('{}')",
                     canonical_path.display(),
                     partuuid_path.display(),
                 );
             } else {
-                info!("Current root device path: '{}'", canonical_path.display(),);
+                info!("Current boot device path: '{}'", canonical_path.display(),);
             }
             canonical_path
         }
         Err(err) => {
             warn!(
-                "Failed to canonicalize root device path '{}': {}",
-                current_root_device_path.display(),
+                "Failed to canonicalize boot device path '{}': {}",
+                current_device_path.display(),
                 err
             );
 
             // Attempt to construct the by-partuuid path
-            if let Some(partuuid_path) = construct_by_partuuid_path(&current_root_device_path) {
+            if let Some(partuuid_path) = construct_by_partuuid_path(&current_device_path) {
                 info!(
-                    "Current root device path: '{}' ('{}')",
-                    current_root_device_path.display(),
+                    "Current boot device path: '{}' ('{}')",
+                    current_device_path.display(),
                     partuuid_path.display(),
                 );
             }
 
-            current_root_device_path.clone()
+            current_device_path.clone()
         }
     };
 
-    Ok(root_path_canonical)
+    Ok(device_path_canonical)
 }
 
-/// Returns the path of the root device that the host was expected to boot from. The path is given
-/// in its canonical form.
-fn get_expected_root_device_path(ctx: &EngineContext) -> Result<PathBuf, TridentError> {
-    // Get the block device ID of root
-    let root_device_id = ctx
-        .get_root_block_device_id()
-        .structured(ServicingError::GetRootBlockDeviceId)?;
+/// Returns the path of the device that the host was expected to boot from. The path is given in
+/// its canonical form.
+fn get_expected_device_path(ctx: &EngineContext) -> Result<PathBuf, TridentError> {
+    let (device_id, is_verity) = get_boot_device_selection(ctx);
+    let device_id = device_id.structured(ServicingError::GetRootBlockDeviceId)?;
 
-    let expected_root_path = if ctx.storage_graph.root_fs_is_verity() {
-        // If root is on verity, fetch the block device path of the verity data device. Because
+    let expected_device_path = if is_verity {
+        // If the selected filesystem is on verity, fetch the data device path. Because
         // get_block_device_path(), which is called eventually, already has the logic for
         // determining the update volume, i.e. volume we expect to have booted from, getting the
         // block device path of the verity data device is sufficient.
-        let root_verity_device_config = ctx.get_verity_config(&root_device_id).structured(
+        let verity_device_config = ctx.get_verity_config(&device_id).structured(
             // This should never happen. At this point we know the root device
             // is a verity device and we've already found the BlockDeviceId of
             // the verity device, so this search MUST always succeed, otherwise
             // the graph is severely corrupted.
             InternalError::Internal(
-                "Graph is invalid: verity config for root device could not be found.",
+                "Graph is invalid: verity config for boot device could not be found.",
             ),
         )?;
 
-        let (verity_data_path, _) =
-            verity::get_verity_device_paths(ctx, &root_verity_device_config)
-                .structured(ServicingError::GetRootVerityDataDevPath)?;
+        let (verity_data_path, _) = verity::get_verity_device_paths(ctx, &verity_device_config)
+            .structured(ServicingError::GetRootVerityDataDevPath)?;
 
         verity_data_path
     } else {
-        // Fetch the expected root device path
-        ctx.get_block_device_path(&root_device_id).structured(
-            ServicingError::GetBlockDevicePath {
-                device_id: root_device_id.to_string(),
-            },
-        )?
+        // Fetch the expected boot device path
+        ctx.get_block_device_path(&device_id)
+            .structured(ServicingError::GetBlockDevicePath {
+                device_id: device_id.to_string(),
+            })?
     };
 
     // Try to canonicalize the path
-    let root_path_canonical = match expected_root_path.canonicalize() {
+    let device_path_canonical = match expected_device_path.canonicalize() {
         Ok(canonical_path) => {
-            if canonical_path != expected_root_path {
+            if canonical_path != expected_device_path {
                 info!(
-                    "Expected root device path: '{}' ('{}')",
+                    "Expected boot device path: '{}' ('{}')",
                     canonical_path.display(),
-                    expected_root_path.display(),
+                    expected_device_path.display(),
                 );
-            } else if let Some(partuuid_path) = construct_by_partuuid_path(&expected_root_path) {
+            } else if let Some(partuuid_path) = construct_by_partuuid_path(&expected_device_path) {
                 info!(
-                    "Expected root device path: '{}' ('{}')",
+                    "Expected boot device path: '{}' ('{}')",
                     canonical_path.display(),
                     partuuid_path.display(),
                 );
             } else {
-                info!("Expected root device path: '{}'", canonical_path.display(),);
+                info!("Expected boot device path: '{}'", canonical_path.display(),);
             }
             canonical_path
         }
         Err(err) => {
             warn!(
-                "Failed to canonicalize root device path '{}': {}",
-                expected_root_path.display(),
+                "Failed to canonicalize boot device path '{}': {}",
+                expected_device_path.display(),
                 err
             );
 
-            if let Some(partuuid_path) = construct_by_partuuid_path(&expected_root_path) {
+            if let Some(partuuid_path) = construct_by_partuuid_path(&expected_device_path) {
                 info!(
-                    "Current root device path: '{}' ('{}')",
-                    expected_root_path.display(),
+                    "Expected boot device path: '{}' ('{}')",
+                    expected_device_path.display(),
                     partuuid_path.display(),
                 );
             }
-            expected_root_path.clone()
+            expected_device_path.clone()
         }
     };
 
-    Ok(root_path_canonical)
+    Ok(device_path_canonical)
+}
+
+/// Returns the selected boot filesystem's block device ID and whether it uses verity.
+fn get_boot_device_selection(ctx: &EngineContext) -> (Option<BlockDeviceId>, bool) {
+    if ctx.host_os_release.get_distro().is_acl() {
+        (
+            ctx.spec
+                .storage
+                .filesystems
+                .iter()
+                .find(|filesystem| {
+                    filesystem.mount_point.as_ref().is_some_and(|mount_point| {
+                        mount_point.path == Path::new(USR_MOUNT_POINT_PATH)
+                    })
+                })
+                .and_then(|filesystem| filesystem.device_id.clone()),
+            ctx.storage_graph.usr_fs_is_verity(),
+        )
+    } else {
+        (
+            ctx.get_root_block_device_id(),
+            ctx.storage_graph.root_fs_is_verity(),
+        )
+    }
 }
 
 /// Returns the by-partuuid path of the given device path, if it exists.
@@ -550,20 +596,19 @@ fn construct_by_partuuid_path(device_path: &PathBuf) -> Option<PathBuf> {
     None
 }
 
-/// Compares the expected root device path with the current root device path that the host booted
-/// from. Returns true if they match; false otherwise.
-fn compare_root_device_paths(
-    root_dev_path: PathBuf,
-    expected_root_dev_path: PathBuf,
+/// Compares the expected device path with the current device path that the host booted from.
+/// Returns true if they match; false otherwise.
+fn compare_device_paths(
+    device_path: PathBuf,
+    expected_device_path: PathBuf,
 ) -> Result<bool, TridentError> {
-    // If current root device path is NOT the same as the expected root device path, return false.
-    if root_dev_path != expected_root_dev_path {
+    if device_path != expected_device_path {
         return Ok(false);
     }
 
     info!(
-        "Host booted from expected root device '{}'",
-        root_dev_path.display()
+        "Host booted from expected device '{}'",
+        device_path.display()
     );
 
     Ok(true)
@@ -770,12 +815,12 @@ fn get_verity_data_device_path(
 mod tests {
     use super::*;
 
-    use std::path::PathBuf;
+    use std::{cell::RefCell, path::PathBuf};
 
     use const_format::formatcp;
     use maplit::btreemap;
 
-    use osutils::testutils::repart::TEST_DISK_DEVICE_PATH;
+    use osutils::{osrelease::OsRelease, testutils::repart::TEST_DISK_DEVICE_PATH};
     use trident_api::{
         config::{
             AbUpdate, AbVolumePair, Disk, FileSystem, FileSystemSource, MountOptions, MountPoint,
@@ -786,8 +831,283 @@ mod tests {
         status::AbVolumeSelection,
     };
 
+    fn acl_context(is_verity: bool) -> EngineContext {
+        let mut ctx = EngineContext {
+            servicing_type: ServicingType::CleanInstall,
+            ..Default::default()
+        };
+        ctx.host_os_release = OsRelease {
+            id: Some("azurelinux".to_owned()),
+            version_id: Some("3.0".to_owned()),
+            variant_id: Some("azurecontainerlinux".to_owned()),
+            ..Default::default()
+        };
+        ctx.spec.storage.disks.push(Disk {
+            id: "os".to_owned(),
+            device: PathBuf::from("/dev/sdb"),
+            partitions: vec![
+                Partition {
+                    id: "shared-root".to_owned(),
+                    size: 4096.into(),
+                    partition_type: PartitionType::Root,
+                    uuid: None,
+                    label: None,
+                },
+                Partition {
+                    id: "usr-a".to_owned(),
+                    size: 4096.into(),
+                    partition_type: PartitionType::Root,
+                    uuid: None,
+                    label: None,
+                },
+                Partition {
+                    id: "usr-b".to_owned(),
+                    size: 4096.into(),
+                    partition_type: PartitionType::Root,
+                    uuid: None,
+                    label: None,
+                },
+                Partition {
+                    id: "usr-hash-a".to_owned(),
+                    size: 4096.into(),
+                    partition_type: PartitionType::RootVerity,
+                    uuid: None,
+                    label: None,
+                },
+                Partition {
+                    id: "usr-hash-b".to_owned(),
+                    size: 4096.into(),
+                    partition_type: PartitionType::RootVerity,
+                    uuid: None,
+                    label: None,
+                },
+            ],
+            ..Default::default()
+        });
+        ctx.spec.storage.filesystems = vec![
+            FileSystem {
+                device_id: Some("shared-root".to_owned()),
+                mount_point: Some(MountPoint {
+                    path: PathBuf::from("/"),
+                    options: MountOptions::empty(),
+                }),
+                source: FileSystemSource::Image,
+                is_esp: false,
+            },
+            FileSystem {
+                device_id: Some(if is_verity {
+                    "usr-verity".to_owned()
+                } else {
+                    "usr".to_owned()
+                }),
+                mount_point: Some(MountPoint {
+                    path: PathBuf::from("/usr"),
+                    options: MountOptions::empty(),
+                }),
+                source: FileSystemSource::Image,
+                is_esp: false,
+            },
+        ];
+        ctx.spec.storage.ab_update = Some(AbUpdate {
+            volume_pairs: vec![
+                AbVolumePair {
+                    id: "usr".to_owned(),
+                    volume_a_id: "usr-a".to_owned(),
+                    volume_b_id: "usr-b".to_owned(),
+                },
+                AbVolumePair {
+                    id: "usr-hash".to_owned(),
+                    volume_a_id: "usr-hash-a".to_owned(),
+                    volume_b_id: "usr-hash-b".to_owned(),
+                },
+            ],
+        });
+        if is_verity {
+            ctx.spec.storage.verity = vec![VerityDevice {
+                id: "usr-verity".to_owned(),
+                name: "usr".to_owned(),
+                data_device_id: "usr".to_owned(),
+                hash_device_id: "usr-hash".to_owned(),
+                ..Default::default()
+            }];
+        }
+        ctx.partition_paths = btreemap! {
+            "shared-root".to_owned() => PathBuf::from("/dev/shared-root"),
+            "usr-a".to_owned() => PathBuf::from("/dev/sdb2"),
+            "usr-b".to_owned() => PathBuf::from("/dev/sdb3"),
+            "usr-hash-a".to_owned() => PathBuf::from("/dev/sdb4"),
+            "usr-hash-b".to_owned() => PathBuf::from("/dev/sdb5"),
+        };
+        ctx.storage_graph = ctx.spec.storage.build_graph().unwrap();
+        ctx
+    }
+
     #[test]
-    fn test_get_expected_root_device_path() {
+    fn test_get_expected_device_path_selects_acl_usr_volume() {
+        for is_verity in [false, true] {
+            for (servicing_type, active_volume, expected) in [
+                (ServicingType::CleanInstall, None, "/dev/sdb2"),
+                (
+                    ServicingType::AbUpdate,
+                    Some(AbVolumeSelection::VolumeA),
+                    "/dev/sdb3",
+                ),
+                (
+                    ServicingType::AbUpdate,
+                    Some(AbVolumeSelection::VolumeB),
+                    "/dev/sdb2",
+                ),
+                (
+                    ServicingType::ManualRollbackAb,
+                    Some(AbVolumeSelection::VolumeA),
+                    "/dev/sdb3",
+                ),
+                (
+                    ServicingType::ManualRollbackAb,
+                    Some(AbVolumeSelection::VolumeB),
+                    "/dev/sdb2",
+                ),
+            ] {
+                let mut ctx = acl_context(is_verity);
+                ctx.servicing_type = servicing_type;
+                ctx.ab_active_volume = active_volume;
+                assert_eq!(
+                    get_expected_device_path(&ctx).unwrap(),
+                    PathBuf::from(expected),
+                    "verity={is_verity}, servicing={servicing_type:?}, active={active_volume:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_get_expected_device_path_uses_root_for_non_acl_host() {
+        let mut ctx = acl_context(false);
+        ctx.host_os_release = OsRelease {
+            id: Some("azurelinux".to_owned()),
+            version_id: Some("3.0".to_owned()),
+            ..Default::default()
+        };
+        assert_eq!(
+            get_boot_device_selection(&ctx),
+            (Some("shared-root".to_owned()), false)
+        );
+        assert_eq!(
+            get_expected_device_path(&ctx).unwrap(),
+            PathBuf::from("/dev/shared-root")
+        );
+    }
+
+    #[test]
+    fn test_get_boot_device_selection_uses_acl_usr_and_verity_state() {
+        let non_verity_ctx = acl_context(false);
+        assert_eq!(
+            get_boot_device_selection(&non_verity_ctx),
+            (Some("usr".to_owned()), false)
+        );
+
+        let verity_ctx = acl_context(true);
+        assert_eq!(
+            get_boot_device_selection(&verity_ctx),
+            (Some("usr-verity".to_owned()), true)
+        );
+    }
+
+    #[test]
+    fn test_current_device_path_uses_acl_usr_and_non_acl_root() {
+        let acl_ctx = acl_context(false);
+        assert_eq!(
+            get_current_device_path_with(
+                &acl_ctx,
+                || Ok(PathBuf::from("/dev/current-root")),
+                || Ok(PathBuf::from("/dev/current-usr")),
+                |_, _| Ok(PathBuf::from("/dev/current-verity-data")),
+            )
+            .unwrap(),
+            PathBuf::from("/dev/current-usr")
+        );
+
+        let mut non_acl_ctx = acl_context(false);
+        non_acl_ctx.host_os_release = OsRelease {
+            id: Some("azurelinux".to_owned()),
+            version_id: Some("3.0".to_owned()),
+            ..Default::default()
+        };
+        assert_eq!(
+            get_current_device_path_with(
+                &non_acl_ctx,
+                || Ok(PathBuf::from("/dev/current-root")),
+                || Ok(PathBuf::from("/dev/current-usr")),
+                |_, _| Ok(PathBuf::from("/dev/current-verity-data")),
+            )
+            .unwrap(),
+            PathBuf::from("/dev/current-root")
+        );
+    }
+
+    #[test]
+    fn test_current_device_path_uses_selected_verity_data_device() {
+        let ctx = acl_context(true);
+        let selected_device_id = RefCell::new(None);
+        let current_path = get_current_device_path_with(
+            &ctx,
+            || Ok(PathBuf::from("/dev/current-root")),
+            || Ok(PathBuf::from("/dev/current-usr")),
+            |_, device_id| {
+                *selected_device_id.borrow_mut() = Some(device_id.clone());
+                Ok(PathBuf::from("/dev/current-usr-data"))
+            },
+        )
+        .unwrap();
+
+        assert_eq!(current_path, PathBuf::from("/dev/current-usr-data"));
+        assert_eq!(*selected_device_id.borrow(), Some("usr-verity".to_owned()));
+    }
+
+    #[test]
+    fn test_get_expected_device_path_uses_acl_usr_non_ab_partition() {
+        let mut ctx = acl_context(false);
+        ctx.spec.storage.filesystems[1].device_id = Some("usr-a".to_owned());
+        ctx.partition_paths
+            .insert("usr-a".to_owned(), PathBuf::from("/dev/usr-partition"));
+        assert_eq!(
+            get_expected_device_path(&ctx).unwrap(),
+            PathBuf::from("/dev/usr-partition")
+        );
+    }
+
+    #[test]
+    fn test_acl_missing_usr_returns_root_block_device_id_error() {
+        let mut ctx = acl_context(false);
+        ctx.spec.storage.filesystems.retain(|filesystem| {
+            filesystem
+                .mount_point
+                .as_ref()
+                .is_none_or(|mount_point| mount_point.path != Path::new("/usr"))
+        });
+        let expected_error = ErrorKind::Servicing(ServicingError::GetRootBlockDeviceId);
+        assert_eq!(
+            get_expected_device_path(&ctx).unwrap_err().kind(),
+            &expected_error
+        );
+        assert_eq!(
+            get_current_device_path(&ctx).unwrap_err().kind(),
+            &expected_error
+        );
+    }
+
+    #[test]
+    fn test_compare_device_paths_matches_only_same_device() {
+        assert!(
+            compare_device_paths(PathBuf::from("/dev/sdb2"), PathBuf::from("/dev/sdb2")).unwrap()
+        );
+        assert!(
+            !compare_device_paths(PathBuf::from("/dev/sdb2"), PathBuf::from("/dev/sdb3")).unwrap()
+        );
+    }
+
+    #[test]
+    fn test_get_expected_device_path() {
         let mut ctx = EngineContext {
             servicing_type: ServicingType::CleanInstall,
             ..Default::default()
@@ -834,7 +1154,7 @@ mod tests {
 
         // Test case #0: If no mount points defined, should return an error.
         assert_eq!(
-            get_expected_root_device_path(&ctx).unwrap_err().kind(),
+            get_expected_device_path(&ctx).unwrap_err().kind(),
             &ErrorKind::Servicing(ServicingError::GetRootBlockDeviceId)
         );
 
@@ -849,7 +1169,7 @@ mod tests {
             is_esp: false,
         }];
         assert_eq!(
-            get_expected_root_device_path(&ctx).unwrap_err().kind(),
+            get_expected_device_path(&ctx).unwrap_err().kind(),
             &ErrorKind::Servicing(ServicingError::GetBlockDevicePath {
                 device_id: "root".to_string()
             })
@@ -864,7 +1184,7 @@ mod tests {
             "root-b".to_owned() => PathBuf::from(formatcp!("{TEST_DISK_DEVICE_PATH}3")),
         };
         assert_eq!(
-            get_expected_root_device_path(&ctx).unwrap(),
+            get_expected_device_path(&ctx).unwrap(),
             PathBuf::from(formatcp!("{TEST_DISK_DEVICE_PATH}2"))
         );
 
@@ -873,15 +1193,15 @@ mod tests {
         ctx.ab_active_volume = Some(AbVolumeSelection::VolumeA);
         ctx.servicing_type = ServicingType::AbUpdate;
         assert_eq!(
-            get_expected_root_device_path(&ctx).unwrap(),
+            get_expected_device_path(&ctx).unwrap(),
             PathBuf::from(formatcp!("{TEST_DISK_DEVICE_PATH}3"))
         );
     }
 
-    /// Validates that get_expected_root_device_path() returns the expected root device path when
-    /// root is a verity device.
+    /// Validates that get_expected_device_path() returns the expected root device path when root
+    /// is a verity device.
     #[test]
-    fn test_get_expected_root_device_path_verity() {
+    fn test_get_expected_device_path_verity() {
         let mut ctx = EngineContext {
             servicing_type: ServicingType::CleanInstall,
             ..Default::default()
@@ -1001,10 +1321,15 @@ mod tests {
         // Build storage graph
         ctx.storage_graph = ctx.spec.storage.build_graph().unwrap();
 
+        assert_eq!(
+            get_boot_device_selection(&ctx),
+            (Some("root".to_owned()), true)
+        );
+
         // Test case #1. Should correctly return the expected root device path
         // of 'root-data-a', since servicing type is CleanInstall.
         assert_eq!(
-            get_expected_root_device_path(&ctx).unwrap(),
+            get_expected_device_path(&ctx).unwrap(),
             PathBuf::from(formatcp!("{TEST_DISK_DEVICE_PATH}2"))
         );
 
@@ -1014,7 +1339,7 @@ mod tests {
         ctx.servicing_type = ServicingType::AbUpdate;
         ctx.ab_active_volume = Some(AbVolumeSelection::VolumeA);
         assert_eq!(
-            get_expected_root_device_path(&ctx).unwrap(),
+            get_expected_device_path(&ctx).unwrap(),
             PathBuf::from(formatcp!("{TEST_DISK_DEVICE_PATH}3"))
         );
 
@@ -1022,7 +1347,7 @@ mod tests {
         // path is now the verity data device path of 'root-data-a'.
         ctx.ab_active_volume = Some(AbVolumeSelection::VolumeB);
         assert_eq!(
-            get_expected_root_device_path(&ctx).unwrap(),
+            get_expected_device_path(&ctx).unwrap(),
             PathBuf::from(formatcp!("{TEST_DISK_DEVICE_PATH}2"))
         );
     }
@@ -1054,10 +1379,10 @@ mod functional_test {
     };
 
     #[functional_test]
-    fn test_compare_root_device_paths() {
+    fn test_compare_device_paths() {
         // Test case #0: If current root device path is the same as the expected root device path,
         // should return true.
-        assert!(compare_root_device_paths(
+        assert!(compare_device_paths(
             PathBuf::from(formatcp!("{TEST_DISK_DEVICE_PATH}2")),
             PathBuf::from(formatcp!("{TEST_DISK_DEVICE_PATH}2"))
         )
@@ -1065,7 +1390,7 @@ mod functional_test {
 
         // Test case #1: If current root device path is NOT the same as the expected root device
         // path, should return false.
-        assert!(!compare_root_device_paths(
+        assert!(!compare_device_paths(
             PathBuf::from(formatcp!("{TEST_DISK_DEVICE_PATH}2")),
             PathBuf::from(formatcp!("{TEST_DISK_DEVICE_PATH}3"))
         )
