@@ -91,8 +91,10 @@ Follow the stages in `factory-protocol`:
    in the checkpoint.
    Finally, run `git status`: commit (with the right prefix) or revert every remaining change, so
    nothing is left for the runtime to sweep up. Then publish the final pull request description
-   in full, validation section included (in a cloud session, your last progress report carries
-   it), and re-read it once. In a cloud session, also end your final report with the description
+   in full, validation section included, and re-read it once. In a cloud session, make one last
+   progress report whose description argument is that full text, template headings and
+   validation table included: not the task checklist that earlier reports carried, which would
+   replace it. In a cloud session, also end your final report with the description
    under `Pull request description (use verbatim)` (see "Runtime differences").
 
 ## Deciding, not deferring
