@@ -4,7 +4,7 @@ use std::path::Path;
 
 use anyhow::{anyhow, ensure, Context, Error};
 
-use osutils::container;
+use osutils::{container, sysfs};
 use sysdefs::arch::SystemArchitecture;
 use trident_api::{
     constants::ESP_EFI_DIRECTORY,
@@ -55,10 +55,31 @@ pub(super) fn validate_configuration(ctx: &EngineContext) -> Result<(), TridentE
         }
     }
     if ctx.servicing_type == ServicingType::AbUpdate {
+        validate_overlay_index(ctx, sysfs::overlay_index_enabled)
+            .structured(InvalidInputError::InvalidBootConfiguration)?;
         let esp_path = container::get_host_relative_path(ctx.esp_mount_path.clone())?;
         validate_transition(ctx, &esp_path)
             .structured(InvalidInputError::InvalidBootConfiguration)?;
     }
+    Ok(())
+}
+
+/// Rejects an enabled OverlayFS index for retained-upper A/B updates on ACL MSHV hosts.
+fn validate_overlay_index(
+    ctx: &EngineContext,
+    read_index: impl FnOnce() -> Result<bool, Error>,
+) -> Result<(), Error> {
+    if ctx.servicing_type != ServicingType::AbUpdate
+        || !ctx.host_os_release.get_distro().is_acl()
+        || !ctx.bootloader().is_some_and(Bootloader::uses_mshv)
+    {
+        return Ok(());
+    }
+
+    ensure!(
+        !read_index()?,
+        "OverlayFS index must be disabled; boot with overlay.index=off"
+    );
     Ok(())
 }
 
@@ -90,7 +111,7 @@ fn validate_transition(ctx: &EngineContext, esp_path: &Path) -> Result<(), Error
 mod tests {
     use super::*;
 
-    use std::fs;
+    use std::{cell::Cell, fs, io};
 
     use tempfile::TempDir;
 
@@ -103,6 +124,110 @@ mod tests {
         osimage::{bootloader::BootloaderType, mock::MockOsImage},
         subsystems::esp::EspSubsystem,
     };
+
+    fn overlay_index_context(
+        servicing_type: ServicingType,
+        acl_host: bool,
+        mshv_bootloader: bool,
+    ) -> EngineContext {
+        let mut ctx = EngineContext {
+            servicing_type,
+            host_os_release: if acl_host {
+                OsRelease {
+                    id: Some(AZURE_LINUX_DISTRO_ID.into()),
+                    variant_id: Some(AZURE_CONTAINER_LINUX_VARIANT_ID.into()),
+                    ..Default::default()
+                }
+            } else {
+                OsRelease::default()
+            },
+            ..Default::default()
+        };
+        ctx.bootloader = Some(Bootloader::new(
+            if mshv_bootloader {
+                BootloaderType::EfitreeloaderMshvSystemdBoot
+            } else {
+                BootloaderType::SystemdBoot
+            },
+            None,
+        ));
+        ctx
+    }
+
+    #[test]
+    fn overlay_index_probe_runs_only_for_acl_mshv_ab_updates() {
+        for servicing_type in [
+            ServicingType::CleanInstall,
+            ServicingType::RuntimeUpdate,
+            ServicingType::AbUpdate,
+        ] {
+            for acl_host in [false, true] {
+                for mshv_bootloader in [false, true] {
+                    let applies =
+                        servicing_type == ServicingType::AbUpdate && acl_host && mshv_bootloader;
+                    let ctx = overlay_index_context(servicing_type, acl_host, mshv_bootloader);
+                    let called = Cell::new(false);
+                    let result = validate_overlay_index(&ctx, || {
+                        called.set(true);
+                        Ok(true)
+                    });
+                    assert_eq!(
+                        called.get(),
+                        applies,
+                        "unexpected probe invocation for {servicing_type:?}, ACL={acl_host}, MSHV={mshv_bootloader}"
+                    );
+                    assert_eq!(
+                        result.is_err(),
+                        applies,
+                        "unexpected validation result for {servicing_type:?}, ACL={acl_host}, MSHV={mshv_bootloader}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn overlay_index_validation_preserves_probe_errors_and_handles_both_values() {
+        let ctx = overlay_index_context(ServicingType::AbUpdate, true, true);
+
+        let io_error = io::Error::other("sysfs read failed");
+        let error = validate_overlay_index(&ctx, || Err(anyhow!(io_error))).unwrap_err();
+        assert!(error.is::<io::Error>());
+        assert!(error.to_string().contains("sysfs read failed"));
+
+        let error = validate_overlay_index(&ctx, || Err(anyhow!("invalid parameter"))).unwrap_err();
+        assert!(error.to_string().contains("invalid parameter"));
+
+        assert!(validate_overlay_index(&ctx, || Ok(false)).is_ok());
+
+        let error = validate_overlay_index(&ctx, || Ok(true)).unwrap_err();
+        assert!(error.to_string().contains("overlay.index=off"));
+    }
+
+    #[test]
+    fn configuration_wires_overlay_index_before_transition_with_boot_error_classification() {
+        let source = include_str!("mshv.rs");
+        let ab_branch = source
+            .find("if ctx.servicing_type == ServicingType::AbUpdate {")
+            .expect("validate_configuration must retain its A/B branch");
+        let branch = &source[ab_branch..];
+        let overlay_check = branch
+            .find("validate_overlay_index(ctx, sysfs::overlay_index_enabled)")
+            .expect("A/B branch must invoke the real OverlayFS probe");
+        let structured_error = branch[overlay_check..]
+            .find(".structured(InvalidInputError::InvalidBootConfiguration)?;")
+            .expect("OverlayFS validation failures must be boot configuration errors");
+        let host_esp = branch
+            .find("container::get_host_relative_path")
+            .expect("A/B branch must resolve the host ESP");
+        let transition = branch
+            .find("validate_transition(ctx, &esp_path)")
+            .expect("A/B branch must validate the retained-slot transition");
+
+        assert!(overlay_check < structured_error);
+        assert!(structured_error < host_esp);
+        assert!(host_esp < transition);
+    }
 
     /// Only file-based deployment of metadata-declared MSHV images receives these restrictions.
     #[test]
