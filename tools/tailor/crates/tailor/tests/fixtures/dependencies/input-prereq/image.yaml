@@ -1,0 +1,8 @@
+name: input-prereq
+matrix:
+  side: [left, right]
+base:
+  path: ./base.img
+config:
+  os:
+    hostname: input-prereq

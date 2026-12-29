@@ -1458,6 +1458,11 @@ async fn build(
     let mut cell_selectors = args.select.cell.clone();
     cell_selectors.extend(positional_slugs);
     let selection = Selector::parse(&args.select.select, &cell_selectors, &args.arch)?;
+    // Order-only dependencies are not tied to artifact coordinates: selecting any cell of an
+    // image requires every enabled cell of each `dependsOn` image. Use an empty selector so the
+    // consumer's axis/slug selection does not narrow prerequisites, while the normal fragment-skip
+    // filtering in `cells_selected` still applies.
+    let all_cells_selector = Selector::default();
     // The user selector applies only to the explicitly requested images; a transitively pulled-in
     // producer instead builds exactly the cells its consumers need. Walk the schedule upstream
     // (reverse topological order) so each consumer registers the producer coordinates it requires
@@ -1472,6 +1477,25 @@ async fn build(
         for cell in &node_cells {
             for (producer, slug) in imagedep::required_producers(cell, &all_members)? {
                 required.entry(producer).or_default().insert(slug);
+            }
+        }
+        if !node_cells.is_empty() {
+            for prerequisite in &node.definition.depends_on {
+                let target = all_members
+                    .iter()
+                    .find(|target| target.name() == prerequisite)
+                    .ok_or_else(|| {
+                        AppError::Message(format!(
+                            "dependsOn image `{prerequisite}` for `{}` is not in the workspace",
+                            node.name()
+                        ))
+                    })?;
+                for cell in cells_selected(target, &all_cells_selector)? {
+                    required
+                        .entry(prerequisite.clone())
+                        .or_default()
+                        .insert(cell.slug.as_ref().to_owned());
+                }
             }
         }
     }
@@ -1501,7 +1525,13 @@ async fn build(
             .get_or_insert_with(Runtime::default)
             .build_dir_base = Some(output_dir.join(TAILOR_STATE_DIR).join(BUILD_DIR));
     }
-    let signing = signing_requirements(&targets, tool.signing.as_ref())?;
+    let mut scheduled_targets = Vec::new();
+    for target in &ordered {
+        if !build_selection.cells_for(target)?.is_empty() {
+            scheduled_targets.push(Arc::clone(target));
+        }
+    }
+    let signing = signing_requirements(&scheduled_targets, tool.signing.as_ref())?;
     ensure_signing_preview(&tool, &signing)?;
     // Build one signer per required profile (a shared CA per build); `signer_for` resolves a cell to
     // its signer via the image name (meta/docs/2026-06-29-signing.md §6). Empty when nothing signs.

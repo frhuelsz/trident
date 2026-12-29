@@ -1,0 +1,9 @@
+name: signed-prerequisite
+signing: true
+base:
+  path: ./base.img
+outputs:
+  - format: raw
+config:
+  os:
+    hostname: signed-prerequisite

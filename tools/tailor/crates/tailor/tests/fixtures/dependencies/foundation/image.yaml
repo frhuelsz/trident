@@ -1,0 +1,8 @@
+name: foundation
+matrix:
+  flavor: [one, two]
+base:
+  path: ./base.img
+config:
+  os:
+    hostname: foundation

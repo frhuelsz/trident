@@ -1,0 +1,7 @@
+name: skip-consumer
+dependsOn: [fragment-prereq, image-prereq]
+base:
+  path: ./base.img
+config:
+  os:
+    hostname: skip-consumer

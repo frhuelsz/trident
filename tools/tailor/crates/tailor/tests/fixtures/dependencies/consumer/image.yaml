@@ -1,0 +1,9 @@
+name: consumer
+matrix:
+  channel: [stable, edge]
+dependsOn: [prepare, foundation]
+base:
+  path: ./base.img
+config:
+  os:
+    hostname: consumer

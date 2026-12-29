@@ -1,0 +1,9 @@
+name: zero-consumer
+matrix:
+  variant: [disabled]
+dependsOn: [zero-prerequisite]
+base:
+  path: ./base.img
+config:
+  os:
+    hostname: zero-consumer

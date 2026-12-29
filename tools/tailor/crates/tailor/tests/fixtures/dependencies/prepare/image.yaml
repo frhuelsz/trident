@@ -1,0 +1,9 @@
+name: prepare
+matrix:
+  stage: [alpha, beta]
+dependsOn: [foundation]
+base:
+  path: ./base.img
+config:
+  os:
+    hostname: prepare

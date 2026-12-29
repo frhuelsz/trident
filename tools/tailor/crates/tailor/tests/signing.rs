@@ -115,3 +115,32 @@ fn an_unsigned_image_is_unaffected_by_signing() {
                 .and(predicate::str::contains("signing profile").not()),
         );
 }
+
+#[test]
+fn dry_run_signs_a_prerequisite_even_when_only_its_consumer_is_named() {
+    tailor()
+        .args(["build", "--dry-run", "signed-consumer"])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("signing profile `test-ca` ready")
+                .and(predicate::str::contains("signed-prerequisite"))
+                .and(predicate::str::contains("--output-image-format raw"))
+                .and(predicate::str::contains("inject-files"))
+                .and(predicate::str::contains("ca_cert.pem")),
+        );
+}
+
+#[test]
+fn zero_cell_signed_prerequisite_is_not_reported_or_preflighted() {
+    tailor()
+        .args(["build", "--dry-run", "signed-zero-consumer"])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("signed-zero-consumer_amd64_raw")
+                .and(predicate::str::contains("signing profile").not())
+                .and(predicate::str::contains("signed-empty-prerequisite").not())
+                .and(predicate::str::contains("inject-files").not()),
+        );
+}

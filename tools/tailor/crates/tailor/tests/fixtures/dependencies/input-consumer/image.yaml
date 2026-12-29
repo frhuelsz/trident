@@ -1,0 +1,9 @@
+name: input-consumer
+inputs:
+  - name: payload
+    image: input-producer
+base:
+  path: ./base.img
+config:
+  os:
+    hostname: "${inputs.payload}"

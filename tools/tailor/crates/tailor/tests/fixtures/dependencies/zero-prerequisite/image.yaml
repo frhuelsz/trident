@@ -1,0 +1,6 @@
+name: zero-prerequisite
+base:
+  path: ./base.img
+config:
+  os:
+    hostname: zero-prerequisite

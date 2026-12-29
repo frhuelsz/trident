@@ -1,0 +1,8 @@
+name: fragment-prereq
+matrix:
+  variant: [kept, dropped]
+base:
+  path: ./base.img
+config:
+  os:
+    hostname: fragment-prereq

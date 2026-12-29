@@ -1,0 +1,9 @@
+name: signed-zero-consumer
+dependsOn: [signed-empty-prerequisite]
+base:
+  path: ./base.img
+outputs:
+  - format: raw
+config:
+  os:
+    hostname: signed-zero-consumer

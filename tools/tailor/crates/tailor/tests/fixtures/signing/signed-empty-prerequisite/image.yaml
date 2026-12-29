@@ -1,0 +1,11 @@
+name: signed-empty-prerequisite
+signing: true
+matrix:
+  variant: [disabled]
+base:
+  path: ./base.img
+outputs:
+  - format: raw
+config:
+  os:
+    hostname: signed-empty-prerequisite

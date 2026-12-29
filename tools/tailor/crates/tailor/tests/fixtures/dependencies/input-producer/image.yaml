@@ -1,0 +1,7 @@
+name: input-producer
+dependsOn: [input-prereq]
+base:
+  path: ./base.img
+config:
+  os:
+    hostname: input-producer

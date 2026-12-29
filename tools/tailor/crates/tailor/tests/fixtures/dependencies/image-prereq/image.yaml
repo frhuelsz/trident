@@ -1,0 +1,7 @@
+name: image-prereq
+skip: true
+base:
+  path: ./base.img
+config:
+  os:
+    hostname: image-prereq
