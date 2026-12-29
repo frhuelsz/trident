@@ -216,7 +216,6 @@
       "description": "Per disk configuration.",
       "type": "object",
       "required": [
-        "device",
         "id",
         "partitionTableType",
         "partitions"
@@ -252,6 +251,36 @@
           "items": {
             "$ref": "#/definitions/Partition"
           }
+        },
+        "selector": {
+          "description": "Optional declarative selector metadata for choosing this disk target. This API metadata does not resolve or select a physical disk at runtime.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/DiskSelector"
+            }
+          ],
+          "nullable": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "DiskSelectionStrategy": {
+      "description": "The disk-selection strategy.",
+      "type": "string",
+      "enum": [
+        "smallest-fit",
+        "tiered-smallest-fit"
+      ]
+    },
+    "DiskSelector": {
+      "description": "Declarative selector metadata for a disk target. Runtime disk resolution is not implemented by this API change.",
+      "type": "object",
+      "required": [
+        "strategy"
+      ],
+      "properties": {
+        "strategy": {
+          "$ref": "#/definitions/DiskSelectionStrategy"
         }
       },
       "additionalProperties": false
