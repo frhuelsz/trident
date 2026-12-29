@@ -409,7 +409,7 @@ impl Subsystem for MosConfigSubsystem {
 mod tests {
     use std::{
         fs,
-        os::unix::fs::{symlink, PermissionsExt},
+        os::unix::fs::{symlink, MetadataExt, PermissionsExt},
         path::{Path, PathBuf},
     };
 
@@ -807,6 +807,8 @@ mod tests {
         fs::set_permissions(&source, fs::Permissions::from_mode(0o444)).unwrap();
         fs::write(&destination, b"old").unwrap();
         fs::set_permissions(&destination, fs::Permissions::from_mode(0o600)).unwrap();
+        let source_metadata = fs::metadata(&source).unwrap();
+        let source_identity = (source_metadata.dev(), source_metadata.ino());
 
         copy_machine_id(&source, &destination).unwrap();
 
@@ -816,6 +818,11 @@ mod tests {
             0o444
         );
         assert_eq!(fs::read(&source).unwrap(), [0xff, 0x00, 0xfe, 0x80]);
+        let source_metadata = fs::metadata(&source).unwrap();
+        assert_eq!(
+            (source_metadata.dev(), source_metadata.ino()),
+            source_identity
+        );
     }
 
     #[test]
@@ -853,10 +860,15 @@ mod tests {
 
         copy_machine_id(&source, &direct).unwrap();
         assert!(direct.is_symlink());
+        assert_eq!(fs::read_link(&direct).unwrap(), PathBuf::from("target"));
         assert_eq!(fs::read(&target).unwrap(), b"machine-id");
 
+        fs::write(&target, b"changed-before-chained-copy").unwrap();
         copy_machine_id(&source, &first).unwrap();
         assert!(first.is_symlink());
+        assert_eq!(fs::read_link(&first).unwrap(), PathBuf::from("direct-link"));
+        assert!(direct.is_symlink());
+        assert_eq!(fs::read_link(&direct).unwrap(), PathBuf::from("target"));
         assert_eq!(fs::read(&target).unwrap(), b"machine-id");
     }
 
