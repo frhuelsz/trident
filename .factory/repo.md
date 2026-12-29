@@ -31,9 +31,9 @@ final_verification_until: 0.85  # re-verifying committed, reviewed work may stil
 | Targeted Tailor tests (task loop) | `cd tools/tailor && cargo +1.98.1 test --locked -p <crate> [--test <target>] [<name>]` |
 | Tailor lint (task loop) | `cd tools/tailor && cargo +1.98.1 fmt --all --check && cargo +1.98.1 clippy --workspace --all-targets --locked -- -D warnings` |
 
-`validate.sh` runs source-only validation that does not need virtual machine images. Tests that
-need images, hardware or the end-to-end environments cannot run in the factory; record the
-acceptance criteria that depend on them as `unverified (environment)` with what a human must run.
+`validate.sh` runs source-only validation that does not need virtual machine images. Probe the
+environment for image, hardware and end-to-end test capabilities; if required tests cannot run,
+record the gap and any affected acceptance criteria as `unverified (environment)`.
 On a standard hosted runner with a cold build cache, `validate.sh all` takes about 11 minutes;
 give it a timeout of at least 25 minutes and the integration run at least twice the baseline.
 The `all` group runs format, Rust, Go, then Tailor and stops on the first failure (`set -e`).
@@ -43,6 +43,9 @@ run the unreached client check separately:
 `cargo test --locked -p trident-client --all-features --no-fail-fast`.
 
 Baseline observations to recheck, not assumed current failures:
+- Black 24.1.0 reported `.github/skills/factory-tests/select.py` as unformatted, stopping
+  `all` and `format` before Go formatting. If Black stops the format group, run the unreached
+  Go formatting check below as well, but retain the format failure.
 - Storage tests in `crates/trident/src/subsystems/storage/mod.rs` use a fixture disk path
   that may not exist on a runner. Missing it caused two tests to fail on a hosted runner;
   compare the actual error and environment before classifying a failure.
@@ -51,6 +54,23 @@ Baseline observations to recheck, not assumed current failures:
   `tests/e2e_tests/helpers/uefi_fallback_validation_script.txt`. This was a source/test
   failure, not an environment limitation; recheck it on each baseline.
 Do not skip these tests; compare baseline and change results.
+
+```bash
+mapfile -d '' go_files < <(find tools -type f -name '*.go' -print0)
+unformatted="$(gofmt -l -s "${go_files[@]}")"
+if [[ -n "$unformatted" ]]; then printf 'Go files require formatting:\n%s\n' "$unformatted"; exit 1; fi
+```
+
+### Test catalog caveat
+
+Run `python3 .github/skills/factory-tests/select.py check` before relying on catalog details.
+Selection can succeed even when the check reports stale paths. In particular, the `storm-e2e-base`
+and `storm-e2e-usr-verity` scripts refer to `tests/images/tailor/tailor.yaml`, which is not
+tracked here. Check suite commands and their inputs against the current tree, not just the
+capability probe. For E2E image preparation and scenario commands, consult
+`docs/Development/Testing/E2E-Tests.md` and the relevant pipeline. Keep selected must suites
+required; report stale commands and unavailable execution separately until verified evidence
+is available.
 
 Tailor (`tools/tailor/`) is a separate Cargo workspace with its own pinned toolchain
 (`tools/tailor/rust-toolchain.toml`); root-workspace Cargo commands and `make check` do not cover

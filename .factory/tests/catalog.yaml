@@ -14,28 +14,17 @@
 # Conventions used by the suite files:
 # - `run` is executed from the repository root. Multi-line values are shell
 #   scripts: run them line by line and stop at the first failure.
-# - `requires` lists what the suite really needs, not where it runs today.
-#   Suites needing kvm/libvirt/vm-image/root expect the host prepared with
-#   `scripts/cloud-agent/setup.sh --profile e2e` (libvirt, qemu-kvm, OVMF,
-#   swtpm, docker-buildx, python3-libvirt).
-# - storm-trident runs without sudo: the e2e setup profile adds the user to the
-#   libvirt group and opens the libvirtd socket, so virt-install works unprivileged.
-#   Some pipelines and docs still prefix it with sudo; do not copy that here.
-#   Image builds with Tailor (`build trident-installer`, `trident-testimage`, ...)
-#   still need sudo, which is why suites that build images keep `root`.
-# - `vm-image` means "needs a test image built from tests/images"; the `run`
-#   script includes the Tailor build steps. Builds that start from the public
-#   `baremetal` base download it from MCR (network). Builds that start from the
-#   `qemu_guest` base need it downloaded from an authenticated Azure DevOps feed
-#   first (see docs/Development/Testing/Servicing-Tests.md, step 4), so those
-#   suites also require `azure`.
+# - `requires` describes capabilities; the selector does not verify that a
+#   suite's commands and input paths are current. `select.py check` reports
+#   stale paths, including missing test-image recipes. Some E2E `run` scripts
+#   reference the absent tests/images/tailor/tailor.yaml; use current repository
+#   documentation and pipeline definitions to verify commands before running.
+#   Do not drop required suites when catalog entries are stale.
 # - `minutes` is a planning upper bound taken from the pipeline timeout of the
 #   job or step that runs the suite. Where the suite also builds images, the
 #   description says how long the pipeline allows for those builds.
-# - Storm e2e scenario names are `<configuration>_vm-<runtime>`; list them with
-#   `bin/storm-trident list scenarios -t e2e`. Configurations live in
-#   tools/storm/e2e/configurations/trident_configurations/ and their test
-#   rings in tools/storm/e2e/configurations/configurations.yaml.
+# - E2E configurations live in tests/e2e_tests/trident_configurations/; see
+#   docs/Development/Testing/E2E-Tests.md for image and scenario instructions.
 
 schema_version: 1
 
