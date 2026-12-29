@@ -52,14 +52,15 @@ Baseline observations to recheck, not assumed current failures:
   failure, not an environment limitation; recheck it on each baseline.
 Do not skip these tests; compare baseline and change results.
 
-Tailor (`tools/tailor/`) is a separate Cargo workspace with its own pinned toolchain
-(`tools/tailor/rust-toolchain.toml`); root-workspace Cargo commands and `make check` do not cover
-it. A coder or reviewer changing Tailor runs the Tailor lint row above, not only its tests:
-`validate.sh tailor` fails on any fmt or clippy finding. Its CLI integration tests live in
-`tools/tailor/crates/tailor/tests/` and its dry-runs need no container daemon. The workspace
-reports four ignored live-network tests; a pass does not mean they ran. When probing mutations in
-a copy of the workspace, also give the copy its own `CARGO_TARGET_DIR`: a shared target kept
-mutated artifacts after the copy was removed.
+Tailor checks are conditional on `tools/tailor/` being present. In this checkout that workspace is
+absent, and `scripts/cloud-agent/validate.sh tailor` reports “not applicable” and exits
+successfully; this is not evidence that Tailor was validated. Do not run the direct Tailor lint or
+test commands above unless the workspace exists. When present, it is a separate Cargo workspace
+with its own pinned toolchain (`tools/tailor/rust-toolchain.toml`); root-workspace Cargo commands
+and `make check` do not cover it. Run the Tailor lint row above as well as its tests when changing
+Tailor. Its CLI integration tests live in `tools/tailor/crates/tailor/tests/` and its dry-runs need
+no container daemon. When probing mutations in a copy of the workspace, also give the copy its own
+`CARGO_TARGET_DIR`: a shared target kept mutated artifacts after the copy was removed.
 
 ## Rules
 
