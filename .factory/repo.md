@@ -38,9 +38,10 @@ On a standard hosted runner with a cold build cache, `validate.sh all` takes abo
 give it a timeout of at least 25 minutes and the integration run at least twice the baseline.
 The `all` group runs format, Rust, Go, then Tailor and stops on the first failure (`set -e`).
 If it fails, run each validation group it did not reach separately so all groups are covered.
-Within Rust, `make test` also stops at the first failing command. If the workspace tests fail,
-run the unreached client check separately:
-`cargo test --locked -p trident-client --all-features --no-fail-fast`.
+The Rust group runs `make check`, `make validate-api-schema`, then `make test`; if an earlier
+step fails, run the unreached steps separately. `make test` runs one workspace command,
+`cargo test --all --no-fail-fast` (see `Makefile`); there is no separate `trident-client`
+workspace member in `Cargo.toml`.
 
 Baseline observations to recheck, not assumed current failures:
 - Storage tests in `crates/trident/src/subsystems/storage/mod.rs` use a fixture disk path
@@ -50,9 +51,17 @@ Baseline observations to recheck, not assumed current failures:
   in `tools/storm/e2e/scenario/uefi_fallback.go` differed from
   `tests/e2e_tests/helpers/uefi_fallback_validation_script.txt`. This was a source/test
   failure, not an environment limitation; recheck it on each baseline.
+- At base `2541d69`, Go validation failed in `tools/storm/servicing/tests/update.go` because
+  `logrus.Errorf` used `%w`. The same failure appeared at integration revision `bf17e39`;
+  compare the actual failure on the current baseline before classifying it.
+- One concurrent Rust validation run reported permission denied in
+  `server::support::fds::tests::test_get_addr_family`; the test passed in isolation and the
+  complete Rust group passed sequentially. The cause was not established. Avoid concurrent full
+  validation runs, and investigate and report any recurrence rather than assuming it is harmless.
 Do not skip these tests; compare baseline and change results.
 
-Tailor (`tools/tailor/`) is a separate Cargo workspace with its own pinned toolchain
+`validate.sh tailor` reports not applicable when `tools/tailor/` is absent, as at base
+`2541d69`. When present, Tailor is a separate Cargo workspace with its own pinned toolchain
 (`tools/tailor/rust-toolchain.toml`); root-workspace Cargo commands and `make check` do not cover
 it. A coder or reviewer changing Tailor runs the Tailor lint row above, not only its tests:
 `validate.sh tailor` fails on any fmt or clippy finding. Its CLI integration tests live in
