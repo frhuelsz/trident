@@ -34,7 +34,11 @@ final_verification_until: 0.85  # re-verifying committed, reviewed work may stil
 need images, hardware or the end-to-end environments cannot run in the factory; record the
 acceptance criteria that depend on them as `unverified (environment)` with what a human must run.
 On a standard hosted runner with a cold build cache, `validate.sh all` takes about 11 minutes;
-give it a timeout of at least 25 minutes and the integration run at least twice the baseline.
+give it a timeout of at least 25 minutes and the integration run at least twice the baseline's
+measured elapsed time. Record actual wall-clock elapsed time separately from the timeout. A
+baseline timeout is not a measurement; if the baseline report omits elapsed time, state that an
+exact elapsed-time comparison is unavailable and size the integration timeout using the cold-run
+estimate rather than claiming a measured ratio.
 The `all` group runs format, Rust, Go, then Tailor and stops on the first failure (`set -e`).
 If it fails, run each validation group it did not reach separately so all groups are covered.
 Within Rust, `make test` also stops at the first failing command. If the workspace tests fail,
@@ -53,7 +57,10 @@ Do not skip these tests; compare baseline and change results.
 
 Tailor (`tools/tailor/`) is a separate Cargo workspace with its own pinned toolchain
 (`tools/tailor/rust-toolchain.toml`); root-workspace Cargo commands and `make check` do not cover
-it. A coder or reviewer changing Tailor runs the Tailor lint row above, not only its tests:
+it. Check that `tools/tailor/` exists before running its validation group or workspace commands;
+if absent, record Tailor as blocked by the checkout/environment rather than repeatedly invoking
+commands that require the missing source. A coder or reviewer changing Tailor runs the Tailor
+lint row above, not only its tests:
 `validate.sh tailor` fails on any fmt or clippy finding. Its CLI integration tests live in
 `tools/tailor/crates/tailor/tests/` and its dry-runs need no container daemon. The workspace
 reports four ignored live-network tests; a pass does not mean they ran. When probing mutations in
