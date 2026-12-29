@@ -30,6 +30,14 @@ final_verification_until: 0.85  # re-verifying committed, reviewed work may stil
 | Targeted Tailor tests (task loop) | `cd tools/tailor && cargo +1.98.1 test --locked -p <crate> [--test <target>] [<name>]` |
 | Tailor lint (task loop) | `cd tools/tailor && cargo +1.98.1 fmt --all --check && cargo +1.98.1 clippy --workspace --all-targets --locked -- -D warnings` |
 
+Before root validation, check `env -u RUSTUP_TOOLCHAIN rustup show active-toolchain` from the
+repository root. `scripts/cloud-agent/setup.sh` sets the root default to Rust 1.93.1; Tailor
+uses 1.98.1 separately. Do not set `RUSTUP_TOOLCHAIN=1.98.1` globally for `validate.sh all`:
+its root Cargo commands use the inherited override and can produce misleading Clippy failures.
+With the expected root toolchain active, run
+`env -u RUSTUP_TOOLCHAIN scripts/cloud-agent/validate.sh all`; the Tailor group selects its
+toolchain explicitly.
+
 `validate.sh` runs source-only validation that does not need virtual machine images. Tests that
 need images, hardware or the end-to-end environments cannot run in the factory; record the
 acceptance criteria that depend on them as `unverified (environment)` with what a human must run.
@@ -59,6 +67,12 @@ it. A coder or reviewer changing Tailor runs the Tailor lint row above, not only
 reports four ignored live-network tests; a pass does not mean they ran. When probing mutations in
 a copy of the workspace, also give the copy its own `CARGO_TARGET_DIR`: a shared target kept
 mutated artifacts after the copy was removed.
+
+For Tailor interpolation changes, `tools/tailor/crates/tailor-config/src/render.rs` retains raw
+config while `tools/tailor/crates/tailor-core/src/orchestrator.rs` resolves the base, architecture
+and output before finalizing the config. Interpolation uses declared axes, not synthetic resolved
+architecture; declared axes also take precedence over same-named params. Test these boundaries as
+well as the actual config received by the build executor, not just CLI output.
 
 ## Rules
 
