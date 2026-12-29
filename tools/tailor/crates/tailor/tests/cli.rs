@@ -1136,6 +1136,44 @@ fn build_dry_run_prints_the_docker_prelude_offline() {
 }
 
 #[test]
+fn build_dry_run_uses_cosi_names_for_baremetal_image_customizes_and_converts() {
+    for operation in ["customize", "convert"] {
+        let ws = TempDir::new().unwrap();
+        fs::write(
+            ws.path().join("tailor.yaml"),
+            "schemaVersion: 1\ntoolchains:\n  default: ic\n  entries:\n    - name: ic\n      container: registry.example/ic\n",
+        )
+        .unwrap();
+        let image_dir = ws.path().join("metal");
+        fs::create_dir(&image_dir).unwrap();
+        fs::write(
+            image_dir.join("image.yaml"),
+            format!(
+                "name: metal\noperation: {operation}\nmatrix:\n  arch: [amd64]\noutputs:\n  - format: baremetal-image\nbase: {{ path: ./base.img }}\nconfig: {{}}\n"
+            ),
+        )
+        .unwrap();
+
+        let slug = "metal_amd64_baremetal-image";
+        let rendered = dry_run_in(ws.path(), &["--cell", slug]);
+        assert!(
+            rendered.contains("--output-image-format baremetal-image"),
+            "{operation} did not preserve the IC output format:\n{rendered}"
+        );
+        assert!(
+            rendered.lines().any(|line| {
+                line.contains("--output-image-file") && line.contains(&format!("{slug}.cosi"))
+            }),
+            "{operation} did not use the .cosi IC output name:\n{rendered}"
+        );
+        assert!(
+            rendered.contains(&format!("{operation} ")),
+            "dry-run did not invoke the {operation} operation:\n{rendered}"
+        );
+    }
+}
+
+#[test]
 fn dry_run_replace_directive_changes_the_output_format() {
     // `pro` $replaces the inherited cosi output with raw.
     in_dir("matrix")
