@@ -85,10 +85,10 @@ A request annotation looks like:
   partition) is implicit.
 - `server`, `appId`, and `track` name the Omaha instance that serves the
   target image and receives progress events for it. They are required on
-  `stage`/`finalize` requests, with **no static fallback** — a request
-  missing them is rejected with `InvalidRequest` rather than falling back to
-  a built-in endpoint, so a node can never update from a source the
-  orchestrator did not explicitly choose.
+  `stage`/`finalize` requests, and `server` must use HTTPS. There is **no
+  static fallback** — a request missing them is rejected with
+  `InvalidRequest` rather than falling back to a built-in endpoint, so a node
+  can never update from a source the orchestrator did not explicitly choose.
 
 `operation` maps to Trident invocations as follows:
 
@@ -212,7 +212,7 @@ A status annotation (`<prefix>/update-status` or
 | `OperationFailed` | Yes | The operation failed for a reason other than a boot/rollback outcome (e.g. the Omaha server has no update for the requested version, or the underlying `tridentd` call returned an error). See `message` for detail. |
 | `TargetBootFailed` | Yes | The post-reboot `commit` found the node had rolled back to its previous partition instead of booting the target — Trident's own health checks rejected the new boot. The node is back on `fromVersion`; the orchestrator should treat this as a failed update, not retry the same `nodeUpdateId` blindly. |
 | `AgentInternalError` | Yes | A failure in the agent itself rather than in Trident or the requested operation (e.g. it triggered a reboot but the reboot call failed, or it lost track of an in-flight commit). Distinct from `OperationFailed` so an orchestrator can decide to treat these differently (e.g. retry vs. escalate). |
-| `InvalidRequest` | Yes | The request annotation itself was rejected before any action was taken — malformed JSON, a schema/version mismatch, a missing required field (`server`/`appId`/`track`/`targetVersion`), a `finalize` whose `targetVersion` doesn't match what was staged, or a second `finalize`/`rollback` submitted while one is already pending its post-reboot `commit`. No Trident operation runs. |
+| `InvalidRequest` | Yes | The request annotation itself was rejected before any action was taken — malformed JSON, a schema/version mismatch, a missing required field (`server`/`appId`/`track`/`targetVersion`), a non-HTTPS `server`, a `finalize` whose `targetVersion` doesn't match what was staged, or a second `finalize`/`rollback` submitted while one is already pending its post-reboot `commit`. No Trident operation runs. |
 
 See the request/status schema types in
 `crates/trident-acl-agent/src/annotations/protocol.rs` for the full contract,

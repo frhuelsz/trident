@@ -700,11 +700,17 @@ impl<T: Transport> Client<T> {
     ) -> Result<PackageFile, NebraskaError> {
         let url = join_file(codebase, &package.name).ok_or_else(|| {
             NebraskaError::UnexpectedResponse(format!(
-                "failed to resolve package '{}' against codebase '{}'",
-                package.name,
+                "failed to resolve package URL against codebase '{}'",
                 redacted(codebase)
             ))
         })?;
+
+        if !matches!(url.scheme(), "https" | "oci") {
+            return Err(NebraskaError::UnexpectedResponse(format!(
+                "unsupported package URL scheme '{}'; expected https or oci",
+                url.scheme()
+            )));
+        }
 
         let hash = package.hash.as_ref().map(|sha1| PackageHash {
             sha1: sha1.clone(),
@@ -821,6 +827,16 @@ mod tests {
           </app>
         </response>"#;
 
+    fn offer_with_packages(codebase: &str, packages: &[&str]) -> String {
+        let packages = packages
+            .iter()
+            .map(|name| format!(r#"<package name="{name}" required="true"/>"#))
+            .collect::<String>();
+        format!(
+            r#"<response protocol="3.0" server="n"><app appid="app-1" status="ok"><updatecheck status="ok"><urls><url codebase="{codebase}"/></urls><manifest version="2.0.0"><packages>{packages}</packages></manifest></updatecheck></app></response>"#
+        )
+    }
+
     #[test]
     fn check_returns_offer_with_joined_url() {
         let client = client_with(OFFER);
@@ -845,6 +861,120 @@ mod tests {
                 assert!(offer.primary.required);
             }
             other => panic!("expected an update offer, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn check_offer_accepts_oci_codebase_and_resolves_package_name() {
+        let client = client_with(
+            r#"<response protocol="3.0" server="n"><app appid="app-1" status="ok"><updatecheck status="ok"><urls><url codebase="oci://registry.example.com/os/"/></urls><manifest version="2.0.0"><packages><package name="image.cosi" required="true"/></packages></manifest></updatecheck></app></response>"#,
+        );
+
+        match client.check_for_update(&Version::new(1, 0, 0)).unwrap() {
+            CheckOutcome::UpdateAvailable(offer) => assert_eq!(
+                offer.primary.url.as_str(),
+                "oci://registry.example.com/os/image.cosi"
+            ),
+            other => panic!("expected an update offer, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn check_offer_rejects_disallowed_codebase_schemes() {
+        for (codebase, scheme) in [
+            ("http://updates.example.com/", "http"),
+            ("ftp://updates.example.com/", "ftp"),
+            ("file:///etc/", "file"),
+        ] {
+            let response = offer_with_packages(codebase, &["image.cosi"]);
+            let client = client_with(&response);
+            let error = client.check_for_update(&Version::new(1, 0, 0)).unwrap_err();
+
+            assert!(
+                matches!(error, NebraskaError::UnexpectedResponse(_)),
+                "expected UnexpectedResponse for {scheme}, got {error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn check_offer_rejects_disallowed_absolute_package_urls() {
+        for (name, scheme) in [
+            ("http://updates.example.com/image.cosi", "http"),
+            ("ftp://updates.example.com/image.cosi", "ftp"),
+            ("file:///etc/passwd", "file"),
+        ] {
+            let response = offer_with_packages("https://updates.example.com/", &[name]);
+            let client = client_with(&response);
+            let error = client.check_for_update(&Version::new(1, 0, 0)).unwrap_err();
+
+            assert!(
+                matches!(error, NebraskaError::UnexpectedResponse(_)),
+                "expected UnexpectedResponse for absolute {scheme} URL, got {error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn check_offer_scheme_error_does_not_expose_package_credentials_or_query() {
+        let package_name = format!(
+            "http://{}:{}@updates.example.com/image.cosi?sig={}",
+            "url-user-marker", "url-password-marker", "query-secret-marker"
+        );
+        let response = format!(
+            r#"<response protocol="3.0" server="n"><app appid="app-1" status="ok"><updatecheck status="ok"><urls><url codebase="https://updates.example.com/"/></urls><manifest version="2.0.0"><packages><package name="{name}" required="true"/></packages></manifest></updatecheck></app></response>"#,
+            name = package_name
+        );
+        let client = client_with(&response);
+        let error = client.check_for_update(&Version::new(1, 0, 0)).unwrap_err();
+        assert!(matches!(&error, NebraskaError::UnexpectedResponse(_)));
+
+        let message = error.to_string();
+        assert!(message.contains("http"), "{message}");
+        assert!(!message.contains("url-user"), "{message}");
+        assert!(!message.contains("url-password"), "{message}");
+        assert!(!message.contains("sig"), "{message}");
+        assert!(!message.contains("query-secret"), "{message}");
+    }
+
+    #[test]
+    fn check_offer_resolution_error_does_not_expose_package_credentials_or_query() {
+        let package_name = format!(
+            "https://{}:{}@updates.example.com:99999/image.cosi?sig={}",
+            "url-user-marker", "url-password-marker", "query-secret-marker"
+        );
+        let response = offer_with_packages("https://updates.example.com/", &[&package_name]);
+        let client = client_with(&response);
+        let error = client.check_for_update(&Version::new(1, 0, 0)).unwrap_err();
+        assert!(matches!(&error, NebraskaError::UnexpectedResponse(_)));
+
+        let message = error.to_string();
+        assert!(
+            message.contains("failed to resolve package URL"),
+            "{message}"
+        );
+        assert!(!message.contains("url-user-marker"), "{message}");
+        assert!(!message.contains("url-password-marker"), "{message}");
+        assert!(!message.contains("sig"), "{message}");
+        assert!(!message.contains("query-secret-marker"), "{message}");
+    }
+
+    #[test]
+    fn check_offer_rejects_disallowed_extra_file_urls() {
+        for (name, scheme) in [
+            ("http://updates.example.com/extra.sig", "http"),
+            ("ftp://updates.example.com/extra.sig", "ftp"),
+            ("file:///etc/extra.sig", "file"),
+        ] {
+            let response =
+                offer_with_packages("https://updates.example.com/", &["image.cosi", name]);
+            let client = client_with(&response);
+            let error = client.check_for_update(&Version::new(1, 0, 0)).unwrap_err();
+
+            assert!(
+                matches!(error, NebraskaError::UnexpectedResponse(_)),
+                "expected UnexpectedResponse for extra-file {scheme} URL, got {error:?}"
+            );
         }
     }
 

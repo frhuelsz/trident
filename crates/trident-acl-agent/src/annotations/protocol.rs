@@ -111,8 +111,8 @@ pub struct UpdateRequest {
     pub operation: RequestedOperation,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_version: Option<String>,
-    /// The Omaha endpoint that serves the target image, with the path (e.g.
-    /// `https://<host>/v1/update`). Required for `stage`/`finalize` (see
+    /// The HTTPS Omaha endpoint that serves the target image, with the path
+    /// (e.g. `https://<host>/v1/update`). Required for `stage`/`finalize` (see
     /// [`UpdateRequest::validate`]) - AKS-RP holds this constant across one
     /// update's `stage` -> `finalize` -> `commit` lifecycle, in the same way
     /// it holds `nodeUpdateId` constant, since Nebraska's per-instance state
@@ -189,11 +189,11 @@ pub struct ErrorLocation {
 }
 
 impl UpdateRequest {
-    /// Enforces the same constraints as the request annotation's formal
-    /// JSON Schema: schemaVersion match,
+    /// Enforces the request annotation's formal JSON Schema constraints:
+    /// schemaVersion match,
     /// targetVersion required for stage/finalize but disallowed for
-    /// rollback, and server/appId/track required for stage/finalize. See
-    /// this file's module doc.
+    /// rollback, and an HTTPS server plus appId/track required for
+    /// stage/finalize. See this file's module doc.
     pub fn validate(self) -> Result<Self, AgentError> {
         if self.schema_version != SCHEMA_VERSION {
             return Err(AgentError::InvalidRequest(format!(
@@ -219,13 +219,9 @@ impl UpdateRequest {
                         "server is required for stage/finalize".to_string(),
                     ));
                 }
-                if self
-                    .server
-                    .as_ref()
-                    .is_some_and(|u| !matches!(u.scheme(), "http" | "https"))
-                {
+                if self.server.as_ref().is_some_and(|u| u.scheme() != "https") {
                     return Err(AgentError::InvalidRequest(
-                        "server must be an http(s) URL".to_string(),
+                        "server must be an https URL".to_string(),
                     ));
                 }
                 if self.app_id.as_deref().unwrap_or("").is_empty() {
@@ -1235,27 +1231,27 @@ mod tests {
     }
 
     #[test]
-    fn validate_accepts_plain_http_server() {
-        // Deliberately not https-only: test/dev harnesses (e.g. the storm
-        // E2E suite) point `server` at a local, unencrypted Nebraska stub.
+    fn validate_rejects_stage_and_finalize_non_https_server() {
         for operation in [RequestedOperation::Stage, RequestedOperation::Finalize] {
-            let mut request = valid_nebraska_request(operation);
-            request.server = Some(Url::parse("http://127.0.0.1:8080/v1/update").unwrap());
-            request
-                .validate()
-                .unwrap_or_else(|err| panic!("{operation:?} with http:// server: {err}"));
-        }
-    }
-
-    #[test]
-    fn validate_rejects_stage_and_finalize_non_http_scheme_server() {
-        for operation in [RequestedOperation::Stage, RequestedOperation::Finalize] {
-            let mut request = valid_nebraska_request(operation);
-            request.server = Some(Url::parse("ftp://nebraska.example/v1/update").unwrap());
-            let err = request
-                .validate()
-                .expect_err("a non-http(s) server scheme must be rejected");
-            assert!(err.to_string().contains("server"), "{err}");
+            for server in [
+                "http://127.0.0.1:8080/v1/update",
+                "ftp://nebraska.example/v1/update",
+                "file:///etc/nebraska",
+            ] {
+                let mut request = valid_nebraska_request(operation);
+                request.server = Some(Url::parse(server).unwrap());
+                let err = request
+                    .validate()
+                    .expect_err("a non-HTTPS server scheme must be rejected");
+                assert!(
+                    matches!(err, AgentError::InvalidRequest(_)),
+                    "{operation:?} with {server}: got {err:?}"
+                );
+                assert!(
+                    err.to_string().contains("server"),
+                    "{operation:?} with {server}: {err}"
+                );
+            }
         }
     }
 
@@ -1669,6 +1665,24 @@ mod tests {
 
         let round_tripped: UpdateRequest = serde_json::from_value(json).unwrap();
         assert_eq!(round_tripped.server, request.server);
+    }
+
+    #[test]
+    fn request_schema_rejects_non_https_server_urls() {
+        let schema: Value = serde_json::from_str(DESIGN_DOC_REQUEST_SCHEMA).unwrap();
+        let request = valid_nebraska_request(RequestedOperation::Stage);
+        let mut instance = serde_json::to_value(request).unwrap();
+
+        for server in [
+            "http://127.0.0.1:8080/v1/update",
+            "ftp://nebraska.example/v1/update",
+            "file:///etc/nebraska",
+        ] {
+            instance["server"] = Value::String(server.to_string());
+            let err = schema_validate(&schema, &instance)
+                .expect_err("the formal schema must reject non-HTTPS server URLs");
+            assert!(err.contains("server"), "{server}: {err}");
+        }
     }
 
     #[test]
