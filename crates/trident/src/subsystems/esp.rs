@@ -686,6 +686,70 @@ pub fn replace_boot_files(from_dir: &Path, to_dir: &Path) -> Result<(), Error> {
     Ok(())
 }
 
+/// Seeds EFI/AZLA from the UEFI fallback loader if AZLA does not already exist.
+pub fn bootstrap_azla_from_fallback(esp_path: &Path) -> Result<(), Error> {
+    let efi_dir = esp_path.join(ESP_EFI_DIRECTORY);
+    let azla_dir = efi_dir.join("AZLA");
+    if azla_dir.exists() {
+        return Ok(());
+    }
+
+    let fallback_dir = efi_dir.join(EFI_DEFAULT_BIN_DIRECTORY);
+    let staging_dir = efi_dir.join("AZLA.bootstrap-tmp");
+    if staging_dir.exists() {
+        fs::remove_dir_all(&staging_dir).with_context(|| {
+            format!(
+                "Failed to remove stale AZLA bootstrap directory '{}'",
+                staging_dir.display()
+            )
+        })?;
+    }
+    fs::create_dir(&staging_dir).with_context(|| {
+        format!(
+            "Failed to create AZLA bootstrap directory '{}'",
+            staging_dir.display()
+        )
+    })?;
+
+    let mut fallback_entries = fs::read_dir(&fallback_dir)
+        .with_context(|| {
+            format!(
+                "Failed to read fallback boot directory '{}'",
+                fallback_dir.display()
+            )
+        })?
+        .collect::<Result<Vec<_>, _>>()
+        .with_context(|| {
+            format!(
+                "Failed to enumerate fallback boot directory '{}'",
+                fallback_dir.display()
+            )
+        })?;
+    fallback_entries.sort_by_key(|entry| entry.file_name());
+
+    for entry in fallback_entries {
+        let source_path = entry.path();
+        let destination_path = staging_dir.join(entry.file_name());
+        fs::copy(&source_path, &destination_path).with_context(|| {
+            format!(
+                "Failed to copy fallback boot file '{}' to '{}'",
+                source_path.display(),
+                destination_path.display()
+            )
+        })?;
+    }
+
+    fs::rename(&staging_dir, &azla_dir).with_context(|| {
+        format!(
+            "Failed to publish AZLA bootstrap directory '{}' as '{}'",
+            staging_dir.display(),
+            azla_dir.display()
+        )
+    })?;
+
+    Ok(())
+}
+
 /// Copies boot files from temp_mount_dir, where image was mounted to, to given dir esp_dir.
 ///
 /// Returns a boolean indicating whether grub-noprefix.efi is used.
@@ -1395,6 +1459,144 @@ mod tests {
                 assert!(!to_dir.path().join(file_name).exists());
             }
         }
+    }
+
+    #[test]
+    fn test_bootstrap_azla_from_fallback_copies_exact_file_names() {
+        let esp_dir = TempDir::new().unwrap();
+        let fallback_dir = esp_dir.path().join("EFI/BOOT");
+        fs::create_dir_all(&fallback_dir).unwrap();
+        fs::write(fallback_dir.join("bootx64.efi"), b"fallback loader").unwrap();
+        fs::write(fallback_dir.join("firmware.new"), b"new suffix").unwrap();
+        fs::write(fallback_dir.join("configuration.old"), b"old suffix").unwrap();
+
+        let azla_dir = esp_dir.path().join("EFI/AZLA");
+        let staging_dir = esp_dir.path().join("EFI/AZLA.bootstrap-tmp");
+        assert!(!azla_dir.exists());
+        assert!(!staging_dir.exists());
+
+        bootstrap_azla_from_fallback(esp_dir.path()).unwrap();
+
+        assert!(azla_dir.is_dir());
+        assert!(!staging_dir.exists());
+        assert_eq!(
+            fs::read_dir(&azla_dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect::<std::collections::BTreeSet<_>>(),
+            ["bootx64.efi", "configuration.old", "firmware.new"]
+                .into_iter()
+                .map(std::ffi::OsString::from)
+                .collect()
+        );
+        for file_name in ["bootx64.efi", "firmware.new", "configuration.old"] {
+            assert_eq!(
+                fs::read(azla_dir.join(file_name)).unwrap(),
+                fs::read(fallback_dir.join(file_name)).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn test_bootstrap_azla_from_fallback_preserves_existing_azla_and_staging() {
+        let esp_dir = TempDir::new().unwrap();
+        let fallback_dir = esp_dir.path().join("EFI/BOOT");
+        let azla_dir = esp_dir.path().join("EFI/AZLA");
+        let staging_dir = esp_dir.path().join("EFI/AZLA.bootstrap-tmp");
+        fs::create_dir_all(&fallback_dir).unwrap();
+        fs::create_dir_all(&azla_dir).unwrap();
+        fs::create_dir_all(&staging_dir).unwrap();
+        fs::write(fallback_dir.join("fallback.efi"), b"fallback").unwrap();
+        fs::write(azla_dir.join("sentinel"), b"existing AZLA").unwrap();
+        fs::write(staging_dir.join("stale"), b"untouched staging").unwrap();
+
+        bootstrap_azla_from_fallback(esp_dir.path()).unwrap();
+
+        assert_eq!(
+            fs::read(azla_dir.join("sentinel")).unwrap(),
+            b"existing AZLA"
+        );
+        assert_eq!(
+            fs::read_dir(&azla_dir).unwrap().count(),
+            1,
+            "existing AZLA must not be augmented"
+        );
+        assert_eq!(
+            fs::read(staging_dir.join("stale")).unwrap(),
+            b"untouched staging"
+        );
+        assert!(!azla_dir.join("fallback.efi").exists());
+    }
+
+    #[test]
+    fn test_bootstrap_azla_from_fallback_removes_stale_staging() {
+        let esp_dir = TempDir::new().unwrap();
+        let fallback_dir = esp_dir.path().join("EFI/BOOT");
+        let staging_dir = esp_dir.path().join("EFI/AZLA.bootstrap-tmp");
+        fs::create_dir_all(&fallback_dir).unwrap();
+        fs::create_dir_all(staging_dir.join("nested")).unwrap();
+        fs::write(staging_dir.join("nested/stale"), b"stale").unwrap();
+        fs::write(fallback_dir.join("fallback.efi"), b"current fallback").unwrap();
+
+        bootstrap_azla_from_fallback(esp_dir.path()).unwrap();
+
+        assert!(!staging_dir.exists());
+        assert_eq!(
+            fs::read(esp_dir.path().join("EFI/AZLA/fallback.efi")).unwrap(),
+            b"current fallback"
+        );
+    }
+
+    #[test]
+    fn test_bootstrap_azla_from_fallback_copy_failure_can_be_retried() {
+        let esp_dir = TempDir::new().unwrap();
+        let fallback_dir = esp_dir.path().join("EFI/BOOT");
+        let staging_dir = esp_dir.path().join("EFI/AZLA.bootstrap-tmp");
+        let azla_dir = esp_dir.path().join("EFI/AZLA");
+        fs::create_dir_all(&fallback_dir).unwrap();
+        fs::write(fallback_dir.join("a-valid.efi"), b"copied before failure").unwrap();
+        fs::create_dir(fallback_dir.join("z-directory")).unwrap();
+
+        let err = bootstrap_azla_from_fallback(esp_dir.path()).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("z-directory"),
+            "error should identify the failing source path: {err:#}"
+        );
+        assert!(!azla_dir.exists(), "failed copy must not publish AZLA");
+        assert_eq!(
+            fs::read(staging_dir.join("a-valid.efi")).unwrap(),
+            b"copied before failure",
+            "the lexically earlier file confirms failure occurred after staging began"
+        );
+
+        fs::remove_dir(fallback_dir.join("z-directory")).unwrap();
+        fs::write(fallback_dir.join("z-repaired.efi"), b"repaired input").unwrap();
+        bootstrap_azla_from_fallback(esp_dir.path()).unwrap();
+
+        assert!(!staging_dir.exists());
+        assert_eq!(
+            fs::read(azla_dir.join("a-valid.efi")).unwrap(),
+            b"copied before failure"
+        );
+        assert_eq!(
+            fs::read(azla_dir.join("z-repaired.efi")).unwrap(),
+            b"repaired input"
+        );
+        assert!(!azla_dir.join("z-directory").exists());
+    }
+
+    #[test]
+    fn test_bootstrap_azla_from_fallback_missing_fallback_does_not_publish() {
+        let esp_dir = TempDir::new().unwrap();
+        fs::create_dir(esp_dir.path().join("EFI")).unwrap();
+
+        let err = bootstrap_azla_from_fallback(esp_dir.path()).unwrap_err();
+
+        assert!(
+            format!("{err:#}").contains("EFI/BOOT"),
+            "error should identify the missing fallback path: {err:#}"
+        );
+        assert!(!esp_dir.path().join("EFI/AZLA").exists());
     }
 
     /// Validates that copy_boot_files() correctly copies boot files from temp_mount_dir to esp_dir
