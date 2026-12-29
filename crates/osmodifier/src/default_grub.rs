@@ -73,8 +73,17 @@ impl DefaultGrub {
         let new_line = format!("{name}=\"{value}\"");
 
         for line in &mut self.lines {
-            if line.trim().starts_with(&prefix) {
-                *line = new_line;
+            let trimmed = line.trim();
+            if trimmed.starts_with(&prefix) {
+                let indent_len = line.len() - line.trim_start().len();
+                let indent = &line[..indent_len];
+                let raw_value = &trimmed[prefix.len()..];
+                let quote = if raw_value.starts_with('\'') {
+                    '\''
+                } else {
+                    '"'
+                };
+                *line = format!("{indent}{name}={quote}{value}{quote}");
                 return;
             }
         }
@@ -382,6 +391,129 @@ mod tests {
         assert_eq!(
             grub.get_variable("GRUB_DEVICE"),
             Some("/dev/sda1".to_string())
+        );
+    }
+
+    fn read_set_write_round_trip(
+        initial: &str,
+        name: &str,
+        value: &str,
+    ) -> (tempfile::TempDir, OsModifierContext, String) {
+        let tmp = tempfile::tempdir().unwrap();
+        let grub_path = tmp.path().join("etc/default");
+        fs::create_dir_all(&grub_path).unwrap();
+        fs::write(grub_path.join("grub"), initial).unwrap();
+
+        let ctx = OsModifierContext {
+            root: tmp.path().to_path_buf(),
+        };
+        let mut grub = DefaultGrub::read(&ctx).unwrap();
+        grub.set_variable(name, value);
+        grub.write().unwrap();
+
+        let content = fs::read_to_string(grub_path.join("grub")).unwrap();
+        (tmp, ctx, content)
+    }
+
+    #[test]
+    fn test_set_variable_preserves_single_quotes() {
+        let (_tmp, ctx, content) =
+            read_set_write_round_trip("GRUB_DEVICE='/dev/sda1'\n", "GRUB_DEVICE", "/dev/sdb1");
+
+        assert_eq!(content, "GRUB_DEVICE='/dev/sdb1'\n");
+        assert_eq!(
+            DefaultGrub::read(&ctx).unwrap().get_variable("GRUB_DEVICE"),
+            Some("/dev/sdb1".to_string())
+        );
+    }
+
+    #[test]
+    fn test_set_variable_preserves_indent_and_unquoted_double_quotes() {
+        let (_tmp, ctx, content) =
+            read_set_write_round_trip("  GRUB_TIMEOUT=5\n", "GRUB_TIMEOUT", "0");
+
+        assert_eq!(content, "  GRUB_TIMEOUT=\"0\"\n");
+        assert_eq!(
+            DefaultGrub::read(&ctx)
+                .unwrap()
+                .get_variable("GRUB_TIMEOUT"),
+            Some("0".to_string())
+        );
+    }
+
+    #[test]
+    fn test_set_variable_preserves_tab_indent_and_double_quotes() {
+        let (_tmp, _ctx, content) =
+            read_set_write_round_trip("\tGRUB_DEVICE=\"/dev/sda1\"\n", "GRUB_DEVICE", "/dev/sdb1");
+
+        assert_eq!(content, "\tGRUB_DEVICE=\"/dev/sdb1\"\n");
+    }
+
+    #[test]
+    fn test_set_variable_preserves_four_spaces_and_single_quotes() {
+        let (_tmp, _ctx, content) =
+            read_set_write_round_trip("    GRUB_DEVICE='/dev/sda1'\n", "GRUB_DEVICE", "/dev/sdb1");
+
+        assert_eq!(content, "    GRUB_DEVICE='/dev/sdb1'\n");
+    }
+
+    #[test]
+    fn test_set_variable_updates_only_first_match_and_preserves_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let grub_path = tmp.path().join("etc/default");
+        fs::create_dir_all(&grub_path).unwrap();
+        let target = grub_path.join("grub");
+        fs::write(
+            &target,
+            "# header\n  GRUB_TIMEOUT=5\nGRUB_TIMEOUT=10\n# footer\n",
+        )
+        .unwrap();
+        let ctx = OsModifierContext {
+            root: tmp.path().to_path_buf(),
+        };
+        let mut grub = DefaultGrub::read(&ctx).unwrap();
+
+        grub.set_variable("GRUB_TIMEOUT", "0");
+        grub.write().unwrap();
+
+        assert_eq!(
+            fs::read_to_string(&target).unwrap(),
+            "# header\n  GRUB_TIMEOUT=\"0\"\nGRUB_TIMEOUT=10\n# footer\n"
+        );
+        assert_eq!(grub.path, target);
+    }
+
+    #[test]
+    fn test_get_variable_unquotes_all_supported_styles() {
+        let grub = DefaultGrub {
+            lines: vec![
+                "GRUB_SINGLE='/dev/sda1'".to_string(),
+                r#"GRUB_DOUBLE="/dev/sda2""#.to_string(),
+                "GRUB_UNQUOTED=5".to_string(),
+            ],
+            path: PathBuf::from("/etc/default/grub"),
+        };
+
+        assert_eq!(
+            grub.get_variable("GRUB_SINGLE"),
+            Some("/dev/sda1".to_string())
+        );
+        assert_eq!(
+            grub.get_variable("GRUB_DOUBLE"),
+            Some("/dev/sda2".to_string())
+        );
+        assert_eq!(grub.get_variable("GRUB_UNQUOTED"), Some("5".to_string()));
+    }
+
+    #[test]
+    fn test_set_variable_appends_unindented_missing_variable() {
+        let (_tmp, ctx, content) =
+            read_set_write_round_trip("# header\nGRUB_TIMEOUT=5\n", "NEW_VAR", "value");
+
+        assert_eq!(content, "# header\nGRUB_TIMEOUT=5\nNEW_VAR=\"value\"\n");
+        assert_eq!(
+            DefaultGrub::read(&ctx).unwrap().get_variable("NEW_VAR"),
+            Some("value".to_string())
         );
     }
 
