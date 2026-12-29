@@ -27,8 +27,8 @@ final_verification_until: 0.85  # re-verifying committed, reviewed work may stil
 | Rust lint | `make check` |
 | Full source validation (integration test) | `scripts/cloud-agent/validate.sh all` |
 | Validation groups | `scripts/cloud-agent/validate.sh format`, `rust`, `go` or `tailor` |
-| Targeted Tailor tests (task loop) | `cd tools/tailor && cargo +1.98.1 test --locked -p <crate> [--test <target>] [<name>]` |
-| Tailor lint (task loop) | `cd tools/tailor && cargo +1.98.1 fmt --all --check && cargo +1.98.1 clippy --workspace --all-targets --locked -- -D warnings` |
+| Targeted Tailor tests, if present (task loop) | `cd tools/tailor && cargo +1.98.1 test --locked -p <crate> [--test <target>] [<name>]` |
+| Tailor lint, if present (task loop) | `cd tools/tailor && cargo +1.98.1 fmt --all --check && cargo +1.98.1 clippy --workspace --all-targets --locked -- -D warnings` |
 
 `validate.sh` runs source-only validation that does not need virtual machine images. Tests that
 need images, hardware or the end-to-end environments cannot run in the factory; record the
@@ -37,8 +37,11 @@ On a standard hosted runner with a cold build cache, `validate.sh all` takes abo
 give it a timeout of at least 25 minutes and the integration run at least twice the baseline.
 The `all` group runs format, Rust, Go, then Tailor and stops on the first failure (`set -e`).
 If it fails, run each validation group it did not reach separately so all groups are covered.
-Within Rust, `make test` also stops at the first failing command. If the workspace tests fail,
-run the unreached client check separately:
+The Tailor group reports not applicable when `tools/tailor` is absent. Inspect the current
+`Makefile` for any Rust test commands not reached after a failure; this revision's `make test`
+contains only `cargo test --all --no-fail-fast`. If the checked-out revision includes both the
+`trident-client` workspace package and its all-features test command in `make test`, run it
+separately when an earlier failure prevents it from running:
 `cargo test --locked -p trident-client --all-features --no-fail-fast`.
 
 Baseline observations to recheck, not assumed current failures:
@@ -48,17 +51,21 @@ Baseline observations to recheck, not assumed current failures:
 - At the same base, `TestUefiFallbackScriptMatchesLegacy` failed because the embedded script
   in `tools/storm/e2e/scenario/uefi_fallback.go` differed from
   `tests/e2e_tests/helpers/uefi_fallback_validation_script.txt`. This was a source/test
-  failure, not an environment limitation; recheck it on each baseline.
+  failure, not an environment limitation. If the test exists on the checked-out revision,
+  recheck it on each baseline.
+- At base `f48a989`, Go vet rejected the `%w` directive in `logrus.Errorf` at
+  `tools/storm/servicing/tests/update.go:252`. Compare the diagnostic with the current
+  baseline before classifying it as pre-existing.
 Do not skip these tests; compare baseline and change results.
 
-Tailor (`tools/tailor/`) is a separate Cargo workspace with its own pinned toolchain
+When present, Tailor (`tools/tailor/`) is a separate Cargo workspace with its own pinned toolchain
 (`tools/tailor/rust-toolchain.toml`); root-workspace Cargo commands and `make check` do not cover
-it. A coder or reviewer changing Tailor runs the Tailor lint row above, not only its tests:
-`validate.sh tailor` fails on any fmt or clippy finding. Its CLI integration tests live in
-`tools/tailor/crates/tailor/tests/` and its dry-runs need no container daemon. The workspace
-reports four ignored live-network tests; a pass does not mean they ran. When probing mutations in
-a copy of the workspace, also give the copy its own `CARGO_TARGET_DIR`: a shared target kept
-mutated artifacts after the copy was removed.
+it. Check its pinned toolchain before using the Tailor commands above. A coder or reviewer changing
+Tailor runs the Tailor lint row above, not only its tests: `validate.sh tailor` fails on any fmt or
+clippy finding. Its CLI integration tests live in `tools/tailor/crates/tailor/tests/` and its
+dry-runs need no container daemon. The workspace reported four ignored live-network tests; a pass
+does not mean they ran. When probing mutations in a copy of the workspace, also give the copy its
+own `CARGO_TARGET_DIR`: a shared target kept mutated artifacts after the copy was removed.
 
 ## Rules
 

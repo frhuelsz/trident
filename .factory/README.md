@@ -8,6 +8,9 @@ Every factory agent reads this file, `repo.md`, its own file under `roles/` if o
 `knowledge/` files relevant to its work. Only the `factory-analyst` agent changes this directory,
 at the end of each factory job, and its changes ride on that job's pull request.
 
+The protocol is at `.github/skills/factory-protocol/SKILL.md`; review guidance is at
+`.github/skills/factory-review/SKILL.md`.
+
 ## Layout
 
 | Path | Content |
