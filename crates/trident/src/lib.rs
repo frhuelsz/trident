@@ -26,7 +26,7 @@ use trident_api::{
         InvalidInputError, ReportError, ServicingError, TridentError, TridentResultExt,
     },
     primitives::hash::Sha384Hash,
-    status::{ServicingState, ServicingType},
+    status::{HostStatus, ServicingState, ServicingType},
 };
 
 pub mod agentconfig;
@@ -69,6 +69,7 @@ use crate::{
     init::cih,
     osimage::OsImage,
     stream::DiskSelectionStrategy,
+    subsystems::esp,
 };
 
 /// Trident version as provided by environment variables at build time
@@ -110,6 +111,35 @@ pub const STREAM_SLOW_SPEED_REPORTING_THRESHOLD_MBPS_DEFAULT: f64 = 15.0;
 /// Interval in seconds for reporting slow streaming speeds. If the streaming
 /// speed is below the threshold, it will be reported every this many seconds.
 pub const STREAM_SLOW_SPEED_REPORTING_INTERVAL_SECONDS_DEFAULT: u64 = 10;
+
+fn initialize_cih_host_status(
+    datastore: &mut DataStore,
+    initial_host_status: HostStatus,
+    resolve_host_path: impl FnOnce(PathBuf) -> Result<PathBuf, TridentError>,
+) -> Result<(), TridentError> {
+    let esp_mount_point = initial_host_status
+        .spec
+        .storage
+        .filesystems
+        .iter()
+        .find(|fs| fs.is_esp)
+        .and_then(|fs| fs.mount_point_path())
+        .ok_or(TridentError::new(InternalError::Internal(
+            "Failed to find ESP filesystem mount point in CIH Host Status",
+        )))?;
+    let esp_path = resolve_host_path(esp_mount_point.to_path_buf())
+        .message("Failed to resolve host ESP mount point")?;
+    esp::bootstrap_azla_from_fallback(&esp_path)
+        .structured(InvalidInputError::InvalidBootConfiguration)
+        .message("Failed to bootstrap AZLA from fallback boot files")?;
+
+    datastore
+        .with_host_status(|status| {
+            *status = initial_host_status;
+            status.is_management_os = false;
+        })
+        .message("Failed to initialize datastore")
+}
 
 #[must_use]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -591,12 +621,11 @@ impl Trident {
                     let initial_host_status = cih::initial_host_status()
                                 .structured(InvalidInputError::DeriveHostConfiguration)
                                 .message("Failed to initialize host status for CIH")?;
-                    datastore
-                        .with_host_status(|status| {
-                            *status = initial_host_status;
-                            status.is_management_os = false;
-                        })
-                        .message("Failed to initialize datastore")?;
+                    initialize_cih_host_status(
+                        datastore,
+                        initial_host_status,
+                        container::get_host_relative_path,
+                    )?;
                 } else {
                     // For non-CIH images, if the datastore is not persistent, return error
                     return Err(TridentError::new(InvalidInputError::HostNotProvisioned))
@@ -886,5 +915,134 @@ impl Trident {
     pub fn diagnose(output_path: &Path, full: bool, selinux: bool) -> Result<(), TridentError> {
         diagnostics::generate_and_bundle(output_path, full, selinux)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use tempfile::TempDir;
+    use trident_api::{
+        config::{FileSystem, FileSystemSource, MountPoint},
+        error::ErrorKind,
+    };
+
+    fn cih_status_with_esp(mount_point: Option<&str>) -> HostStatus {
+        let mut status = HostStatus::default();
+        status.spec.storage.filesystems.push(FileSystem {
+            device_id: None,
+            source: FileSystemSource::Image,
+            mount_point: Some(MountPoint::from("/not-the-esp")),
+            is_esp: false,
+        });
+        status.spec.storage.filesystems.push(FileSystem {
+            device_id: None,
+            source: FileSystemSource::Image,
+            mount_point: mount_point.map(MountPoint::from),
+            is_esp: true,
+        });
+        status.is_management_os = true;
+        status
+    }
+
+    #[test]
+    fn test_initialize_cih_status_requires_esp_mount() {
+        let dir = TempDir::new().unwrap();
+        for status in [HostStatus::default(), cih_status_with_esp(None)] {
+            let db_path = dir.path().join("datastore.sqlite");
+            let mut datastore = DataStore::open_or_create(&db_path).unwrap();
+            let before = datastore.host_status().clone();
+            let error = initialize_cih_host_status(&mut datastore, status, |_| {
+                panic!("resolver must not be called without an ESP mount")
+            })
+            .unwrap_err();
+            assert!(matches!(
+                error.kind(),
+                ErrorKind::Internal(InternalError::Internal(
+                    "Failed to find ESP filesystem mount point in CIH Host Status"
+                ))
+            ));
+            assert_eq!(datastore.host_status(), &before);
+            assert!(datastore.get_host_statuses().unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn test_initialize_cih_status_bootstraps_host_relative_esp_before_store() {
+        let dir = TempDir::new().unwrap();
+        let host_esp = dir.path().join("host/boot/efi");
+        let fallback = host_esp.join("EFI/BOOT");
+        fs::create_dir_all(&fallback).unwrap();
+        fs::write(fallback.join("bootx64.efi"), b"fallback loader").unwrap();
+        let db_path = dir.path().join("datastore.sqlite");
+        let mut datastore = DataStore::open_or_create(&db_path).unwrap();
+        let mut expected = cih_status_with_esp(Some("/boot/efi"));
+        let input = expected.clone();
+        initialize_cih_host_status(&mut datastore, input, |path| {
+            assert_eq!(path, Path::new("/boot/efi"));
+            Ok(host_esp.clone())
+        })
+        .unwrap();
+
+        assert_eq!(
+            fs::read(host_esp.join("EFI/AZLA/bootx64.efi")).unwrap(),
+            b"fallback loader"
+        );
+        expected.is_management_os = false;
+        assert_eq!(datastore.host_status(), &expected);
+        let reopened = DataStore::open(&db_path).unwrap();
+        assert_eq!(reopened.host_status().spec, expected.spec);
+        assert!(!reopened.host_status().is_management_os);
+    }
+
+    #[test]
+    fn test_initialize_cih_status_bootstrap_failure_does_not_store_status() {
+        let dir = TempDir::new().unwrap();
+        let host_esp = dir.path().join("host/boot/efi");
+        fs::create_dir_all(host_esp.join("EFI")).unwrap();
+        let db_path = dir.path().join("datastore.sqlite");
+        let mut datastore = DataStore::open_or_create(&db_path).unwrap();
+        let before = datastore.host_status().clone();
+        let error = initialize_cih_host_status(
+            &mut datastore,
+            cih_status_with_esp(Some("/boot/efi")),
+            |path| {
+                assert_eq!(path, Path::new("/boot/efi"));
+                Ok(host_esp.clone())
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(
+            error.kind(),
+            ErrorKind::InvalidInput(InvalidInputError::InvalidBootConfiguration)
+        ));
+        assert!(!host_esp.join("EFI/AZLA").exists());
+        assert_eq!(datastore.host_status(), &before);
+        assert!(datastore.get_host_statuses().unwrap().is_empty());
+        assert_eq!(DataStore::open(&db_path).unwrap().host_status(), &before);
+    }
+
+    #[test]
+    fn test_initialize_cih_status_host_path_failure_does_not_store_status() {
+        let dir = TempDir::new().unwrap();
+        let db_path = dir.path().join("datastore.sqlite");
+        let mut datastore = DataStore::open_or_create(&db_path).unwrap();
+        let before = datastore.host_status().clone();
+        let error = initialize_cih_host_status(
+            &mut datastore,
+            cih_status_with_esp(Some("/boot/efi")),
+            |path| {
+                assert_eq!(path, Path::new("/boot/efi"));
+                Err(TridentError::new(InternalError::RunInContainer))
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(
+            error.kind(),
+            ErrorKind::Internal(InternalError::RunInContainer)
+        ));
+        assert_eq!(datastore.host_status(), &before);
+        assert!(datastore.get_host_statuses().unwrap().is_empty());
     }
 }
