@@ -28,8 +28,8 @@ final_verification_until: 0.85  # re-verifying committed, reviewed work may stil
 | Rust lint (whole workspace) | `make check` |
 | Full source validation (integration test) | `scripts/cloud-agent/validate.sh all` |
 | Validation groups | `scripts/cloud-agent/validate.sh format`, `rust`, `go` or `tailor` |
-| Targeted Tailor tests (task loop) | `cd tools/tailor && cargo +1.98.1 test --locked -p <crate> [--test <target>] [<name>]` |
-| Tailor lint (task loop) | `cd tools/tailor && cargo +1.98.1 fmt --all --check && cargo +1.98.1 clippy --workspace --all-targets --locked -- -D warnings` |
+| Targeted Tailor tests (task loop, if present) | `cd tools/tailor && cargo +1.98.1 test --locked -p <crate> [--test <target>] [<name>]` |
+| Tailor lint (task loop, if present) | `cd tools/tailor && cargo +1.98.1 fmt --all --check && cargo +1.98.1 clippy --workspace --all-targets --locked -- -D warnings` |
 
 `validate.sh` runs source-only validation that does not need virtual machine images. Tests that
 need images, hardware or the end-to-end environments cannot run in the factory; record the
@@ -43,6 +43,9 @@ run the unreached client check separately:
 `cargo test --locked -p trident-client --all-features --no-fail-fast`.
 
 Baseline observations to recheck, not assumed current failures:
+- At base `ad34af2`, Go tests failed vet at `tools/storm/servicing/tests/update.go`
+  because `logrus.Errorf` used `%w`. Integration reproduced the same failure; check the
+  actual output and base revision before classifying it as pre-existing.
 - Storage tests in `crates/trident/src/subsystems/storage/mod.rs` use a fixture disk path
   that may not exist on a runner. Missing it caused two tests to fail at base `8f3b28e`;
   compare the actual error and environment before classifying a failure.
@@ -52,7 +55,8 @@ Baseline observations to recheck, not assumed current failures:
   failure, not an environment limitation; recheck it on each baseline.
 Do not skip these tests; compare baseline and change results.
 
-Tailor (`tools/tailor/`) is a separate Cargo workspace with its own pinned toolchain
+Tailor is absent at base `ad34af2`; `validate.sh tailor` reports not applicable when
+`tools/tailor/` is absent. When present, it is a separate Cargo workspace with its own pinned toolchain
 (`tools/tailor/rust-toolchain.toml`); root-workspace Cargo commands and `make check` do not cover
 it. A coder or reviewer changing Tailor runs the Tailor lint row above, not only its tests:
 `validate.sh tailor` fails on any fmt or clippy finding. Its CLI integration tests live in
