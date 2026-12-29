@@ -19,7 +19,7 @@ use trident_api::{
         AB_VOLUME_A_NAME, AB_VOLUME_B_NAME, AZURE_LINUX_INSTALL_ID_PREFIX, ESP_EFI_DIRECTORY,
     },
     error::{InternalError, ReportError, ServicingError, TridentError, TridentResultExt},
-    status::AbVolumeSelection,
+    status::{AbVolumeSelection, ServicingType},
 };
 
 use crate::engine::EngineContext;
@@ -535,6 +535,9 @@ const VERITY_ADDON_TEMPLATES_DIR: &str = "acl/uki-addons";
 /// Filename of the active verity addon placed in the UKI's `.extra.d/` directory.
 const VERITY_ADDON_FILENAME: &str = "verity.addon.efi";
 
+/// Filename of the firstboot addon staged alongside a UKI.
+const FIRSTBOOT_ADDON_FILENAME: &str = "firstboot.addon.efi";
+
 /// After staging the UKI, activate the correct verity addon for the target
 /// A/B volume. ACL images ship with slot-A active by default and include
 /// templates for both slots in `acl/uki-addons/` on the ESP image.
@@ -602,6 +605,38 @@ pub fn activate_verity_addon_for_target_volume(
     })?;
 
     Ok(())
+}
+
+/// Removes the firstboot addon from an A/B update's staged UKI addons.
+///
+/// Clean installs preserve staged addons as-is. Other servicing types are not
+/// expected to use this policy.
+pub(crate) fn enforce_firstboot_addon_policy(
+    mount_point: &Path,
+    esp_mount_path: &Path,
+    servicing_type: ServicingType,
+) -> Result<(), Error> {
+    match servicing_type {
+        ServicingType::CleanInstall => Ok(()),
+        ServicingType::AbUpdate => {
+            let firstboot_addon = join_relative(mount_point, esp_mount_path)
+                .join(UKI_DIRECTORY)
+                .join(TMP_UKI_ADDON_DIR_NAME)
+                .join(FIRSTBOOT_ADDON_FILENAME);
+
+            match fs::remove_file(&firstboot_addon) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(e).with_context(|| {
+                    format!(
+                        "Failed to remove staged firstboot addon '{}'",
+                        firstboot_addon.display()
+                    )
+                }),
+            }
+        }
+        _ => Err(anyhow!("unexpected servicing type: {servicing_type:?}")),
+    }
 }
 
 /// Construct the previous UKI filename and set it as the default boot entry.
@@ -697,6 +732,130 @@ mod tests {
             Path::new(DEFAULT_ESP_MOUNT_POINT_PATH),
         )
         .unwrap_err();
+    }
+
+    #[test]
+    fn test_enforce_firstboot_addon_policy_ab_update_removes_only_firstboot_addon() {
+        let mount_point = tempdir().unwrap();
+        let staged_addon_dir =
+            join_relative(mount_point.path(), Path::new(DEFAULT_ESP_MOUNT_POINT_PATH))
+                .join(UKI_DIRECTORY)
+                .join(TMP_UKI_ADDON_DIR_NAME);
+        fs::create_dir_all(&staged_addon_dir).unwrap();
+        fs::write(
+            staged_addon_dir.join(FIRSTBOOT_ADDON_FILENAME),
+            b"firstboot",
+        )
+        .unwrap();
+        fs::write(staged_addon_dir.join("oem.addon.efi"), b"oem").unwrap();
+
+        enforce_firstboot_addon_policy(
+            mount_point.path(),
+            Path::new(DEFAULT_ESP_MOUNT_POINT_PATH),
+            ServicingType::AbUpdate,
+        )
+        .unwrap();
+
+        assert!(!staged_addon_dir.join(FIRSTBOOT_ADDON_FILENAME).exists());
+        assert_eq!(
+            fs::read(staged_addon_dir.join("oem.addon.efi")).unwrap(),
+            b"oem"
+        );
+        enforce_firstboot_addon_policy(
+            mount_point.path(),
+            Path::new(DEFAULT_ESP_MOUNT_POINT_PATH),
+            ServicingType::AbUpdate,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn test_enforce_firstboot_addon_policy_clean_install_preserves_staged_addon() {
+        let mount_point = tempdir().unwrap();
+        let staged_addon_dir =
+            join_relative(mount_point.path(), Path::new(DEFAULT_ESP_MOUNT_POINT_PATH))
+                .join(UKI_DIRECTORY)
+                .join(TMP_UKI_ADDON_DIR_NAME);
+        fs::create_dir_all(&staged_addon_dir).unwrap();
+        fs::write(staged_addon_dir.join(FIRSTBOOT_ADDON_FILENAME), b"staged").unwrap();
+
+        enforce_firstboot_addon_policy(
+            mount_point.path(),
+            Path::new(DEFAULT_ESP_MOUNT_POINT_PATH),
+            ServicingType::CleanInstall,
+        )
+        .unwrap();
+
+        assert_eq!(
+            fs::read(staged_addon_dir.join(FIRSTBOOT_ADDON_FILENAME)).unwrap(),
+            b"staged"
+        );
+    }
+
+    #[test]
+    fn test_enforce_firstboot_addon_policy_clean_install_does_not_copy_image_esp_template() {
+        let mount_point = tempdir().unwrap();
+        let image_esp_mount = tempdir().unwrap();
+        let esp_mount_path = Path::new(DEFAULT_ESP_MOUNT_POINT_PATH);
+        let template_dir = image_esp_mount.path().join(VERITY_ADDON_TEMPLATES_DIR);
+        fs::create_dir_all(&template_dir).unwrap();
+        fs::write(template_dir.join("verity-a.addon.efi"), b"verity-template").unwrap();
+        fs::write(template_dir.join(FIRSTBOOT_ADDON_FILENAME), b"template").unwrap();
+        let staged_addon_dir = join_relative(mount_point.path(), esp_mount_path)
+            .join(UKI_DIRECTORY)
+            .join(TMP_UKI_ADDON_DIR_NAME);
+
+        activate_verity_addon_for_target_volume(
+            image_esp_mount.path(),
+            mount_point.path(),
+            esp_mount_path,
+            AbVolumeSelection::VolumeA,
+        )
+        .unwrap();
+        enforce_firstboot_addon_policy(
+            mount_point.path(),
+            esp_mount_path,
+            ServicingType::CleanInstall,
+        )
+        .unwrap();
+
+        assert!(!staged_addon_dir.join(FIRSTBOOT_ADDON_FILENAME).exists());
+        assert_eq!(
+            fs::read(staged_addon_dir.join(VERITY_ADDON_FILENAME)).unwrap(),
+            b"verity-template"
+        );
+    }
+
+    #[test]
+    fn test_enforce_firstboot_addon_policy_clean_install_with_no_addon_does_not_create_dir() {
+        let mount_point = tempdir().unwrap();
+        let staged_addon_dir =
+            join_relative(mount_point.path(), Path::new(DEFAULT_ESP_MOUNT_POINT_PATH))
+                .join(UKI_DIRECTORY)
+                .join(TMP_UKI_ADDON_DIR_NAME);
+
+        enforce_firstboot_addon_policy(
+            mount_point.path(),
+            Path::new(DEFAULT_ESP_MOUNT_POINT_PATH),
+            ServicingType::CleanInstall,
+        )
+        .unwrap();
+
+        assert!(!staged_addon_dir.exists());
+    }
+
+    #[test]
+    fn test_enforce_firstboot_addon_policy_rejects_unexpected_servicing_type() {
+        let mount_point = tempdir().unwrap();
+        let error = enforce_firstboot_addon_policy(
+            mount_point.path(),
+            Path::new(DEFAULT_ESP_MOUNT_POINT_PATH),
+            ServicingType::RuntimeUpdate,
+        )
+        .unwrap_err();
+
+        assert!(error.to_string().contains("unexpected servicing type"));
+        assert!(error.to_string().contains("RuntimeUpdate"));
     }
 
     /// Validates that `stage_uki_on_esp` copies both the UKI file and its

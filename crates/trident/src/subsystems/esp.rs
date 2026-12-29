@@ -311,6 +311,11 @@ fn copy_file_artifacts(
                     &ctx.esp_mount_path,
                     target_volume,
                 )?;
+                uki::enforce_firstboot_addon_policy(
+                    mount_point,
+                    &ctx.esp_mount_path,
+                    ctx.servicing_type,
+                )?;
             }
         }
     } else {
