@@ -8,7 +8,10 @@ use anyhow::{bail, Context, Error};
 use filesystem::FileSystemData;
 use log::{debug, trace};
 
-use osutils::osrelease::{Distro, OsRelease};
+use osutils::{
+    container,
+    osrelease::{Distro, OsRelease},
+};
 use trident_api::{
     config::{HostConfiguration, Partition, VerityDevice},
     constants::{
@@ -148,6 +151,23 @@ impl EngineContext {
     /// `filesystems` field is initialized to an empty vector and should be
     /// populated later if needed via [`EngineContext::populate_filesystems`].
     pub fn new(params: EngineContextParams) -> Result<Self, TridentError> {
+        Self::new_with_host_root_provider(
+            params,
+            container::is_running_in_container()?,
+            container::get_host_root_path,
+        )
+    }
+
+    fn new_with_host_root_provider(
+        params: EngineContextParams,
+        is_container: bool,
+        get_host_root: impl FnOnce() -> Result<PathBuf, TridentError>,
+    ) -> Result<Self, TridentError> {
+        let host_root = if is_container {
+            Some(get_host_root()?)
+        } else {
+            None
+        };
         let graph = super::build_storage_graph(&params.spec.storage)?;
 
         // Get the ESP mount path from the storage graph. This should be
@@ -160,9 +180,9 @@ impl EngineContext {
                 )))?
                 .to_path_buf();
 
-        let os_release = OsRelease::read().structured(InternalError::Internal(
-            "Failed to read OS release information",
-        ))?;
+        let os_release = read_host_os_release(host_root.as_deref()).structured(
+            InternalError::Internal("Failed to read OS release information"),
+        )?;
         let bootloader = params.image.as_ref().and_then(OsImage::bootloader);
         Ok(Self {
             spec: params.spec,
@@ -231,11 +251,12 @@ impl EngineContext {
             .and_then(|id| self.get_block_device_path(&id))
     }
 
-    /// Using the `/usr` mount point, fetches the usr block device ID.
+    /// Fetches the block device ID of the filesystem mounted specifically at `/usr`.
     pub(super) fn get_usr_block_device_id(&self) -> Option<BlockDeviceId> {
         self.spec
             .storage
             .path_to_filesystem(USR_MOUNT_POINT_PATH)
+            .filter(|f| f.mount_point_path() == Some(Path::new(USR_MOUNT_POINT_PATH)))
             .and_then(|f| f.device_id.clone())
     }
 
@@ -467,11 +488,18 @@ impl EngineContext {
     }
 }
 
+fn read_host_os_release(host_root: Option<&Path>) -> Result<OsRelease, Error> {
+    match host_root {
+        Some(root) => OsRelease::read_root(root),
+        None => OsRelease::read(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    use std::str::FromStr;
+    use std::{fs, os::unix::fs::symlink, str::FromStr};
 
     use const_format::formatcp;
     use maplit::btreemap;
@@ -483,6 +511,90 @@ mod tests {
         MountOptions, MountPoint, Partition, PartitionSize, PartitionType, Raid, RaidLevel,
         SoftwareRaidArray, Storage, VerityDevice,
     };
+
+    #[test]
+    fn test_read_host_os_release_from_host_root() {
+        let host_root = tempfile::tempdir().expect("failed to create host root");
+        let etc = host_root.path().join("etc");
+        let host_usr_lib = host_root.path().join("usr/lib");
+        fs::create_dir(&etc).expect("failed to create host etc directory");
+        fs::create_dir_all(&host_usr_lib).expect("failed to create host usr/lib directory");
+        let host_release =
+            "NAME=host-release-fixture-issue-236\nID=azurelinux\nVARIANT_ID=azurecontainerlinux\n";
+        fs::write(host_usr_lib.join("os-release"), host_release).unwrap();
+        fs::write(etc.join("os-release"), host_release).unwrap();
+
+        let params = || EngineContextParams {
+            spec: HostConfiguration {
+                storage: config::Storage {
+                    disks: vec![Disk {
+                        id: "disk".to_owned(),
+                        device: PathBuf::from("/dev/sda"),
+                        partitions: vec![Partition {
+                            id: "esp".to_owned(),
+                            size: 4096.into(),
+                            partition_type: PartitionType::Esp,
+                            uuid: None,
+                            label: None,
+                        }],
+                        ..Default::default()
+                    }],
+                    filesystems: vec![FileSystem {
+                        device_id: Some("esp".to_owned()),
+                        mount_point: Some(MountPoint {
+                            path: PathBuf::from(
+                                trident_api::constants::DEFAULT_ESP_MOUNT_POINT_PATH,
+                            ),
+                            options: MountOptions::empty(),
+                        }),
+                        source: FileSystemSource::Image,
+                        is_esp: true,
+                    }],
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            spec_old: HostConfiguration::default(),
+            servicing_type: ServicingType::NoActiveServicing,
+            is_stream_image: false,
+            partition_paths: BTreeMap::new(),
+            ab_active_volume: None,
+            disk_uuids: HashMap::new(),
+            install_index: 0,
+            image: None,
+            is_uki: None,
+        };
+        assert_ne!(
+            OsRelease::read().unwrap().name.as_deref(),
+            Some("host-release-fixture-issue-236")
+        );
+        for target in [
+            None,
+            Some("../usr/lib/os-release"),
+            Some("/usr/lib/os-release"),
+        ] {
+            if let Some(target) = target {
+                fs::remove_file(etc.join("os-release")).unwrap();
+                symlink(target, etc.join("os-release")).unwrap();
+            }
+            let ctx = EngineContext::new_with_host_root_provider(params(), true, || {
+                Ok(host_root.path().to_path_buf())
+            })
+            .expect("failed to construct context from host os-release");
+
+            assert!(ctx.host_os_release.get_distro().is_acl(), "{target:?}");
+            assert_eq!(
+                ctx.host_os_release.name.as_deref(),
+                Some("host-release-fixture-issue-236")
+            );
+            assert!(!ctx.image_distro().is_acl());
+        }
+        let ctx = EngineContext::new_with_host_root_provider(params(), false, || {
+            unreachable!("non-container construction must not look up the host root")
+        })
+        .expect("failed to construct context from local os-release");
+        assert_eq!(ctx.host_os_release, OsRelease::read().unwrap());
+    }
 
     #[test]
     fn test_get_root_block_device_path() {

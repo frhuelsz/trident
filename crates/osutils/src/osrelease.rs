@@ -1,6 +1,9 @@
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::{Component, Path, PathBuf},
+};
 
-use anyhow::{ensure, Context, Error};
+use anyhow::{bail, ensure, Context, Error};
 use const_format::formatcp;
 use log::trace;
 use serde::{Deserialize, Deserializer};
@@ -160,11 +163,12 @@ impl OsRelease {
         ))
     }
 
-    /// Reads the contents of /\<root\>/etc/os-release and parses it into an OsRelease struct.
+    /// Reads the host-root `/etc/os-release`, resolving symlinks relative to that root.
     pub fn read_root(root: impl AsRef<Path>) -> Result<Self, Error> {
-        let osrelease_path = path::join_relative(root, OS_RELEASE_PATH);
+        let osrelease_path = resolve_rooted_os_release(root.as_ref())
+            .context("Failed to resolve host os-release path")?;
         Ok(Self::parse(
-            &std::fs::read_to_string(&osrelease_path)
+            &fs::read_to_string(&osrelease_path)
                 .with_context(|| format!("Failed to read '{}'", osrelease_path.display()))?,
         ))
     }
@@ -263,6 +267,50 @@ impl OsRelease {
         }
 
         os_release
+    }
+}
+
+/// Resolves each component as though `root` were `/`, including symlink targets.
+fn resolve_rooted_os_release(root: &Path) -> Result<PathBuf, Error> {
+    const MAX_OS_RELEASE_SYMLINKS: usize = 40;
+
+    let mut resolved = PathBuf::new();
+    let mut remaining = PathBuf::from(OS_RELEASE_PATH);
+    let mut followed_links = 0;
+    loop {
+        let mut components = remaining.components();
+        let Some(component) = components.next() else {
+            return Ok(path::join_relative(root, resolved));
+        };
+        let rest = components.as_path().to_path_buf();
+        match component {
+            Component::RootDir => resolved.clear(),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                resolved.pop();
+            }
+            Component::Normal(name) => {
+                resolved.push(name);
+                let candidate = path::join_relative(root, &resolved);
+                let metadata = fs::symlink_metadata(&candidate)
+                    .with_context(|| format!("Failed to inspect '{}'", candidate.display()))?;
+                if metadata.file_type().is_symlink() {
+                    followed_links += 1;
+                    ensure!(
+                        followed_links <= MAX_OS_RELEASE_SYMLINKS,
+                        "Too many os-release symlinks"
+                    );
+                    let target = fs::read_link(&candidate).with_context(|| {
+                        format!("Failed to read symlink '{}'", candidate.display())
+                    })?;
+                    resolved.pop();
+                    remaining = target.join(rest);
+                    continue;
+                }
+            }
+            Component::Prefix(_) => bail!("Unsupported os-release path prefix"),
+        }
+        remaining = rest;
     }
 }
 
@@ -368,6 +416,88 @@ pub enum AzureLinuxRelease {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn test_read_root_files_and_symlinks() {
+        let root = tempfile::tempdir().unwrap();
+        let etc = root.path().join("etc");
+        let usr_lib = root.path().join("usr/lib");
+        fs::create_dir(&etc).unwrap();
+        fs::create_dir_all(&usr_lib).unwrap();
+        let content = "ID=azurelinux\nVARIANT_ID=azurecontainerlinux\nNAME=host-fixture\n";
+        fs::write(etc.join("os-release"), content).unwrap();
+        fs::write(usr_lib.join("os-release"), content).unwrap();
+
+        for target in [
+            None,
+            Some("../usr/lib/os-release"),
+            Some("/usr/lib/os-release"),
+            Some("../../usr/lib/os-release"),
+        ] {
+            if let Some(target) = target {
+                fs::remove_file(etc.join("os-release")).unwrap();
+                symlink(target, etc.join("os-release")).unwrap();
+            }
+            let os_release = OsRelease::read_root(root.path()).unwrap();
+            assert!(os_release.get_distro().is_acl(), "{target:?}");
+            assert_eq!(os_release.name.as_deref(), Some("host-fixture"));
+        }
+    }
+
+    #[test]
+    fn test_read_root_nested_links_and_failures() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir(root.path().join("etc")).unwrap();
+        fs::create_dir_all(root.path().join("real/lib")).unwrap();
+        fs::write(root.path().join("real/lib/release"), "ID=azurelinux\n").unwrap();
+        symlink("/real", root.path().join("usr")).unwrap();
+        symlink("release", root.path().join("real/lib/os-release")).unwrap();
+        let os_release = root.path().join("etc/os-release");
+        symlink("/usr/lib/os-release", &os_release).unwrap();
+        assert_eq!(
+            OsRelease::read_root(root.path()).unwrap().id.as_deref(),
+            Some("azurelinux")
+        );
+
+        fs::remove_file(&os_release).unwrap();
+        symlink("/missing/os-release", &os_release).unwrap();
+        let err = OsRelease::read_root(root.path()).unwrap_err();
+        assert!(format!("{err:#}").contains("Failed to inspect"));
+
+        fs::remove_file(&os_release).unwrap();
+        symlink("/etc/os-release", &os_release).unwrap();
+        let err = OsRelease::read_root(root.path()).unwrap_err();
+        assert!(format!("{err:#}").contains("Too many os-release symlinks"));
+    }
+
+    #[test]
+    fn test_read_root_symlink_limit() {
+        let root = tempfile::tempdir().unwrap();
+        let etc = root.path().join("etc");
+        fs::create_dir(&etc).unwrap();
+        fs::write(etc.join("release"), "ID=azurelinux\n").unwrap();
+        symlink("link-0", etc.join("os-release")).unwrap();
+        for index in 0..39 {
+            let target = if index == 38 {
+                "release".to_string()
+            } else {
+                format!("link-{}", index + 1)
+            };
+            symlink(target, etc.join(format!("link-{index}"))).unwrap();
+        }
+        assert_eq!(
+            OsRelease::read_root(root.path()).unwrap().id.as_deref(),
+            Some("azurelinux")
+        );
+
+        fs::remove_file(etc.join("link-38")).unwrap();
+        symlink("link-39", etc.join("link-38")).unwrap();
+        symlink("release", etc.join("link-39")).unwrap();
+        let err = OsRelease::read_root(root.path()).unwrap_err();
+        assert!(format!("{err:#}").contains("Too many os-release symlinks"));
+    }
 
     #[test]
     fn test_parse_azl2() {
