@@ -3,7 +3,7 @@
 
 //! User management — create/update users, passwords, SSH keys, groups.
 
-use std::{fs, io::Write, os::unix::fs::PermissionsExt, path::Path, process::Command};
+use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 
 use anyhow::{bail, Context, Error};
 use log::{debug, info};
@@ -164,35 +164,13 @@ fn validate_shadow_value(value: &str) -> Result<(), Error> {
 }
 
 fn hash_password(plaintext: &str) -> Result<String, Error> {
-    // Use Dependency::Openssl to resolve the binary path for consistent
-    // detection, but use std::process::Command for stdin piping which
-    // the Dependency Command wrapper doesn't yet support.
-    let openssl_path = Dependency::Openssl
-        .path()
-        .context("openssl is required for password hashing")?;
-
-    let mut child = Command::new(openssl_path)
-        .args(["passwd", "-6", "-stdin"])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .context("Failed to start openssl passwd")?;
-
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(plaintext.as_bytes())
-            .context("Failed to write password to openssl stdin")?;
-    }
-
-    let output = child
-        .wait_with_output()
-        .context("Failed to wait for openssl passwd")?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        bail!("openssl passwd failed: {stderr}");
-    }
+    let output = Dependency::Openssl
+        .cmd()
+        .with_arg("passwd")
+        .with_arg("-6")
+        .with_arg("-stdin")
+        .with_stdin(plaintext.as_bytes().to_vec())
+        .raw_output_and_check()?;
 
     Ok(String::from_utf8(output.stdout)
         .context("openssl passwd produced non-UTF-8 output")?
@@ -266,38 +244,16 @@ fn update_user_password(ctx: &OsModifierContext, username: &str, hash: &str) -> 
 /// Set password on a newly created user via chpasswd -e (stdin), avoiding
 /// leaking the hash through /proc/cmdline.
 fn set_password_via_chpasswd(username: &str, hash: &str) -> Result<(), Error> {
-    // Use Dependency::Chpasswd to resolve the binary path for consistent
-    // detection, but use std::process::Command for stdin piping which
-    // the Dependency Command wrapper doesn't yet support.
-    let chpasswd_path = Dependency::Chpasswd
-        .path()
-        .context("chpasswd is required for setting user passwords")?;
-
     debug!("Setting password for new user '{username}' via chpasswd");
     let input = format!("{username}:{hash}\n");
 
-    let mut child = Command::new(chpasswd_path)
-        .arg("-e")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .context("Failed to start chpasswd")?;
+    Dependency::Chpasswd
+        .cmd()
+        .with_arg("-e")
+        .with_stdin(input.into_bytes())
+        .run_and_check()
+        .with_context(|| format!("Failed to set password for '{username}' via chpasswd"))?;
 
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(input.as_bytes())
-            .context("Failed to write to chpasswd stdin")?;
-    }
-
-    let output = child
-        .wait_with_output()
-        .context("Failed to wait for chpasswd")?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        bail!("chpasswd failed for '{username}': {stderr}");
-    }
     Ok(())
 }
 
@@ -643,4 +599,136 @@ fn atomic_write_file(path: &std::path::Path, content: &str) -> Result<(), Error>
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        os::unix::process::CommandExt,
+        process::{Child, Command, Stdio},
+        thread,
+        time::{Duration, Instant},
+    };
+
+    const FAKE_TOOLS_CHILD: &str = "OSMODIFIER_FAKE_PASSWORD_TOOLS_CHILD";
+    const FAKE_ARGS_FILE: &str = "OSMODIFIER_FAKE_PASSWORD_ARGS";
+    const FAKE_STDIN_FILE: &str = "OSMODIFIER_FAKE_PASSWORD_STDIN";
+    const FAKE_TOOL_FAIL: &str = "OSMODIFIER_FAKE_PASSWORD_FAIL";
+
+    #[test]
+    fn password_commands_use_isolated_fake_tools() {
+        let temp = tempfile::tempdir().unwrap();
+        let openssl = temp.path().join("openssl");
+        let chpasswd = temp.path().join("chpasswd");
+        write_fake_password_tool(&openssl, "printf ' hash-from-fake-tool \\n'\n");
+        write_fake_password_tool(&chpasswd, "exit 0\n");
+
+        let args_file = temp.path().join("arguments");
+        let stdin_file = temp.path().join("stdin");
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "users::tests::fake_password_tools_child",
+                "--nocapture",
+            ])
+            .env(FAKE_TOOLS_CHILD, "1")
+            .env(FAKE_ARGS_FILE, &args_file)
+            .env(FAKE_STDIN_FILE, &stdin_file)
+            .env(FAKE_TOOL_FAIL, "")
+            .env("PATH", temp.path())
+            .stdin(Stdio::null())
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit());
+        command.process_group(0);
+
+        let mut child = command.spawn().unwrap();
+        wait_for_password_tools_child(&mut child, Duration::from_secs(30));
+    }
+
+    #[test]
+    fn fake_password_tools_child() {
+        if std::env::var_os(FAKE_TOOLS_CHILD).is_none() {
+            return;
+        }
+
+        let args_file = std::env::var_os(FAKE_ARGS_FILE).unwrap();
+        let stdin_file = std::env::var_os(FAKE_STDIN_FILE).unwrap();
+
+        assert_eq!(
+            hash_password("plain-text-secret").unwrap(),
+            "hash-from-fake-tool"
+        );
+        assert_eq!(fs::read(&args_file).unwrap(), b"passwd\n-6\n-stdin\n");
+        assert_eq!(fs::read(&stdin_file).unwrap(), b"plain-text-secret");
+
+        set_password_via_chpasswd("new-user", "hash-secret").unwrap();
+        assert_eq!(fs::read(&args_file).unwrap(), b"-e\n");
+        assert_eq!(fs::read(&stdin_file).unwrap(), b"new-user:hash-secret\n");
+
+        std::env::set_var(FAKE_TOOL_FAIL, "1");
+        let error = hash_password("another-plain-secret").unwrap_err();
+        assert!(!format!("{error:#}").contains("another-plain-secret"));
+        assert_eq!(fs::read(&args_file).unwrap(), b"passwd\n-6\n-stdin\n");
+        assert_eq!(fs::read(&stdin_file).unwrap(), b"another-plain-secret");
+
+        let error = set_password_via_chpasswd("new-user", "another-hash-secret").unwrap_err();
+        assert!(!format!("{error:#}").contains("another-hash-secret"));
+        assert_eq!(fs::read(&args_file).unwrap(), b"-e\n");
+        assert_eq!(
+            fs::read(&stdin_file).unwrap(),
+            b"new-user:another-hash-secret\n"
+        );
+    }
+
+    fn write_fake_password_tool(path: &Path, success: &str) {
+        let script = format!(
+            "#!/bin/sh\n\
+             printf '%s\\n' \"$@\" > \"$OSMODIFIER_FAKE_PASSWORD_ARGS\"\n\
+             /bin/cat > \"$OSMODIFIER_FAKE_PASSWORD_STDIN\"\n\
+             if [ \"$OSMODIFIER_FAKE_PASSWORD_FAIL\" = 1 ]; then\n\
+               printf 'fake password tool failed\\n' >&2\n\
+               exit 7\n\
+             fi\n\
+             {success}"
+        );
+        fs::write(path, script).unwrap();
+        let mut permissions = fs::metadata(path).unwrap().permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(path, permissions).unwrap();
+    }
+
+    fn wait_for_password_tools_child(child: &mut Child, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    assert!(
+                        status.success(),
+                        "fake-tool test child exited with {status}"
+                    );
+                    return;
+                }
+                Ok(None) if Instant::now() < deadline => {
+                    thread::sleep(Duration::from_millis(20));
+                }
+                Ok(None) => {
+                    terminate_password_tools_child(child);
+                    panic!("fake-tool test child exceeded its {timeout:?} deadline");
+                }
+                Err(error) => {
+                    terminate_password_tools_child(child);
+                    panic!("failed to poll fake-tool test child: {error}");
+                }
+            }
+        }
+    }
+
+    fn terminate_password_tools_child(child: &mut Child) {
+        let process_group = nix::unistd::Pid::from_raw(child.id() as i32);
+        let _ = nix::sys::signal::killpg(process_group, nix::sys::signal::Signal::SIGKILL);
+        let _ = child.kill();
+        let _ = child.wait();
+    }
 }
