@@ -957,21 +957,29 @@ impl Debug for TridentError {
         }
 
         writeln!(f, "\nContext:")?;
-        writeln!(
-            f,
-            "    0: {} at {}:{}",
-            self.0.kind,
-            self.0.location.file(),
-            self.0.location.line()
-        )?;
 
-        let mut index = 1;
-        for (context, location) in self.0.context.iter() {
+        let mut source_count = 0;
+        if let Some(ref source) = self.0.source {
+            let mut source: Option<&dyn std::error::Error> = Some(source.as_ref());
+            while let Some(e) = source {
+                source_count += 1;
+                source = e.source();
+            }
+        }
+
+        let entry_count = 1 + self.0.context.len() + source_count;
+        let largest_index = entry_count - 1;
+        let index_width = 4 + largest_index.to_string().len();
+        let continuation_indent = " ".repeat(index_width + 2);
+
+        let mut index = 0;
+        for (context, location) in self.0.context.iter().rev() {
             for (j, line) in context.split('\n').enumerate() {
                 if j == 0 {
-                    write!(f, "{index: >5}: ")?;
+                    write!(f, "{index: >index_width$}: ", index_width = index_width)?;
                 } else {
-                    f.write_str("\n       ")?;
+                    f.write_str("\n")?;
+                    f.write_str(&continuation_indent)?;
                 }
                 f.write_str(line)?;
             }
@@ -979,14 +987,25 @@ impl Debug for TridentError {
             index += 1;
         }
 
+        writeln!(
+            f,
+            "{index: >index_width$}: {} at {}:{}",
+            self.0.kind,
+            self.0.location.file(),
+            self.0.location.line(),
+            index_width = index_width,
+        )?;
+        index += 1;
+
         if let Some(ref source) = self.0.source {
             let mut source: Option<&dyn std::error::Error> = Some(source.as_ref());
             while let Some(e) = source {
                 for (i, line) in e.to_string().split('\n').enumerate() {
                     if i == 0 {
-                        write!(f, "{index: >5}: ")?;
+                        write!(f, "{index: >index_width$}: ", index_width = index_width)?;
                     } else {
-                        f.write_str("\n       ")?;
+                        f.write_str("\n")?;
+                        f.write_str(&continuation_indent)?;
                     }
                     f.write_str(line)?;
                 }
@@ -1125,5 +1144,105 @@ mod tests {
                 error.0.location.line(),
             ),
         );
+    }
+
+    #[test]
+    fn test_error_debug_message_context_order() {
+        let error = Err::<(), _>(anyhow::anyhow!("z"))
+            .context("x\ny")
+            .structured(InternalError::Internal("w"))
+            .unwrap_err();
+        let error = Err::<(), TridentError>(error)
+            .message("some message")
+            .unwrap_err();
+        let (_message, message_location) = &error.0.context[0];
+
+        assert_eq!(
+            format!("{error:?}"),
+            format!(
+                "Trident failed due to an internal error\n\nContext:\n    0: some message at {}:{}\n    1: Internal error: w at {}:{}\n    2: x\n       y\n    3: z\n",
+                message_location.file(),
+                message_location.line(),
+                error.0.location.file(),
+                error.0.location.line(),
+            ),
+        );
+    }
+
+    #[test]
+    fn test_error_debug_multiple_messages_and_source_chain() {
+        let error = Err::<(), _>(anyhow::anyhow!("outer base"))
+            .context("middle\nmiddle continuation")
+            .context("outer source")
+            .structured(InternalError::Internal("w"))
+            .unwrap_err();
+        let error = Err::<(), TridentError>(error)
+            .message("older")
+            .message("newer")
+            .unwrap_err();
+        let (newer, newer_location) = &error.0.context[1];
+        let (older, older_location) = &error.0.context[0];
+
+        assert_eq!(*newer, "newer");
+        assert_eq!(*older, "older");
+        assert_eq!(
+            format!("{error:?}"),
+            format!(
+                "Trident failed due to an internal error\n\nContext:\n    0: newer at {}:{}\n    1: older at {}:{}\n    2: Internal error: w at {}:{}\n    3: outer source\n    4: middle\n       middle continuation\n    5: outer base\n",
+                newer_location.file(),
+                newer_location.line(),
+                older_location.file(),
+                older_location.line(),
+                error.0.location.file(),
+                error.0.location.line(),
+            ),
+        );
+    }
+
+    #[test]
+    fn test_error_debug_wide_index_alignment_and_multiline_entries() {
+        let error = Err::<(), _>(anyhow::anyhow!("source-9\nsource-9 continuation"))
+            .context("source-8")
+            .context("source-7")
+            .context("source-6")
+            .context("source-5")
+            .context("source-4")
+            .context("source-3")
+            .context("source-2")
+            .context("source-1\nsource-1 continuation")
+            .structured(InternalError::Internal("w"))
+            .unwrap_err();
+        let error = Err::<(), TridentError>(error)
+            .message("wide\nwide continuation")
+            .unwrap_err();
+        let (message, message_location) = &error.0.context[0];
+
+        assert_eq!(
+            format!("{error:?}"),
+            format!(
+                "Trident failed due to an internal error\n\nContext:\n     0: wide\n        wide continuation at {}:{}\n     1: Internal error: w at {}:{}\n     2: source-1\n        source-1 continuation\n     3: source-2\n     4: source-3\n     5: source-4\n     6: source-5\n     7: source-6\n     8: source-7\n     9: source-8\n    10: source-9\n        source-9 continuation\n",
+                message_location.file(),
+                message_location.line(),
+                error.0.location.file(),
+                error.0.location.line(),
+            ),
+        );
+        assert_eq!(*message, "wide\nwide continuation");
+    }
+
+    #[test]
+    fn test_error_context_does_not_change_serialized_value_or_kind_display() {
+        let before = TridentError::internal("w");
+        let before_serialized = serde_yaml::to_value(&before).unwrap();
+        let before_kind_display = before.kind().to_string();
+
+        let after = Err::<(), TridentError>(before)
+            .message("some message")
+            .unwrap_err();
+        let after_serialized = serde_yaml::to_value(&after).unwrap();
+        let after_kind_display = after.kind().to_string();
+
+        assert_eq!(before_serialized, after_serialized);
+        assert_eq!(before_kind_display, after_kind_display);
     }
 }
