@@ -86,6 +86,7 @@ config required. Writes the output beside the input by default (or to `-o`), own
 | `--dry-run` | Render the container invocation without running it. |
 
 See [Convert an image format](../how-to/convert-an-image-format.md).
+For `baremetal-image`, the default output name uses `.cosi`; an explicit `-o` path takes precedence.
 
 ## `tailor validate [images...]`
 

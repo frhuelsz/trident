@@ -19,7 +19,7 @@ outputs:
 | `iso` | `.iso` |
 | `pxe-dir` | directory named as the cell slug |
 | `pxe-tar` | `.tar.gz` |
-| `baremetal-image` | `.raw` |
+| `baremetal-image` | `.cosi` |
 
 Optional output fields:
 
@@ -58,12 +58,15 @@ does not opt in to its skipped outputs. An exact cell opts in to both. See
 
 ### Compression
 
-`compression: zstd` makes tailor compress the finished artifact: IC writes the raw image, then tailor
-streams it through zstd and publishes `<slug>.<ext>.zst`, dropping the uncompressed original.
+`compression: zstd` makes tailor post-process the finished artifact: IC writes its normal uncompressed
+artifact name, then tailor streams it through zstd and publishes `<slug>.<ext>.zst`, dropping the
+uncompressed original. This Tailor step is separate from IC's COSI `cosiCompressionLevel`.
 
-Only the raw disk-image formats support it — `vhd`, `vhd-fixed`, `vhdx`, `qcow2`, `raw`,
-`baremetal-image`. It is rejected on `cosi` (IC already compresses it via `cosiCompressionLevel`),
-`iso` (would break bootability), and `pxe-dir`/`pxe-tar` (a directory / an already-gzipped tar).
+Post-build compression remains supported for `vhd`, `vhd-fixed`, `vhdx`, `qcow2`, `raw`, and
+`baremetal-image`. Baremetal-image is a COSI artifact, so with compression it publishes
+`<slug>.cosi.zst`, not `<slug>.raw.zst`. It is rejected on `cosi` (IC already compresses it via
+`cosiCompressionLevel`), `iso` (would break bootability), and `pxe-dir`/`pxe-tar` (a directory /
+an already-gzipped tar).
 
 ```yaml
 outputs:
