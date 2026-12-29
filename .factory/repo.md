@@ -43,6 +43,9 @@ run the unreached client check separately:
 `cargo test --locked -p trident-client --all-features --no-fail-fast`.
 
 Baseline observations to recheck, not assumed current failures:
+- At base `d17b3ab`, the Go group failed vet at
+  `tools/storm/servicing/tests/update.go:252`: `logrus.Errorf` does not support `%w`.
+  Compare the diagnostic with the baseline; do not skip the Go group.
 - Storage tests in `crates/trident/src/subsystems/storage/mod.rs` use a fixture disk path
   that may not exist on a runner. Missing it caused two tests to fail at base `8f3b28e`;
   compare the actual error and environment before classifying a failure.
@@ -52,7 +55,9 @@ Baseline observations to recheck, not assumed current failures:
   failure, not an environment limitation; recheck it on each baseline.
 Do not skip these tests; compare baseline and change results.
 
-Tailor (`tools/tailor/`) is a separate Cargo workspace with its own pinned toolchain
+Tailor is absent at base `d17b3ab`; `validate.sh tailor` reports not applicable when
+`tools/tailor/` is absent. Check the checkout before planning Tailor-specific work.
+When present, Tailor (`tools/tailor/`) is a separate Cargo workspace with its own pinned toolchain
 (`tools/tailor/rust-toolchain.toml`); root-workspace Cargo commands and `make check` do not cover
 it. A coder or reviewer changing Tailor runs the Tailor lint row above, not only its tests:
 `validate.sh tailor` fails on any fmt or clippy finding. Its CLI integration tests live in
