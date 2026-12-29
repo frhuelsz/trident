@@ -435,6 +435,7 @@ mod functional_test {
                 disks: vec![Disk {
                     id: "disk".to_string(),
                     device: PathBuf::from("/dev/sdb"),
+                    selector: None,
                     partitions: vec![Partition {
                         id: "part3".to_string(),
                         partition_type: PartitionType::Root,
@@ -478,6 +479,7 @@ mod functional_test {
                 disks: vec![Disk {
                     id: "disk".to_string(),
                     device: PathBuf::from(TEST_DISK_DEVICE_PATH),
+                    selector: None,
                     partitions: vec![Partition {
                         id: "part3".to_string(),
                         partition_type: PartitionType::Root,

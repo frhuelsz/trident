@@ -1435,6 +1435,7 @@ mod functional_test {
         ctx.spec.storage.disks = vec![Disk {
             id: "os".into(),
             device: PathBuf::from(TEST_DISK_DEVICE_PATH),
+            selector: None,
             partition_table_type: config::PartitionTableType::Gpt,
             adopted_partitions: vec![],
             partitions: vec![

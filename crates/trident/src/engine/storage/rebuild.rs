@@ -916,6 +916,7 @@ mod functional_test {
                     Disk {
                         id: "disk".to_string(),
                         device: PathBuf::from("/dev/sda"),
+                        selector: None,
                         partitions: vec![Partition {
                             id: "raidpart1".to_string(),
                             partition_type: PartitionType::Root,
