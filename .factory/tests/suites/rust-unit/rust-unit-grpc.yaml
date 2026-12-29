@@ -2,9 +2,7 @@
 # they exist so a change can be re-tested quickly and so rules can name the
 # crate whose tests are the main evidence.
 kind: unit
-description: Unit tests of the protobuf crate and the Rust gRPC client library, including preview APIs.
-run: |
-  cargo test --locked -p trident-proto
-  cargo test --locked -p trident-client --all-features
+description: Unit tests of the protobuf crate; the local gRPC client lives in trident, so also run rust-unit-trident.
+run: cargo test --locked -p trident-proto
 requires: [rust, protoc]
-sources: ["crates/trident-client/src/**", "crates/trident-proto/**"]
+sources: ["crates/trident/src/grpc_client/**", "crates/trident-proto/**"]

@@ -38,21 +38,31 @@ On a standard hosted runner with a cold build cache, `validate.sh all` takes abo
 give it a timeout of at least 25 minutes and the integration run at least twice the baseline.
 The `all` group runs format, Rust, Go, then Tailor and stops on the first failure (`set -e`).
 If it fails, run each validation group it did not reach separately so all groups are covered.
-Within Rust, `make test` also stops at the first failing command. If the workspace tests fail,
-run the unreached client check separately:
-`cargo test --locked -p trident-client --all-features --no-fail-fast`.
+The Rust group ends with `make test`, which runs `cargo test --all --no-fail-fast`; there is
+no separate client command in the current `Makefile`. The local gRPC client is in
+`crates/trident/src/grpc_client/`, not a separate `trident-client` workspace package.
+The `grpc_client` test filter selected zero tests; do not infer client behavior coverage
+from a successful filtered run.
+
+For isolated API tests use `cargo test --locked -p trident_api -p sysdefs --all-features`
+(catalog suite `rust-unit-api`). A default-feature `trident_api` test run failed to compile
+on a baseline due to missing derive macros and `serde_json` in test sources; compare with the
+baseline rather than treating an all-features pass as a default-feature pass.
 
 Baseline observations to recheck, not assumed current failures:
-- Storage tests in `crates/trident/src/subsystems/storage/mod.rs` use a fixture disk path
-  that may not exist on a runner. Missing it caused two tests to fail on a hosted runner;
-  compare the actual error and environment before classifying a failure.
+- Storage tests in `crates/trident/src/subsystems/storage/mod.rs` use `/dev/sda` as a
+  fixture disk path. Its absence caused `test_validate_host_config_pass` and
+  `test_validate_host_config_encryption_invalid_fail` to fail on a baseline; compare the
+  actual error and environment before classifying a failure.
+- Go validation previously failed vet in `tools/storm/servicing/tests/update.go` because
+  `logrus.Errorf` used `%w`. This is a source failure, not an environment gap; recheck it.
 - On an earlier base, `TestUefiFallbackScriptMatchesLegacy` failed because the embedded script
   in `tools/storm/e2e/scenario/uefi_fallback.go` differed from
   `tests/e2e_tests/helpers/uefi_fallback_validation_script.txt`. This was a source/test
   failure, not an environment limitation; recheck it on each baseline.
 Do not skip these tests; compare baseline and change results.
 
-Tailor (`tools/tailor/`) is a separate Cargo workspace with its own pinned toolchain
+When `tools/tailor/` is present, Tailor is a separate Cargo workspace with its own pinned toolchain
 (`tools/tailor/rust-toolchain.toml`); root-workspace Cargo commands and `make check` do not cover
 it. A coder or reviewer changing Tailor runs the Tailor lint row above, not only its tests:
 `validate.sh tailor` fails on any fmt or clippy finding. Its CLI integration tests live in
@@ -60,6 +70,14 @@ it. A coder or reviewer changing Tailor runs the Tailor lint row above, not only
 reports four ignored live-network tests; a pass does not mean they ran. When probing mutations in
 a copy of the workspace, also give the copy its own `CARGO_TARGET_DIR`: a shared target kept
 mutated artifacts after the copy was removed.
+When it is absent, `scripts/cloud-agent/validate.sh tailor` reports not applicable; do not
+run commands that assume the directory exists.
+
+The test-impact catalog may refer to paths and suites from a different repository revision.
+Run `python3 .github/skills/factory-tests/select.py check`, inspect any drift, and verify
+selected commands and their prerequisites against this checkout. A capability probe alone
+does not establish that the referenced source or image recipes exist. Record missing coverage;
+do not report a shorter build command as the complete `make-build` suite.
 
 ## Rules
 
