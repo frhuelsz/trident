@@ -431,6 +431,21 @@ mod tests {
     }
 
     #[test]
+    fn bare_app_request_shape_is_self_closing() {
+        let xml = xml_of(bare_app());
+
+        assert!(
+            xml.contains(
+                r#"<app appid="app-1" version="1.0.0" track="stable" machineid="mid-1"/>"#
+            ),
+            "{xml}"
+        );
+        assert!(!xml.contains("<updatecheck"), "{xml}");
+        assert!(!xml.contains("<ping"), "{xml}");
+        assert!(!xml.contains("<event"), "{xml}");
+    }
+
+    #[test]
     fn arch_strings_are_the_ones_nebraska_parses() {
         // Nebraska matches these against a fixed table and silently falls back
         // to amd64 for anything else, so a wrong value sends instances to the

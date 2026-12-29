@@ -419,6 +419,15 @@ impl<T: Transport> Client<T> {
         self.interpret_check(response)
     }
 
+    /// Checks Omaha/Nebraska reachability without adding any operation
+    /// children to the app request.
+    pub(crate) fn check_reachable(&self, current_version: &Version) -> Result<(), NebraskaError> {
+        let app = self.app(current_version);
+        let response = self.send(app)?;
+        self.app_response(&response)?;
+        Ok(())
+    }
+
     /// Reports a [`ProgressEvent`] for an in-flight update.
     ///
     /// Only valid after a successful [`check_for_update`](Client::check_for_update)
@@ -1080,6 +1089,30 @@ mod tests {
             matches!(err, NebraskaError::UnexpectedResponse(_)),
             "got {err:?}"
         );
+    }
+
+    #[test]
+    fn check_reachable_sends_bare_app() {
+        let client = client_with(
+            r#"<response protocol="3.0" server="n"><app appid="app-1" status="error-unknownApplication"/></response>"#,
+        );
+        client.check_reachable(&Version::new(1, 0, 0)).unwrap();
+        let body = client.transport.last_body.borrow();
+        let body = body.as_deref().unwrap();
+
+        assert!(body.contains(r#"appid="app-1""#), "{body}");
+        assert!(body.contains(r#"version="1.0.0""#), "{body}");
+        assert!(body.contains(r#"track="stable""#), "{body}");
+        assert!(body.contains(r#"machineid="mid-1""#), "{body}");
+        assert!(
+            body.contains(
+                r#"<app appid="app-1" version="1.0.0" track="stable" machineid="mid-1"/>"#
+            ),
+            "{body}"
+        );
+        assert!(!body.contains("<updatecheck"), "{body}");
+        assert!(!body.contains("<ping"), "{body}");
+        assert!(!body.contains("<event"), "{body}");
     }
 
     #[test]
