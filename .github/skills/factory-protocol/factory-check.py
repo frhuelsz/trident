@@ -430,16 +430,30 @@ def check_reference_tests(outcome: dict, where, repo: Path | None) -> list[str]:
     regs = [] if regs is None else regs
     if not isinstance(regs, list):
         errors.append(
-            f"{where('registrations')}: 'registrations' must be a list of files"
+            f"{where('registrations')}: 'registrations' must be a list of "
+            "{file, lines} entries"
         )
         regs = []
-    for p in regs:
-        if not isinstance(p, str) or not p or p.endswith("/"):
-            errors.append(f"{where('registrations')}: '{p}' is not a file path")
-        elif p in paths:
+    for r in regs:
+        f = r.get("file") if isinstance(r, dict) else None
+        lines = r.get("lines") if isinstance(r, dict) else None
+        if not isinstance(f, str) or not f or f.endswith("/"):
             errors.append(
-                f"{where('registrations')}: '{p}' is also in 'paths'; a registration file "
+                f"{where('registrations')}: each registration needs a 'file' path"
+            )
+        elif f in paths:
+            errors.append(
+                f"{where('registrations')}: '{f}' is also in 'paths'; a registration file "
                 "is not a reference test"
+            )
+        if (
+            not isinstance(lines, list)
+            or not lines
+            or not all(isinstance(l, str) and l.strip() for l in lines)
+        ):
+            errors.append(
+                f"{where('registrations')}: each registration needs the exact declaration "
+                "'lines' it added"
             )
     bf = outcome.get("base_failures")
     if not isinstance(bf, dict):
@@ -550,56 +564,53 @@ def missing_reference_paths(root: Path, reference: str, paths: list[str]) -> lis
 
 
 def lost_registrations(
-    root: Path, reference: str, paths: list[str], worktree: bool
+    root: Path, reference: str, registrations: list[tuple[str, str]], worktree: bool
 ) -> list[str]:
-    """Lines the reference commit added to registration files that are no longer present.
+    """Recorded test declarations missing from the reference commit or the current state.
 
     A registration file (for example a Rust source file declaring a test module) stays editable
-    by the coder; only the lines the reference commit added to it must survive.
+    by the coder; only the recorded declaration lines must survive. The lines are recorded
+    explicitly, not inferred from a diff, so they survive a replacement reference commit that
+    only changes test files.
     """
+
+    def blob(rev: str, p: str) -> str:
+        r = subprocess.run(
+            ["git", "show", f"{rev}:{p}"], cwd=root, capture_output=True, text=True
+        )
+        return r.stdout if r.returncode == 0 else ""
+
     lost = []
-    for p in paths:
-        diff = subprocess.run(
-            ["git", "diff", "-U0", f"{reference}^", reference, "--", p],
-            cwd=root,
-            check=True,
-            capture_output=True,
-            text=True,
-        ).stdout
-        added = [
-            l[1:].strip()
-            for l in diff.splitlines()
-            if l.startswith("+") and not l.startswith("+++") and l[1:].strip()
-        ]
+    for p, line in registrations:
         if worktree:
             current = (
                 (root / p).read_text(encoding="utf-8") if (root / p).is_file() else ""
             )
         else:
-            r = subprocess.run(
-                ["git", "show", f"HEAD:{p}"], cwd=root, capture_output=True, text=True
-            )
-            current = r.stdout if r.returncode == 0 else ""
-        have = {l.strip() for l in current.splitlines()}
-        lost += [f"{p}: {l}" for l in added if l not in have]
+            current = blob("HEAD", p)
+        for label, text in (
+            (f"reference commit {reference}", blob(reference, p)),
+            ("current tree" if worktree else "HEAD", current),
+        ):
+            if line.strip() not in {l.strip() for l in text.splitlines()}:
+                lost.append(f"{p}: '{line}' is missing in the {label}")
     return lost
 
 
 def run_reference(args) -> int:
     root = Path(".")
+    regs = [tuple(r) for r in (args.registration or [])]
     missing = missing_reference_paths(
-        root, args.reference, args.paths + (args.registrations or [])
+        root, args.reference, args.paths + sorted({p for p, _ in regs})
     )
     for p in missing:
         print(f"error: {p}: not a file in the reference commit {args.reference}")
     changed = changed_reference_paths(root, args.reference, args.paths, args.worktree)
     for p in changed:
         print(f"error: {p}: reference test changed since {args.reference}")
-    lost = lost_registrations(
-        root, args.reference, args.registrations or [], args.worktree
-    )
+    lost = lost_registrations(root, args.reference, regs, args.worktree)
     for l in lost:
-        print(f"error: test registration removed: {l}")
+        print(f"error: test registration: {l}")
     if missing or changed or lost:
         return 1
     print(f"ok: {len(args.paths)} reference test file(s) match {args.reference}")
@@ -902,6 +913,7 @@ outcome:
             self.assertEqual(check(minor_only)[0], [])
 
         def test_registrations(self):
+            regs = [("lib.rs", "#[cfg(test)]"), ("lib.rs", "mod fix_tests;")]
             with tempfile.TemporaryDirectory() as d:
                 git(d, "init", "-q")
                 Path(d, "lib.rs").write_text("mod a;\n")
@@ -911,18 +923,21 @@ outcome:
                 Path(d, "fix_tests.rs").write_text("#[test] fn t() {}\n")
                 git(d, "add", ".")
                 git(d, "commit", "-q", "-m", "ref")
-                self.assertEqual(
-                    lost_registrations(Path(d), "HEAD", ["lib.rs"], True), []
-                )
+                self.assertEqual(lost_registrations(Path(d), "HEAD", regs, True), [])
+                # A replacement reference commit that only changes the test file.
+                Path(d, "fix_tests.rs").write_text("#[test] fn t2() {}\n")
+                git(d, "commit", "-qam", "ref2")
                 Path(d, "lib.rs").write_text(
                     "mod a;\nmod b;\n#[cfg(test)]\nmod fix_tests;\n"
                 )
-                self.assertEqual(
-                    lost_registrations(Path(d), "HEAD", ["lib.rs"], True), []
-                )
+                self.assertEqual(lost_registrations(Path(d), "HEAD", regs, True), [])
                 Path(d, "lib.rs").write_text("mod a;\nmod b;\n")
                 self.assertEqual(
-                    len(lost_registrations(Path(d), "HEAD", ["lib.rs"], True)), 2
+                    len(lost_registrations(Path(d), "HEAD", regs, True)), 2
+                )
+                git(d, "commit", "-qam", "drop declaration")
+                self.assertEqual(
+                    len(lost_registrations(Path(d), "HEAD~1", regs, False)), 2
                 )
 
         def test_test_author_outcome(self):
@@ -932,6 +947,8 @@ outcome:
   verdict: done
   summary: One regression test.
   paths: [crates/a/tests/fix.rs]
+  registrations:
+    - {file: crates/a/src/lib.rs, lines: ["mod fix;"]}
   base_failures:
     command: cargo test -p a --test fix
     change: bug
@@ -952,6 +969,11 @@ outcome:
             feature = bug_compile.replace("change: bug", "change: feature")
             self.assertEqual(check(feature)[0], [])
             self.assertTrue(check(ta.replace("    tests:\n", "    cases:\n"))[0])
+            bare = ta.replace(
+                '- {file: crates/a/src/lib.rs, lines: ["mod fix;"]}',
+                "- crates/a/src/lib.rs",
+            )
+            self.assertTrue(any("registration" in e for e in check(bare)[0]))
 
         def test_block_scalar(self):
             o = parse_yaml(
@@ -1082,7 +1104,13 @@ def main(argv: list[str]) -> int:
     r = sub.add_parser("reference")
     r.add_argument("--reference", required=True)
     r.add_argument("--paths", nargs="+", required=True)
-    r.add_argument("--registrations", nargs="+")
+    r.add_argument(
+        "--registration",
+        nargs=2,
+        action="append",
+        metavar=("FILE", "LINE"),
+        help="a recorded test declaration line that must stay in FILE (repeatable)",
+    )
     r.add_argument("--worktree", action="store_true")
     rd = sub.add_parser("ready")
     rd.add_argument("--pr")

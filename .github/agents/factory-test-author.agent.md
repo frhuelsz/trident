@@ -30,9 +30,9 @@ and the reason in `status.md`.
   file exactly; never a directory.
 - If a new test file only runs once an existing file declares it (in Rust, a unit-test module
   for a private item needs `#[cfg(test)] mod <name>;` in its parent module, because integration
-  tests under `tests/` cannot reach private modules), add only that declaration and list the file
-  under `registrations`, not `paths`. The coder may change the rest of that file, but must keep
-  the lines you added.
+  tests under `tests/` cannot reach private modules), add only that declaration and record it
+  under `registrations` as the file and the exact lines you added, not under `paths`. The coder
+  may change the rest of that file, but must keep those lines.
 - Assert externally visible values the request specifies (file names, paths, keys, messages) as
   literals, not through production constants.
 - Each test must be able to fail with a wrong implementation. Prefer one clear assertion per
@@ -79,5 +79,6 @@ These restate the binding rules in `factory-protocol` that apply to you.
 
 End with the outcome block from `factory-protocol` (`role: test-author`, `stage:
 reference-tests`, `verdict: done` or `blocked`), with `paths` listing every test file you wrote,
-`registrations` listing every file where you only added a test declaration, and `base_failures` giving the command, the change kind (`bug` or `feature`) and each test with
+`registrations` listing each file where you only added a test declaration with those exact
+lines (`{file, lines}`), and `base_failures` giving the command, the change kind (`bug` or `feature`) and each test with
 how it fails. The supervisor validates it with `factory-check`.

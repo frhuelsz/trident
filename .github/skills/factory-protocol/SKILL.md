@@ -257,7 +257,8 @@ intake -> baseline -> spec -> design -> design review -> reference tests -> refe
    the acceptance criteria (failing to compile because a named, designed API does not exist yet is
    accepted). Tests go in new files where the language allows; `paths` lists exact files. A file
    that only gains a test declaration (for example a Rust `#[cfg(test)] mod <name>;`) is listed
-   under `registrations`: the coder may change the rest of it but must keep those lines. Its
+   under `registrations` with the exact lines added: the coder may change the rest of it but must
+   keep those lines. Its
    outcome lists `paths`, `registrations` and `base_failures`; a test that passes on the base is
    rejected.
 7. **Reference review (quality).** Quality reviews the reference tests once, before the task
@@ -583,7 +584,7 @@ outcome:
   unmapped: []             # tester: changed paths the test catalog does not cover
   environment_gaps: []     # tester, supervisor: must-run suites not run here: {suite, missing: [capabilities]}
   paths: []                # test-author: every reference test file (exact files, never directories)
-  registrations: []        # test-author: existing files where it only added a test declaration
+  registrations: []        # test-author: {file, lines} for each existing file where it only added test declarations
   base_failures: {}        # test-author: {command, change: bug|feature, tests: [{id, how: assertion|panic|missing-api, detail}]}
   reference_commit: ""     # supervisor, when it records or replaces the reference commit
   friction: []             # what cost time or went wrong for reasons the factory could fix:
@@ -610,7 +611,7 @@ re-validated the same way. Run it from the repository root (`<skill>` is this sk
 
 ```sh
 python3 <skill>/factory-check.py --rules 1 outcome <output file> [--spec .factory-work/<job>/spec.md] --repo .
-python3 <skill>/factory-check.py --rules 1 reference --reference <commit> --paths <files> [--registrations <files>] [--worktree]
+python3 <skill>/factory-check.py --rules 1 reference --reference <commit> --paths <files> [--registration <file> <line> ...] [--worktree]
 python3 <skill>/factory-check.py --rules 1 ready [--pr <number>]
 ```
 
@@ -622,7 +623,9 @@ python3 <skill>/factory-check.py --rules 1 ready [--pr <number>]
   commit before pushing** (without `--worktree`, against `HEAD`), the supervisor runs the
   reference check. It compares trees, not ancestry, so a rebase alone does not fail it, and it
   fails for any path that is not a file in the reference commit. For registration files it checks
-  only that the lines the reference commit added are still there. Where commits take the whole
+  only that each recorded declaration line is in the reference commit and still there. The
+  recorded lines, not a diff, are the record: `status.md` keeps them, and a replacement reference
+  commit carries them forward unless the test author changes them. Where commits take the whole
   working tree, `git status` must show only the task's paths before committing.
 - **Before marking anything ready**, the supervisor runs `ready`, and `ready --pr` once the pull
   request exists (see "Ready for review").

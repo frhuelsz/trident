@@ -70,7 +70,9 @@ Follow the stages in `factory-protocol`:
    (`paths`, `registrations`, `base_failures`), then ask quality to review them once. On `request_changes`, send
    the findings back to the test author (round limit 2). When approved, commit exactly the
    reference test paths and registration lines in their own commit, push, and record the commit,
-   the paths and the registrations in `status.md` and the checkpoint.
+   the paths and the registrations (file and exact lines) in `status.md` and the checkpoint. A
+   replacement reference commit keeps the recorded registrations unless the test author changes
+   them.
 6. **Task loop.** For each task in dependency order: invoke the coder with the task id, territory
    and done-when; then invoke quality to review that task (round 1). Run `factory-check
    reference --worktree` before each review and just before each task commit, and run it against
