@@ -1324,23 +1324,10 @@ async fn convert(args: &ConvertArgs, engine: &EngineOverride) -> Result<(), AppE
         }
     };
 
-    // Default the output beside the input (its name with the target extension); an explicit `-o` is
-    // resolved against the current directory.
-    let default_name = format!(
-        "{}.{}",
-        input
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("converted"),
-        format_extension(args.to)
-    );
     let input_parent = input
         .parent()
         .map_or_else(|| cwd.clone(), Path::to_path_buf);
-    let final_output = match &args.output {
-        Some(path) => tailor_config::absolutize(path, &cwd),
-        None => input_parent.join(&default_name),
-    };
+    let final_output = resolve_convert_output(&input, &cwd, args.to, args.output.as_deref());
     let output_parent = final_output
         .parent()
         .map_or_else(|| cwd.clone(), Path::to_path_buf);
@@ -1467,15 +1454,41 @@ async fn convert(args: &ConvertArgs, engine: &EngineOverride) -> Result<(), AppE
 /// directory/`pxe` forms, so every convert format has a real extension.
 fn format_extension(format: OutputFormat) -> &'static str {
     match format {
-        OutputFormat::Cosi => "cosi",
+        OutputFormat::Cosi | OutputFormat::BaremetalImage => "cosi",
         OutputFormat::Vhd | OutputFormat::VhdFixed => "vhd",
         OutputFormat::Vhdx => "vhdx",
         OutputFormat::Qcow2 => "qcow2",
-        OutputFormat::Raw | OutputFormat::BaremetalImage => "raw",
+        OutputFormat::Raw => "raw",
         OutputFormat::Iso => "iso",
         OutputFormat::PxeTar => "tar.gz",
         OutputFormat::PxeDir => "",
     }
+}
+
+/// Select the final destination for standalone convert. An explicit output path is authoritative;
+/// otherwise the input stem and target format determine a sibling filename.
+fn resolve_convert_output(
+    input: &Path,
+    cwd: &Path,
+    format: OutputFormat,
+    explicit_output: Option<&Path>,
+) -> PathBuf {
+    if let Some(path) = explicit_output {
+        return tailor_config::absolutize(path, cwd);
+    }
+
+    let default_name = format!(
+        "{}.{}",
+        input
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or("converted"),
+        format_extension(format)
+    );
+    input
+        .parent()
+        .map_or_else(|| cwd.to_path_buf(), Path::to_path_buf)
+        .join(default_name)
 }
 
 /// Synthesize the single `Cell` for a workspace-free convert: a local-file base, `operation: convert`,
@@ -3764,5 +3777,29 @@ toolsDirSources:
             configured.runtime.unwrap().image_cache_dir.as_deref(),
             Some(Path::new("/custom/cache"))
         );
+    }
+
+    #[test]
+    fn resolve_convert_output_uses_cosi_for_baremetal_image_default() {
+        let output = resolve_convert_output(
+            Path::new("/images/disk.vhdx"),
+            Path::new("/work"),
+            OutputFormat::BaremetalImage,
+            None,
+        );
+
+        assert_eq!(output, Path::new("/images/disk.cosi"));
+    }
+
+    #[test]
+    fn resolve_convert_output_preserves_explicit_path_without_format_extension() {
+        let output = resolve_convert_output(
+            Path::new("/images/disk.vhdx"),
+            Path::new("/work"),
+            OutputFormat::BaremetalImage,
+            Some(Path::new("custom.output")),
+        );
+
+        assert_eq!(output, Path::new("/work/custom.output"));
     }
 }
