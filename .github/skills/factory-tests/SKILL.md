@@ -72,7 +72,9 @@ catalog and say so in your report.
 ## Rules for the factory
 
 - **Baseline (tester).** Run `probe` and record the capabilities in `baseline.md`. If the
-  environment can build the images some suites need, say so and how.
+  environment can build the images some suites need, say so and how. Run on the base any `must`
+  suite the change is likely to select; for each one that fails there, record the failing test ids,
+  the reason, the command and the base commit, so integration can compare against it.
 - **Design (architect).** Run `select --paths` with the files the task plan will touch. Put the
   result in the design's test strategy as the verification plan. The supervisor records any
   blocking gap in `status.md` and the checkpoint at once, so a human learns early.
@@ -80,8 +82,12 @@ catalog and say so in your report.
   suite that can run here, then `should` suites as the time budget allows, longest-value first.
   Never drop a `must` suite: one that cannot run here is reported as `Not run (environment:
   <missing capabilities>)` with where it runs instead (`pipeline`), and listed in the
-  `environment_gaps` field of your outcome. You may add suites the selector did not pick, with a
-  reason. Report `unmapped` paths in the `unmapped` field of your outcome.
+  `environment_gaps` field of your outcome. A `must` suite that fails at baseline may fail on the
+  change only with the same test ids for the same reason, measured on the base in this
+  environment during this job and recorded in `baseline.md` with the command and base commit;
+  list each such test by name in `environment_gaps`, never as a pass. Any other failure fails the
+  suite; re-run a suspected flake once and record both results. You may add suites the selector
+  did not pick, with a reason. Report `unmapped` paths in the `unmapped` field of your outcome.
 - **Review (quality).** Check that the tester ran what the selection required, and that the
   selection itself looks right for the change; a missing rule is a finding for the analyst
   (`friction`), not a reason to block.

@@ -258,7 +258,15 @@ The change is ready only when all of these hold:
 - the full validation completed (no timeout, no step left unreached);
 - every check that passed in the baseline passes on the change;
 - any check that failed in the baseline fails the same way on the change, not in a new way;
-- with a test catalog, every `must` suite selected for the change ran and passed.
+- with a test catalog, every `must` suite selected for the change ran, and passed or failed
+  exactly as at baseline: the same test ids, failing for the same reason (same assertion or error
+  class), measured on the base revision in the same environment during this job and recorded in
+  `baseline.md` with the command and the base commit (never inherited from another run). Any
+  other failure in that suite fails Ready; re-run a suspected flake once and record both results.
+  Each baseline-failing `must` test is a known environment gap: list it by name in
+  `environment_gaps` and in the pull request description as for the exception below, never as a
+  pass. A `must` suite that already fails at baseline is not a reason to stop before
+  implementing.
 
 One exception gets a pull request although it is not ready: everything above holds except that
 some `must` suites could not run because the environment lacks a capability they need (an
