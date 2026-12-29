@@ -957,21 +957,29 @@ impl Debug for TridentError {
         }
 
         writeln!(f, "\nContext:")?;
-        writeln!(
-            f,
-            "    0: {} at {}:{}",
-            self.0.kind,
-            self.0.location.file(),
-            self.0.location.line()
-        )?;
 
-        let mut index = 1;
-        for (context, location) in self.0.context.iter() {
-            for (j, line) in context.split('\n').enumerate() {
-                if j == 0 {
-                    write!(f, "{index: >5}: ")?;
+        let mut source_chain = Vec::new();
+        if let Some(ref source) = self.0.source {
+            let mut source: Option<&dyn std::error::Error> = Some(source.as_ref());
+            while let Some(e) = source {
+                source_chain.push(e);
+                source = e.source();
+            }
+        }
+
+        let context_count = self.0.context.len();
+        let largest_index = context_count + source_chain.len();
+        let width = 4 + largest_index.to_string().len();
+        let continuation_prefix = " ".repeat(width + 2);
+        let mut index = 0;
+
+        for (context, location) in self.0.context.iter().rev() {
+            for (line_index, line) in context.split('\n').enumerate() {
+                if line_index == 0 {
+                    write!(f, "{index:>width$}: ", width = width)?;
                 } else {
-                    f.write_str("\n       ")?;
+                    f.write_str("\n")?;
+                    f.write_str(&continuation_prefix)?;
                 }
                 f.write_str(line)?;
             }
@@ -979,21 +987,28 @@ impl Debug for TridentError {
             index += 1;
         }
 
-        if let Some(ref source) = self.0.source {
-            let mut source: Option<&dyn std::error::Error> = Some(source.as_ref());
-            while let Some(e) = source {
-                for (i, line) in e.to_string().split('\n').enumerate() {
-                    if i == 0 {
-                        write!(f, "{index: >5}: ")?;
-                    } else {
-                        f.write_str("\n       ")?;
-                    }
-                    f.write_str(line)?;
+        writeln!(
+            f,
+            "{index:>width$}: {} at {}:{}",
+            self.0.kind,
+            self.0.location.file(),
+            self.0.location.line(),
+            width = width,
+        )?;
+        index += 1;
+
+        for source in source_chain {
+            for (line_index, line) in source.to_string().split('\n').enumerate() {
+                if line_index == 0 {
+                    write!(f, "{index:>width$}: ", width = width)?;
+                } else {
+                    f.write_str("\n")?;
+                    f.write_str(&continuation_prefix)?;
                 }
-                f.write_char('\n')?;
-                source = e.source();
-                index += 1;
+                f.write_str(line)?;
             }
+            f.write_char('\n')?;
+            index += 1;
         }
         Ok(())
     }
@@ -1123,6 +1138,125 @@ mod tests {
                 "Trident failed due to an internal error\n\nContext:\n    0: Internal error: w at {}:{}\n    1: x\n       y\n    2: z\n",
                 error.0.location.file(),
                 error.0.location.line(),
+            ),
+        );
+    }
+
+    #[test]
+    fn test_error_debug_issue_example_and_reverse_contexts() {
+        let mut error = Err::<(), _>(anyhow::anyhow!("z"))
+            .context("x\ny")
+            .structured(InternalError::Internal("w"));
+        let first_line = line!() + 1;
+        error = error.message("some message");
+        let error = error.unwrap_err();
+
+        assert_eq!(error.0.context[0].1.file(), file!());
+        assert_eq!(error.0.context[0].1.line(), first_line);
+        assert_eq!(
+            format!("{error:?}"),
+            format!(
+                "Trident failed due to an internal error\n\nContext:\n    0: some message at {}:{}\n    1: Internal error: w at {}:{}\n    2: x\n       y\n    3: z\n",
+                error.0.context[0].1.file(),
+                error.0.context[0].1.line(),
+                error.0.location.file(),
+                error.0.location.line(),
+            ),
+        );
+    }
+
+    #[test]
+    fn test_error_debug_multiple_contexts_newest_first() {
+        let mut error =
+            Err::<(), _>(anyhow::anyhow!("source")).structured(InternalError::Internal("w"));
+        let first_line = line!() + 1;
+        error = error.message("first");
+        let second_line = line!() + 1;
+        error = error.message("second");
+        let error = error.unwrap_err();
+
+        assert_eq!(error.0.context[0].1.line(), first_line);
+        assert_eq!(error.0.context[1].1.line(), second_line);
+        assert_eq!(
+            format!("{error:?}"),
+            format!(
+                "Trident failed due to an internal error\n\nContext:\n    0: second at {}:{}\n    1: first at {}:{}\n    2: Internal error: w at {}:{}\n    3: source\n",
+                error.0.context[1].1.file(),
+                error.0.context[1].1.line(),
+                error.0.context[0].1.file(),
+                error.0.context[0].1.line(),
+                error.0.location.file(),
+                error.0.location.line(),
+            ),
+        );
+    }
+
+    #[test]
+    fn test_error_debug_multiline_alignment() {
+        let error = Err::<(), _>(anyhow::anyhow!("z").context("outer\nline"))
+            .structured(InternalError::Internal("w"))
+            .message("context\ncontinuation")
+            .unwrap_err();
+
+        assert_eq!(
+            format!("{error:?}"),
+            format!(
+                "Trident failed due to an internal error\n\nContext:\n    0: context\n       continuation at {}:{}\n    1: Internal error: w at {}:{}\n    2: outer\n       line\n    3: z\n",
+                error.0.context[0].1.file(),
+                error.0.context[0].1.line(),
+                error.0.location.file(),
+                error.0.location.line(),
+            ),
+        );
+    }
+
+    #[test]
+    fn test_error_debug_index_9_uses_legacy_width() {
+        let mut error: Result<(), TridentError> =
+            Err(TridentError::new(InternalError::Internal("w")));
+        for i in 0..9 {
+            error = error.message(format!("context {i}"));
+        }
+        let error = error.unwrap_err();
+
+        let output = format!("{error:?}");
+        assert!(output.contains("    0: context 8"));
+        assert!(output.contains("    8: context 0"));
+        assert!(output.contains(
+            format!(
+                "    9: Internal error: w at {}:{}",
+                error.0.location.file(),
+                error.0.location.line()
+            )
+            .as_str()
+        ));
+    }
+
+    #[test]
+    fn test_error_debug_index_10_alignment_and_multiline() {
+        let mut error: Result<(), TridentError> =
+            Err(TridentError::new(InternalError::Internal("w")));
+        for i in 0..9 {
+            error = error.message(format!("context {i}"));
+        }
+        error = error.message("multiline\ncontinuation");
+        let error = error.unwrap_err();
+
+        assert_eq!(
+            format!("{error:?}"),
+            format!(
+                "Trident failed due to an internal error\n\nContext:\n     0: multiline\n        continuation at {}:{}\n     1: context 8 at {}:{}\n     2: context 7 at {}:{}\n     3: context 6 at {}:{}\n     4: context 5 at {}:{}\n     5: context 4 at {}:{}\n     6: context 3 at {}:{}\n     7: context 2 at {}:{}\n     8: context 1 at {}:{}\n     9: context 0 at {}:{}\n    10: Internal error: w at {}:{}\n",
+                error.0.context[9].1.file(), error.0.context[9].1.line(),
+                error.0.context[8].1.file(), error.0.context[8].1.line(),
+                error.0.context[7].1.file(), error.0.context[7].1.line(),
+                error.0.context[6].1.file(), error.0.context[6].1.line(),
+                error.0.context[5].1.file(), error.0.context[5].1.line(),
+                error.0.context[4].1.file(), error.0.context[4].1.line(),
+                error.0.context[3].1.file(), error.0.context[3].1.line(),
+                error.0.context[2].1.file(), error.0.context[2].1.line(),
+                error.0.context[1].1.file(), error.0.context[1].1.line(),
+                error.0.context[0].1.file(), error.0.context[0].1.line(),
+                error.0.location.file(), error.0.location.line(),
             ),
         );
     }
