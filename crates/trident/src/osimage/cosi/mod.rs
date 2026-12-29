@@ -747,6 +747,7 @@ mod tests {
     /// implement Serialize for the metadata only for testing.
     fn generate_sample_metadata_v1_0<'a>(
         images: impl Iterator<Item = (&'static str, u64, &'a str)>,
+        os_release: &str,
     ) -> String {
         let images = images
             .map(|(path, size, hash)| {
@@ -782,7 +783,7 @@ mod tests {
                     "version": "1.0",
                     "id": "{id}",
                     "osArch": "x86_64",
-                    "osRelease": "",
+                    "osRelease": {os_release},
                     "images": [
                         {}
                     ]
@@ -790,6 +791,7 @@ mod tests {
             "#},
             images,
             id = Uuid::new_v4(),
+            os_release = serde_json::to_string(os_release).unwrap(),
         )
     }
 
@@ -910,6 +912,7 @@ mod tests {
             image_paths
                 .iter()
                 .map(|(path, _, size)| (*path, *size, dummy_hash.as_str())),
+            "",
         );
         let metadata_sha384 = format!("{:x}", Sha384::digest(sample_metadata.as_bytes()));
 
@@ -1002,6 +1005,7 @@ mod tests {
                 .iter()
                 .zip(data_hashes.iter())
                 .map(|((path, data), hash)| (*path, data.len() as u64, hash.as_str())),
+            "",
         );
 
         // Generate a sample COSI file.
@@ -1031,6 +1035,57 @@ mod tests {
         .unwrap();
 
         assert_eq!(url, cosi.source, "Incorrect source URL in COSI instance")
+    }
+
+    #[test]
+    fn test_os_image_os_release_from_cosi_metadata() {
+        const DISTINCTIVE_OS_RELEASE: &str =
+            "NAME=\"Distinctive Trident Linux\"\nID=ubuntu\nPRETTY_NAME=\"Distinctive Trident Linux 258\"\nVERSION_ID=\"24.04\"";
+
+        let mock_images = [("some/image/path/distinctive", "distinctive image data")];
+        let data_hashes = mock_images
+            .iter()
+            .map(|(_, data)| format!("{:x}", Sha384::digest(data.as_bytes())))
+            .collect::<Vec<_>>();
+
+        let sample_metadata = generate_sample_metadata_v1_0(
+            mock_images
+                .iter()
+                .zip(data_hashes.iter())
+                .map(|((path, data), hash)| (*path, data.len() as u64, hash.as_str())),
+            DISTINCTIVE_OS_RELEASE,
+        );
+        let cosi_file = generate_test_tarball(
+            [(COSI_METADATA_PATH, sample_metadata.as_bytes())]
+                .into_iter()
+                .chain(
+                    mock_images
+                        .iter()
+                        .map(|(path, data)| (*path, data.as_bytes())),
+                ),
+        );
+
+        let mut temp_file = NamedTempFile::new().unwrap();
+        temp_file.write_all(&cosi_file).unwrap();
+
+        let url = Url::from_file_path(temp_file.path()).unwrap();
+        let image = crate::osimage::OsImage::cosi(
+            &OsImage {
+                url,
+                sha384: ImageSha384::Ignored,
+            },
+            Duration::from_secs(5),
+        )
+        .unwrap();
+
+        let expected = OsRelease {
+            name: Some("Distinctive Trident Linux".into()),
+            id: Some("ubuntu".into()),
+            pretty_name: Some("Distinctive Trident Linux 258".into()),
+            version_id: Some("24.04".into()),
+            ..Default::default()
+        };
+        assert_eq!(image.os_release(), &expected);
     }
 
     /// Tests [`Cosi::new`] with a COSI file that has a VHD footer appended.
@@ -1070,6 +1125,7 @@ mod tests {
                 .iter()
                 .zip(data_hashes.iter())
                 .map(|((path, data), hash)| (*path, data.len() as u64, hash.as_str())),
+            "",
         );
 
         // Generate a sample COSI file.

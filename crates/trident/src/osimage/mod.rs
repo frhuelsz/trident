@@ -9,6 +9,7 @@ use std::{
 use anyhow::Error;
 use gpt::{DiskDevice, GptDisk};
 use log::{debug, info};
+use osutils::osrelease::OsRelease;
 use serde::{Deserialize, Serialize};
 use url::Url;
 use uuid::Uuid;
@@ -59,6 +60,15 @@ enum OsImageInner {
 impl OsImage {
     pub(crate) fn cosi(source: &config::OsImage, timeout: Duration) -> Result<Self, Error> {
         Ok(Self(OsImageInner::Cosi(Cosi::new(source, timeout)?)))
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn os_release(&self) -> &OsRelease {
+        match &self.0 {
+            OsImageInner::Cosi(cosi) => &cosi.metadata.os_release,
+            #[cfg(test)]
+            OsImageInner::Mock(mock) => &mock.os_release,
+        }
     }
 
     #[cfg(test)]
@@ -477,6 +487,7 @@ mod tests {
 
         assert_eq!(mock.source(), &source_url);
         assert_eq!(mock.architecture(), arch);
+        assert_eq!(mock.os_release(), &os_release);
 
         assert_eq!(
             mock.available_mount_points().collect::<HashSet<&Path>>(),
