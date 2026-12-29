@@ -120,7 +120,9 @@ impl AgentConfig {
             .with_context(|| format!("invalid {ENV_PREFIX_COSI_SHA384}* environment variable"))?;
         let kubernetes: RawKubernetesConfig = envy::prefixed(ENV_PREFIX_KUBERNETES)
             .from_iter(vars.iter().cloned())
-            .with_context(|| format!("invalid {ENV_PREFIX_KUBERNETES}* environment variable"))?;
+            .map_err(|err| {
+                anyhow!("invalid {ENV_PREFIX_KUBERNETES}* environment variable: {err:#}")
+            })?;
         let trident: RawTridentConfig = envy::prefixed(ENV_PREFIX_TRIDENT)
             .from_iter(vars.iter().cloned())
             .with_context(|| format!("invalid {ENV_PREFIX_TRIDENT}* environment variable"))?;
@@ -148,6 +150,7 @@ impl AgentConfig {
                     .unwrap_or_else(|| PathBuf::from(DEFAULT_KUBELET_KUBECONFIG)),
                 node_name_override: kubernetes.node_name,
                 node_name_source: kubernetes.node_name_source.unwrap_or_default(),
+                validate_node_uuid: kubernetes.validate_node_uuid.unwrap_or(false),
                 watch_poll_interval: DEFAULT_KUBERNETES_POLL_INTERVAL,
                 annotation_prefix: kubernetes
                     .annotation_prefix
@@ -216,6 +219,10 @@ impl fmt::Debug for RedactedAgentConfig<'_> {
                 &config.kubernetes.node_name_source,
             )
             .field(
+                "kubernetes.validate_node_uuid",
+                &config.kubernetes.validate_node_uuid,
+            )
+            .field(
                 "kubernetes.kubelet_cert_path",
                 &config.kubernetes.kubelet_cert_path,
             )
@@ -281,6 +288,8 @@ struct RawKubernetesConfig {
     node_name: Option<String>,
     #[serde(deserialize_with = "empty_node_name_source_as_none")]
     node_name_source: Option<NodeNameSource>,
+    #[serde(deserialize_with = "empty_bool_as_none")]
+    validate_node_uuid: Option<bool>,
     #[serde(deserialize_with = "empty_string_as_none")]
     annotation_prefix: Option<String>,
     #[serde(deserialize_with = "empty_path_as_none")]
@@ -382,6 +391,21 @@ where
         .transpose()
 }
 
+fn empty_bool_as_none<'de, D>(deserializer: D) -> Result<Option<bool>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = String::deserialize(deserializer)?;
+    match value.as_str() {
+        "" => Ok(None),
+        "true" => Ok(Some(true)),
+        "false" => Ok(Some(false)),
+        _ => Err(D::Error::custom(format!(
+            "invalid boolean value {value:?} (expected \"true\" or \"false\")"
+        ))),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NebraskaConfig {
     pub endpoint: Option<Url>,
@@ -435,6 +459,10 @@ pub struct KubernetesConfig {
     /// options and why hostname remains the default despite not being
     /// AKS-guaranteed.
     pub node_name_source: NodeNameSource,
+    /// Whether to verify the Kubernetes Node's system UUID against the local
+    /// machine's product UUID. Disabled by default; configurable via
+    /// `TRIDENT_ACL_AGENT_KUBERNETES_VALIDATE_NODE_UUID`.
+    pub validate_node_uuid: bool,
     pub watch_poll_interval: Duration,
     /// Annotation-key prefix used for the request/status/commit-status
     /// annotations (e.g. `acl.microsoft.com` in
@@ -479,6 +507,7 @@ impl Default for KubernetesConfig {
             kubeconfig: PathBuf::from(DEFAULT_KUBELET_KUBECONFIG),
             node_name_override: None,
             node_name_source: NodeNameSource::default(),
+            validate_node_uuid: false,
             watch_poll_interval: DEFAULT_KUBERNETES_POLL_INTERVAL,
             annotation_prefix: DEFAULT_ANNOTATION_PREFIX.to_string(),
             kubelet_cert_path: default_kubelet_cert_path(),
@@ -710,6 +739,7 @@ mod tests {
             DEFAULT_KUBELET_KUBECONFIG,
             "kubernetes.node_name",
             "kubernetes.node_name_source: Hostname",
+            "kubernetes.validate_node_uuid: false",
             "kubernetes.kubelet_cert_path",
             DEFAULT_KUBELET_CLIENT_CERT,
             "watch_poll_interval",
@@ -731,6 +761,7 @@ mod tests {
         let config = AgentConfig::from_vars(vars(&[
             ("TRIDENT_ACL_AGENT_KUBERNETES_NODE_NAME_SOURCE", "kubelet-cert"),
             ("TRIDENT_ACL_AGENT_KUBERNETES_KUBELET_CERT_PATH", "/custom/kubelet-client.pem"),
+            ("TRIDENT_ACL_AGENT_KUBERNETES_VALIDATE_NODE_UUID", "true"),
             ("TRIDENT_ACL_AGENT_NEBRASKA_ENDPOINT", "https://nebraska-user:nebraska-password@nebraska.example:8443/secret-path?token=secret-query#secret-fragment"),
             ("TRIDENT_ACL_AGENT_NEBRASKA_APP_ID", "custom-app"),
             ("TRIDENT_ACL_AGENT_NEBRASKA_TRACK", "custom-track"),
@@ -751,6 +782,7 @@ mod tests {
             "source: Hash",
             "node-42",
             "kubernetes.node_name_source: KubeletCert",
+            "kubernetes.validate_node_uuid: true",
             "kubernetes.kubelet_cert_path: \"/custom/kubelet-client.pem\"",
             "stage_timeout: 1260s",
         ] {
@@ -840,6 +872,7 @@ mod tests {
             NodeNameSource::Hostname,
             "hostname must remain the default node_name_source for backward compatibility"
         );
+        assert!(!config.kubernetes.validate_node_uuid);
     }
 
     #[test]
@@ -882,6 +915,7 @@ mod tests {
                 "TRIDENT_ACL_AGENT_KUBERNETES_ANNOTATION_PREFIX",
                 "contoso.example.com",
             ),
+            ("TRIDENT_ACL_AGENT_KUBERNETES_VALIDATE_NODE_UUID", "true"),
         ]))
         .unwrap();
 
@@ -931,6 +965,7 @@ mod tests {
             Some(Duration::from_secs(30 * 60))
         );
         assert_eq!(config.kubernetes.annotation_prefix, "contoso.example.com");
+        assert!(config.kubernetes.validate_node_uuid);
     }
 
     #[test]
@@ -938,6 +973,44 @@ mod tests {
         let config =
             AgentConfig::from_vars(vars(&[("TRIDENT_ACL_AGENT_NEBRASKA_APP_ID", "")])).unwrap();
         assert_eq!(config.nebraska.app_id, DEFAULT_NEBRASKA_APP_ID);
+    }
+
+    #[test]
+    fn validate_node_uuid_accepts_true_and_false() {
+        let enabled = AgentConfig::from_vars(vars(&[(
+            "TRIDENT_ACL_AGENT_KUBERNETES_VALIDATE_NODE_UUID",
+            "true",
+        )]))
+        .unwrap();
+        assert!(enabled.kubernetes.validate_node_uuid);
+
+        let disabled = AgentConfig::from_vars(vars(&[(
+            "TRIDENT_ACL_AGENT_KUBERNETES_VALIDATE_NODE_UUID",
+            "false",
+        )]))
+        .unwrap();
+        assert!(!disabled.kubernetes.validate_node_uuid);
+    }
+
+    #[test]
+    fn empty_validate_node_uuid_uses_false_default() {
+        let config = AgentConfig::from_vars(vars(&[(
+            "TRIDENT_ACL_AGENT_KUBERNETES_VALIDATE_NODE_UUID",
+            "",
+        )]))
+        .unwrap();
+        assert!(!config.kubernetes.validate_node_uuid);
+    }
+
+    #[test]
+    fn malformed_validate_node_uuid_is_a_parse_error() {
+        let err = AgentConfig::from_vars(vars(&[(
+            "TRIDENT_ACL_AGENT_KUBERNETES_VALIDATE_NODE_UUID",
+            "yes",
+        )]))
+        .unwrap_err();
+        assert!(err.to_string().contains("yes"), "{err}");
+        assert!(format!("{err:#}").contains("yes"), "{err:#}");
     }
 
     #[test]
