@@ -530,12 +530,12 @@ pub fn find_previous_uki(esp_dir_path: &Path) -> Result<PathBuf, TridentError> {
 }
 
 /// Path within the image ESP where ACL stores addon templates shared across
-/// servicing scenarios: per-slot verity addons (`verity-a`/`verity-b`) and
+/// servicing scenarios: per-slot verity addons (`slot-a.addon.efi`/`slot-b.addon.efi`) and
 /// the first-boot addon (see `enforce_firstboot_addon_policy`).
 const ACL_ADDON_TEMPLATES_DIR: &str = "acl/uki-addons";
 
-/// Filename of the active verity addon placed in the UKI's `.extra.d/` directory.
-const VERITY_ADDON_FILENAME: &str = "verity.addon.efi";
+const SLOT_A_VERITY_ADDON_FILENAME: &str = "slot-a.addon.efi";
+const SLOT_B_VERITY_ADDON_FILENAME: &str = "slot-b.addon.efi";
 
 /// After staging the UKI, activate the correct verity addon for the target
 /// A/B volume. ACL images ship with slot-A active by default and include
@@ -561,9 +561,9 @@ pub fn activate_verity_addon_for_target_volume(
         return Ok(());
     }
 
-    let template_name = match target_volume {
-        AbVolumeSelection::VolumeA => "verity-a.addon.efi",
-        AbVolumeSelection::VolumeB => "verity-b.addon.efi",
+    let (template_name, opposite_template_name) = match target_volume {
+        AbVolumeSelection::VolumeA => (SLOT_A_VERITY_ADDON_FILENAME, SLOT_B_VERITY_ADDON_FILENAME),
+        AbVolumeSelection::VolumeB => (SLOT_B_VERITY_ADDON_FILENAME, SLOT_A_VERITY_ADDON_FILENAME),
     };
 
     let template_path = template_dir.join(template_name);
@@ -588,7 +588,17 @@ pub fn activate_verity_addon_for_target_volume(
         })?;
     }
 
-    let dest = staging_addon_dir.join(VERITY_ADDON_FILENAME);
+    let opposite_template_path = staging_addon_dir.join(opposite_template_name);
+    if opposite_template_path.exists() {
+        fs::remove_file(&opposite_template_path).with_context(|| {
+            format!(
+                "Failed to remove opposite verity addon '{}'",
+                opposite_template_path.display()
+            )
+        })?;
+    }
+
+    let dest = staging_addon_dir.join(template_name);
     debug!(
         "Activating verity addon for {:?}: '{}' → '{}'",
         target_volume,
@@ -1164,14 +1174,14 @@ mod tests {
     fn setup_image_with_verity_templates(image_esp: &Path) -> (PathBuf, PathBuf) {
         let template_dir = image_esp.join(ACL_ADDON_TEMPLATES_DIR);
         fs::create_dir_all(&template_dir).unwrap();
-        let a_path = template_dir.join("verity-a.addon.efi");
-        let b_path = template_dir.join("verity-b.addon.efi");
-        fs::write(&a_path, b"verity-a-content").unwrap();
-        fs::write(&b_path, b"verity-b-content").unwrap();
+        let a_path = template_dir.join("slot-a.addon.efi");
+        let b_path = template_dir.join("slot-b.addon.efi");
+        fs::write(&a_path, b"slot-a-content").unwrap();
+        fs::write(&b_path, b"slot-b-content").unwrap();
         (a_path, b_path)
     }
 
-    /// Activating for VolumeA copies verity-a template into the staged addon dir.
+    /// Activating for VolumeA copies slot-a template and removes slot-b.
     #[test]
     fn test_activate_verity_addon_volume_a() {
         let image_esp = tempdir().unwrap();
@@ -1185,6 +1195,11 @@ mod tests {
             .join(UKI_DIRECTORY)
             .join(TMP_UKI_ADDON_DIR_NAME);
         fs::create_dir_all(&staged_addon_dir).unwrap();
+        fs::write(
+            staged_addon_dir.join("slot-b.addon.efi"),
+            b"old-slot-b-content",
+        )
+        .unwrap();
 
         activate_verity_addon_for_target_volume(
             image_esp.path(),
@@ -1194,12 +1209,13 @@ mod tests {
         )
         .unwrap();
 
-        let active = staged_addon_dir.join(VERITY_ADDON_FILENAME);
+        let active = staged_addon_dir.join("slot-a.addon.efi");
         assert!(active.exists());
-        assert_eq!(fs::read(&active).unwrap(), b"verity-a-content");
+        assert_eq!(fs::read(&active).unwrap(), b"slot-a-content");
+        assert!(!staged_addon_dir.join("slot-b.addon.efi").exists());
     }
 
-    /// Activating for VolumeB copies verity-b template into the staged addon dir.
+    /// Activating for VolumeB copies slot-b template and removes slot-a.
     #[test]
     fn test_activate_verity_addon_volume_b() {
         let image_esp = tempdir().unwrap();
@@ -1212,6 +1228,11 @@ mod tests {
             .join(UKI_DIRECTORY)
             .join(TMP_UKI_ADDON_DIR_NAME);
         fs::create_dir_all(&staged_addon_dir).unwrap();
+        fs::write(
+            staged_addon_dir.join("slot-a.addon.efi"),
+            b"old-slot-a-content",
+        )
+        .unwrap();
 
         activate_verity_addon_for_target_volume(
             image_esp.path(),
@@ -1221,14 +1242,15 @@ mod tests {
         )
         .unwrap();
 
-        let active = staged_addon_dir.join(VERITY_ADDON_FILENAME);
+        let active = staged_addon_dir.join("slot-b.addon.efi");
         assert!(active.exists());
-        assert_eq!(fs::read(&active).unwrap(), b"verity-b-content");
+        assert_eq!(fs::read(&active).unwrap(), b"slot-b-content");
+        assert!(!staged_addon_dir.join("slot-a.addon.efi").exists());
     }
 
     /// No template directory at all → silent no-op (backward compat with non-ACL).
     #[test]
-    fn test_activate_verity_addon_no_template_dir() {
+    fn test_activate_verity_addon_no_template_dir_absent_staged_dir() {
         let image_esp = tempdir().unwrap();
         // No acl/uki-addons/ directory
 
@@ -1251,14 +1273,42 @@ mod tests {
         assert!(!staged_addon_dir.exists());
     }
 
+    /// No template directory leaves pre-existing staged addons untouched.
+    #[test]
+    fn test_activate_verity_addon_no_template_dir_preserves_staged_addons() {
+        let image_esp = tempdir().unwrap();
+        let mount_point = tempdir().unwrap();
+        prepare_esp_for_uki(mount_point.path(), Path::new(DEFAULT_ESP_MOUNT_POINT_PATH)).unwrap();
+
+        let staged_addon_dir = join_relative(mount_point.path(), DEFAULT_ESP_MOUNT_POINT_PATH)
+            .join(UKI_DIRECTORY)
+            .join(TMP_UKI_ADDON_DIR_NAME);
+        fs::create_dir_all(&staged_addon_dir).unwrap();
+        let staged_slot_a = staged_addon_dir.join("slot-a.addon.efi");
+        fs::write(&staged_slot_a, b"preexisting-slot-a").unwrap();
+        let unrelated = staged_addon_dir.join("firstboot.addon.efi");
+        fs::write(&unrelated, b"preexisting-firstboot").unwrap();
+
+        activate_verity_addon_for_target_volume(
+            image_esp.path(),
+            mount_point.path(),
+            Path::new(DEFAULT_ESP_MOUNT_POINT_PATH),
+            AbVolumeSelection::VolumeB,
+        )
+        .unwrap();
+
+        assert_eq!(fs::read(&staged_slot_a).unwrap(), b"preexisting-slot-a");
+        assert_eq!(fs::read(&unrelated).unwrap(), b"preexisting-firstboot");
+    }
+
     /// Template directory exists but selected slot template is missing → error.
     #[test]
     fn test_activate_verity_addon_missing_selected_template() {
         let image_esp = tempdir().unwrap();
         let template_dir = image_esp.path().join(ACL_ADDON_TEMPLATES_DIR);
         fs::create_dir_all(&template_dir).unwrap();
-        // Only write verity-a, not verity-b
-        fs::write(template_dir.join("verity-a.addon.efi"), b"a-content").unwrap();
+        // Only write slot-a, not slot-b
+        fs::write(template_dir.join("slot-a.addon.efi"), b"slot-a-content").unwrap();
 
         let mount_point = tempdir().unwrap();
         prepare_esp_for_uki(mount_point.path(), Path::new(DEFAULT_ESP_MOUNT_POINT_PATH)).unwrap();
@@ -1272,10 +1322,7 @@ mod tests {
 
         assert!(result.is_err());
         assert!(
-            result
-                .unwrap_err()
-                .to_string()
-                .contains("verity-b.addon.efi"),
+            result.unwrap_err().to_string().contains("slot-b.addon.efi"),
             "Error should mention the missing template"
         );
     }
@@ -1301,10 +1348,10 @@ mod tests {
         let staged_addon_dir = join_relative(mount_point.path(), DEFAULT_ESP_MOUNT_POINT_PATH)
             .join(UKI_DIRECTORY)
             .join(TMP_UKI_ADDON_DIR_NAME);
-        assert!(staged_addon_dir.join(VERITY_ADDON_FILENAME).exists());
+        assert!(staged_addon_dir.join("slot-b.addon.efi").exists());
         assert_eq!(
-            fs::read(staged_addon_dir.join(VERITY_ADDON_FILENAME)).unwrap(),
-            b"verity-b-content"
+            fs::read(staged_addon_dir.join("slot-b.addon.efi")).unwrap(),
+            b"slot-b-content"
         );
     }
 
@@ -1338,8 +1385,8 @@ mod tests {
 
         // Verity addon should be activated
         assert_eq!(
-            fs::read(staged_addon_dir.join(VERITY_ADDON_FILENAME)).unwrap(),
-            b"verity-a-content"
+            fs::read(staged_addon_dir.join("slot-a.addon.efi")).unwrap(),
+            b"slot-a-content"
         );
         // Other addon should be untouched
         assert_eq!(
