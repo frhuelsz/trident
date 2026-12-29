@@ -34,18 +34,22 @@ On a standard hosted runner with a cold build cache, `validate.sh all` takes abo
 give it a timeout of at least 25 minutes and the integration run at least twice the baseline.
 The `all` group runs format, Rust, Go, then Tailor and stops on the first failure (`set -e`).
 If it fails, run each validation group it did not reach separately so all groups are covered.
-Within Rust, `make test` also stops at the first failing command. If the workspace tests fail,
-run the unreached client check separately:
-`cargo test --locked -p trident-client --all-features --no-fail-fast`.
+The Rust group runs `make check`, `make validate-api-schema`, then `make test`; the latter runs
+`cargo test --all --no-fail-fast` (see `Makefile`). Check the current Makefile and workspace
+members before adding any separate package check.
+
+For a baseline worktree using a shared Cargo target, set `CARGO_TARGET_DIR` to the absolute shared
+target directory and, from the worktree root before creating `target`, run
+`ln -s "$CARGO_TARGET_DIR" target`: the Makefile also uses paths under `target/` directly.
+Shared artifacts can embed the originating worktree path;
+`crates/pytest/src/lib.rs` uses `CARGO_MANIFEST_DIR`. If its test fails after that worktree is
+removed, verify the path-related error, coordinate with other users of the shared target, then run
+`cargo clean -p pytest` and rerun the affected validation.
 
 Baseline observations to recheck, not assumed current failures:
 - Storage tests in `crates/trident/src/subsystems/storage/mod.rs` use a fixture disk path
   that may not exist on a runner. Missing it caused two tests to fail at base `8f3b28e`;
   compare the actual error and environment before classifying a failure.
-- At the same base, `TestUefiFallbackScriptMatchesLegacy` failed because the embedded script
-  in `tools/storm/e2e/scenario/uefi_fallback.go` differed from
-  `tests/e2e_tests/helpers/uefi_fallback_validation_script.txt`. This was a source/test
-  failure, not an environment limitation; recheck it on each baseline.
 Do not skip these tests; compare baseline and change results.
 
 ## Rules
