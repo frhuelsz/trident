@@ -120,7 +120,11 @@ impl AgentConfig {
             .with_context(|| format!("invalid {ENV_PREFIX_COSI_SHA384}* environment variable"))?;
         let kubernetes: RawKubernetesConfig = envy::prefixed(ENV_PREFIX_KUBERNETES)
             .from_iter(vars.iter().cloned())
-            .with_context(|| format!("invalid {ENV_PREFIX_KUBERNETES}* environment variable"))?;
+            .map_err(|err| {
+                let context =
+                    format!("invalid {ENV_PREFIX_KUBERNETES}* environment variable: {err}");
+                Error::new(err).context(context)
+            })?;
         let trident: RawTridentConfig = envy::prefixed(ENV_PREFIX_TRIDENT)
             .from_iter(vars.iter().cloned())
             .with_context(|| format!("invalid {ENV_PREFIX_TRIDENT}* environment variable"))?;
@@ -1056,6 +1060,13 @@ mod tests {
             "yes",
         )]))
         .unwrap_err();
+        let message = err.to_string();
+        assert!(message.contains("yes"), "{message}");
+        assert!(
+            message.contains("TRIDENT_ACL_AGENT_KUBERNETES_"),
+            "{message}"
+        );
+        assert!(err.chain().nth(1).unwrap().to_string().contains("yes"));
         assert!(format!("{err:#}").contains("yes"), "{err:#}");
     }
 
