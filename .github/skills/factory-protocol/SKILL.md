@@ -381,9 +381,11 @@ A pause is a normal end of a session, not a help request:
 3. Stop. Leave a pull request the runtime already opened as it is (a draft stays a draft); do not
    mark anything ready and do not open a new one.
 
-The next session resumes from the checkpoint. If the same job reaches the limit a second time,
-ask for help instead: the job is probably too large for one session and needs splitting, and the
-request should propose the split.
+The next session resumes from the checkpoint. When it resumes a task whose work was committed
+before review, it passes the code reviewer the commit the task started from (the parent of the
+first unreviewed commit in the pause note) as the review base, so the review covers all of it.
+If the same job reaches the limit a second time, ask for help instead: the job is probably too
+large for one session and needs splitting, and the request should propose the split.
 
 ## Commits, pushes and branches
 
