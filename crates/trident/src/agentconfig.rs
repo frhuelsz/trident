@@ -66,6 +66,9 @@ mod tests {
 
     use trident_api::error::ErrorKind;
 
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+
     #[test]
     fn missing_empty_and_unconfigured_files_use_default() {
         let temp_dir = tempfile::tempdir().unwrap();
@@ -106,6 +109,37 @@ mod tests {
             ErrorKind::InvalidInput(InvalidInputError::ReadInputFile { path })
                 if path == &expected_path
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_file_returns_structured_read_error() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let supplied_path = temp_dir.path().join("unreadable.conf");
+        fs::write(&supplied_path, "DatastorePath=/configured/path\n").unwrap();
+        let expected_path = supplied_path.display().to_string();
+        fs::set_permissions(&supplied_path, fs::Permissions::from_mode(0o0)).unwrap();
+
+        match fs::read(&supplied_path) {
+            Ok(_) => {
+                eprintln!(
+                    "skipping permission assertion: this environment bypasses file mode bits"
+                );
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                eprintln!("permission denial enforced; checking structured read error");
+                let error = AgentConfig::load_from_path(&supplied_path)
+                    .err()
+                    .expect("unreadable config must return an error");
+
+                assert!(matches!(
+                    error.kind(),
+                    ErrorKind::InvalidInput(InvalidInputError::ReadInputFile { path })
+                        if path == &expected_path
+                ));
+            }
+            Err(error) => panic!("could not probe unreadable file: {error}"),
+        }
     }
 
     #[test]
