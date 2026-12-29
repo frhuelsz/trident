@@ -17,6 +17,8 @@ run: |
   sudo bin/tailor --manifest tests/images/tailor/tailor.yaml build trident-installer -s arch=amd64,distro=azl3,runtime=host,scenario=base --output-dir artifacts
   mkdir -p artifacts/test-image
   sudo bin/tailor --manifest tests/images/tailor/tailor.yaml build trident-testimage -s arch=amd64,distro=azl3,runtime=host,scenario=base,variant=plain --output-dir artifacts/test-image --clones 2
+  # Drop derived update aliases (v3 and later) from earlier runs; storm keeps existing ones.
+  sudo rm -f artifacts/test-image/regular_v*.cosi
   mv artifacts/test-image/trident-testimage_amd64_base_host_plain_azl3_cosi_clone0.cosi artifacts/test-image/regular.cosi
   mv artifacts/test-image/trident-testimage_amd64_base_host_plain_azl3_cosi_clone1.cosi artifacts/test-image/regular_v2.cosi
   bin/storm-trident run base_vm-host -- --iso artifacts/trident-installer_amd64_base_host_azl3_iso.iso

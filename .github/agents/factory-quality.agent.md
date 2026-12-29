@@ -33,8 +33,10 @@ wrong placement, unsafe or untestable task plans. Write
 
 ## Code review of a task
 
-Review the task's current changes in the working tree (`git diff` against the last commit and any
-new files) against the task, the design and the spec, using `factory-review`:
+Review the task's complete change against the task, the design and the spec, using
+`factory-review`. The change is `git diff <base>` (commits since the base plus the working tree)
+and any untracked files, where `<base>` is the review base the supervisor names; if none is named,
+it is `HEAD`. Name the base in your review.
 
 1. Read the coder's report `.factory-work/<job>/tasks/task-<id>.md`, then the diff.
 2. Check correctness, design adherence, territory and conventions.
