@@ -158,6 +158,91 @@ fn dry_run_in(dir: &Path, args: &[&str]) -> String {
     String::from_utf8(output).unwrap()
 }
 
+fn baremetal_image_workspace(operation: &str, format: &str) -> TempDir {
+    let tmp = TempDir::new().unwrap();
+    fs::write(
+        tmp.path().join("tailor.yaml"),
+        "schemaVersion: 1\ntoolchains:\n  default: ic\n  entries:\n    - name: ic\n      container: registry.example/ic\n",
+    )
+    .unwrap();
+    let image_dir = tmp.path().join("metal");
+    fs::create_dir(&image_dir).unwrap();
+    fs::write(
+        image_dir.join("image.yaml"),
+        format!(
+            "name: metal\noperation: {operation}\nbase: {{ path: ./base.img }}\noutputs: [{{ format: {format} }}]\nconfig: {{}}\n"
+        ),
+    )
+    .unwrap();
+    tmp
+}
+
+fn recipe_invocation(operation: &str, format: &str) -> String {
+    let ws = baremetal_image_workspace(operation, format);
+    dry_run_in(ws.path(), &["metal"])
+}
+
+#[test]
+fn baremetal_image_customize_uses_cosi_artifact_name() {
+    let output = recipe_invocation("customize", "baremetal-image");
+    let invocation = output
+        .split("\n\n")
+        .find(|block| {
+            block.contains("docker run") && block.contains("# metal_amd64_baremetal-image")
+        })
+        .unwrap();
+    assert!(
+        invocation.contains("--output-image-format baremetal-image"),
+        "{invocation}"
+    );
+    assert!(
+        invocation.contains("metal_amd64_baremetal-image.cosi"),
+        "{invocation}"
+    );
+    assert!(
+        invocation
+            .lines()
+            .any(|line| line.trim().trim_end_matches('\\').trim() == "customize"),
+        "{invocation}"
+    );
+}
+
+#[test]
+fn baremetal_image_convert_uses_cosi_artifact_name() {
+    let output = recipe_invocation("convert", "baremetal-image");
+    let invocation = output
+        .split("\n\n")
+        .find(|block| {
+            block.contains("docker run") && block.contains("# metal_amd64_baremetal-image")
+        })
+        .unwrap();
+    assert!(
+        invocation.contains("--output-image-format baremetal-image"),
+        "{invocation}"
+    );
+    assert!(
+        invocation.contains("metal_amd64_baremetal-image.cosi"),
+        "{invocation}"
+    );
+    assert!(
+        invocation
+            .lines()
+            .any(|line| line.trim().trim_end_matches('\\').trim() == "convert"),
+        "{invocation}"
+    );
+}
+
+#[test]
+fn recipe_cosi_and_raw_artifact_extensions_remain_unchanged() {
+    for (format, expected) in [
+        ("cosi", "metal_amd64_cosi.cosi"),
+        ("raw", "metal_amd64_raw.raw"),
+    ] {
+        let output = recipe_invocation("customize", format);
+        assert!(output.contains(expected), "{output}");
+    }
+}
+
 fn work_order_plan_in(dir: &Path, order: &str) -> JsonValue {
     let output = tailor()
         .current_dir(dir)

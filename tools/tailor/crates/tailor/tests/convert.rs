@@ -47,7 +47,69 @@ fn dry_run_renders_the_convert_invocation() {
             predicate::str::contains("convert")
                 .and(predicate::str::contains("--image-file"))
                 .and(predicate::str::contains("--output-image-format"))
-                .and(predicate::str::contains("--output-image-file")),
+                .and(predicate::str::contains("--output-image-file"))
+                .and(predicate::str::contains("disk.raw")),
+        );
+}
+
+#[test]
+fn standalone_cosi_keeps_its_cosi_format_and_artifact_name() {
+    let (tmp, input) = workspace_with_input();
+    convert_in(tmp.path())
+        .args([
+            "convert",
+            input.to_str().unwrap(),
+            "--to",
+            "cosi",
+            "--dry-run",
+        ])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("--output-image-format cosi")
+                .and(predicate::str::contains("disk.cosi")),
+        );
+}
+
+#[test]
+fn baremetal_image_defaults_to_a_cosi_artifact_name() {
+    let (tmp, input) = workspace_with_input();
+    convert_in(tmp.path())
+        .args([
+            "convert",
+            input.to_str().unwrap(),
+            "--to",
+            "baremetal-image",
+            "--dry-run",
+        ])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("--output-image-format baremetal-image")
+                .and(predicate::str::contains("disk.cosi")),
+        );
+}
+
+#[test]
+fn baremetal_image_explicit_output_keeps_its_directory_and_stem_for_staging() {
+    let (tmp, input) = workspace_with_input();
+    convert_in(tmp.path())
+        .args([
+            "convert",
+            input.to_str().unwrap(),
+            "--to",
+            "baremetal-image",
+            "--output",
+            "chosen/custom.img",
+            "--dry-run",
+        ])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("--output-image-format baremetal-image")
+                .and(predicate::str::contains("chosen/.tailor-convert-"))
+                .and(predicate::str::contains("custom.cosi"))
+                .and(predicate::str::contains("custom.img").not()),
         );
 }
 
