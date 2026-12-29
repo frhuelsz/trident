@@ -363,6 +363,20 @@ impl Client<ReqwestTransport> {
     ) -> Self {
         Self::with_transport(endpoint, app_id, track, machine_id, ReqwestTransport::new())
     }
+
+    /// Creates a client whose transport is restricted to the connection
+    /// diagnostic's single, non-replayable request.
+    pub(crate) fn for_connection_check(
+        endpoint: Url,
+        app_id: impl Into<String>,
+        track: impl Into<String>,
+        machine_id: MachineId,
+    ) -> Result<Self, NebraskaError> {
+        let transport = ReqwestTransport::for_connection_check()?;
+        Ok(Self::with_transport(
+            endpoint, app_id, track, machine_id, transport,
+        ))
+    }
 }
 
 impl<T: Transport> Client<T> {
@@ -428,7 +442,7 @@ impl<T: Transport> Client<T> {
     /// the app's identity attribute, but leaves all child elements absent so it
     /// cannot register an instance or grant an update on Nebraska.
     pub(crate) fn check_connection(&self, current_version: &Version) -> Result<(), NebraskaError> {
-        let response = self.send(self.app(current_version))?;
+        let response = self.send_with_parser(self.app(current_version), true)?;
         self.app_response(&response)?;
         Ok(())
     }
@@ -605,6 +619,14 @@ impl<T: Transport> Client<T> {
 
     /// Serializes, sends, and parses a request/response round-trip.
     fn send(&self, app: App) -> Result<wire::Response, NebraskaError> {
+        self.send_with_parser(app, false)
+    }
+
+    fn send_with_parser(
+        &self,
+        app: App,
+        strict_document: bool,
+    ) -> Result<wire::Response, NebraskaError> {
         let request = wire::request_for(app, self.client_version.clone());
         let body = request
             .to_xml()
@@ -616,7 +638,12 @@ impl<T: Transport> Client<T> {
         );
         let text = self.transport.post_xml(&self.endpoint, &body)?;
         trace!("Nebraska response: {} bytes", text.len());
-        let response = wire::parse_response(&text).map_err(NebraskaError::Parse)?;
+        let response = if strict_document {
+            wire::parse_connection_response(&text)
+        } else {
+            wire::parse_response(&text)
+        }
+        .map_err(NebraskaError::Parse)?;
         trace!("Nebraska response: {}", summarize(&response));
         Ok(response)
     }

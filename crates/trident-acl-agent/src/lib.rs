@@ -70,7 +70,8 @@ pub fn check_nebraska_reachable(
     machine_id_source: IdSource,
 ) -> Result<(), AgentError> {
     let machine_id = build_machine_id(machine_id_source)?;
-    let client = Client::new(url.clone(), app_id, track, machine_id);
+    let client = Client::for_connection_check(url.clone(), app_id, track, machine_id)
+        .map_err(|err| AgentError::Nebraska(err.to_string()))?;
     client
         .check_connection(
             &Version::parse(FALLBACK_ALWAYS_VERSION)
@@ -100,8 +101,10 @@ mod tests {
             .with_status(200)
             .with_body(indoc! {r#"
                 <?xml version="1.0" encoding="UTF-8"?>
+                <?diagnostic probe?>
                 <response protocol="3.0" server="mock">
                     <daystart elapsed_seconds="0"/>
+                    <ignored detail="valid &amp; escaped"/>
                     <app appid="test" status="error-unknownApplication"/>
                 </response>"#})
             .expect(1)
@@ -142,12 +145,46 @@ mod tests {
     }
 
     #[test]
+    fn test_check_nebraska_reachable_accepts_non_ok_app_statuses() {
+        for status in ["error-updateInProgressOnInstance", "error-madeUpStatus"] {
+            let mut server = Server::new();
+            let omaha_mock = server
+                .mock("POST", "/")
+                .with_status(200)
+                .with_body(format!(
+                    r#"<response><app appid="test" status="{status}"/></response>"#
+                ))
+                .expect(1)
+                .create();
+
+            check_nebraska_reachable(
+                &Url::parse(&server.url()).unwrap(),
+                "test",
+                "track",
+                IdSource::MachineIdHashed,
+            )
+            .unwrap();
+            omaha_mock.assert();
+        }
+    }
+
+    #[test]
     fn test_check_nebraska_reachable_fails_on_unexpected_response() {
         for body in [
             "<response protocol=\"3.0\" server=\"mock\"/>",
             r#"<response protocol="3.0" server="mock"><app appid="other" status="ok"/></response>"#,
             r#"<response protocol="3.0" server="mock"><app appid="test" status="ok"/><app appid="test" status="ok"/></response>"#,
             "<response",
+            r#"<notresponse><app appid="test" status="ok"/></notresponse>"#,
+            r#"<response><app appid="test" status="ok"/></response><"#,
+            r#"<response><app appid="test" status="ok"/></response><other/>"#,
+            r#"<response><app appid="test" status="ok"/></response>trailing"#,
+            r#"<response><ignored attr="&bogus;"/><app appid="test" status="ok"/></response>"#,
+            r#"<response><ignored><nested></ignored><app appid="test" status="ok"/></response>"#,
+            r#"<?xml nonsense?><response><app appid="test" status="ok"/></response>"#,
+            r#"<response><ignored attr="<"/><app appid="test" status="ok"/></response>"#,
+            r#"<?xml version="1.0" nonsense="value"?><response><app appid="test" status="ok"/></response>"#,
+            r#"<?XML version="1.0"?><response><app appid="test" status="ok"/></response>"#,
         ] {
             let mut server = Server::new();
             let omaha_mock = server
@@ -166,6 +203,77 @@ mod tests {
             .unwrap_err();
             assert!(matches!(err, AgentError::Nebraska(_)), "got {err:?}");
             omaha_mock.assert();
+        }
+    }
+
+    #[test]
+    fn test_check_nebraska_reachable_does_not_follow_redirects() {
+        use std::{
+            io::{BufRead, BufReader, Read, Write},
+            net::{TcpListener, TcpStream},
+            thread,
+            time::{Duration, Instant},
+        };
+
+        fn read_request(stream: TcpStream) -> String {
+            let mut reader = BufReader::new(stream);
+            let mut request_line = String::new();
+            reader.read_line(&mut request_line).unwrap();
+            let mut content_length = 0;
+            loop {
+                let mut header = String::new();
+                reader.read_line(&mut header).unwrap();
+                if header == "\r\n" {
+                    break;
+                }
+                if let Some((name, value)) = header.split_once(':') {
+                    if name.eq_ignore_ascii_case("content-length") {
+                        content_length = value.trim().parse().unwrap();
+                    }
+                }
+            }
+            let mut body = vec![0; content_length];
+            reader.read_exact(&mut body).unwrap();
+            request_line.trim().to_string()
+        }
+
+        for status in [302, 303, 307] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = thread::spawn(move || {
+                let mut requests = Vec::new();
+                let deadline = Instant::now() + Duration::from_millis(500);
+                while Instant::now() < deadline {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            requests.push(read_request(stream.try_clone().unwrap()));
+                            let body = r#"<response><app appid="test" status="ok"/></response>"#;
+                            let response = format!(
+                                "HTTP/1.1 {status} Redirect\r\nLocation: /next\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                                body.len()
+                            );
+                            stream.write_all(response.as_bytes()).unwrap();
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            thread::sleep(Duration::from_millis(10));
+                        }
+                        Err(error) => panic!("listener failed: {error}"),
+                    }
+                }
+                requests
+            });
+
+            let error = check_nebraska_reachable(
+                &Url::parse(&format!("http://{address}/start")).unwrap(),
+                "test",
+                "track",
+                IdSource::MachineIdHashed,
+            )
+            .unwrap_err();
+            assert!(matches!(error, AgentError::Nebraska(_)), "got {error:?}");
+            let requests = server.join().unwrap();
+            assert_eq!(requests, ["POST /start HTTP/1.1"], "status={status}");
         }
     }
 

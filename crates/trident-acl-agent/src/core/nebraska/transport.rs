@@ -21,7 +21,7 @@
 //! when a caller needs it. Until then, an async caller can also simply wrap a
 //! sync call in `tokio::task::spawn_blocking`.
 
-use std::time::Duration;
+use std::{io::Cursor, time::Duration};
 
 use url::Url;
 
@@ -52,6 +52,8 @@ pub trait Transport {
 pub struct ReqwestTransport {
     client: reqwest::blocking::Client,
     timeout: Duration,
+    reject_non_success: bool,
+    non_replayable_body: bool,
 }
 
 impl Default for ReqwestTransport {
@@ -59,6 +61,8 @@ impl Default for ReqwestTransport {
         Self {
             client: reqwest::blocking::Client::new(),
             timeout: DEFAULT_TIMEOUT,
+            reject_non_success: false,
+            non_replayable_body: false,
         }
     }
 }
@@ -77,6 +81,23 @@ impl ReqwestTransport {
             ..Self::default()
         }
     }
+
+    /// Creates a transport for the side-effect-free connection diagnostic.
+    ///
+    /// Redirects are disabled so the diagnostic cannot issue another request,
+    /// and its body cannot be replayed automatically by reqwest.
+    pub(crate) fn for_connection_check() -> Result<Self, NebraskaError> {
+        let client = reqwest::blocking::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|error| NebraskaError::Transport(error.without_url().to_string()))?;
+        Ok(Self {
+            client,
+            timeout: DEFAULT_TIMEOUT,
+            reject_non_success: true,
+            non_replayable_body: true,
+        })
+    }
 }
 
 impl Transport for ReqwestTransport {
@@ -84,23 +105,43 @@ impl Transport for ReqwestTransport {
         // `reqwest::Error`'s `Display` embeds the request URL, which may carry an
         // Omaha secret; `without_url` strips it so the secret cannot reach a log
         // or a propagated error.
-        self.client
+        let mut request = self
+            .client
             .post(endpoint.as_str())
             .header("Content-Type", "application/xml")
-            .timeout(self.timeout)
-            .body(body.to_vec())
+            .timeout(self.timeout);
+        request = if self.non_replayable_body {
+            request.body(reqwest::blocking::Body::sized(
+                Cursor::new(body.to_vec()),
+                body.len() as u64,
+            ))
+        } else {
+            request.body(body.to_vec())
+        };
+        let response = request
             .send()
-            .map_err(|e| NebraskaError::Transport(e.without_url().to_string()))?
-            .error_for_status()
-            .map_err(|e| NebraskaError::Http {
-                status: e.status().map(|s| s.as_u16()),
-                message: e.without_url().to_string(),
-            })?
-            .text()
-            .map_err(|e| NebraskaError::Http {
-                status: None,
-                message: e.without_url().to_string(),
-            })
+            .map_err(|e| NebraskaError::Transport(e.without_url().to_string()))?;
+        let response = if self.reject_non_success {
+            let status = response.status();
+            if !status.is_success() {
+                return Err(NebraskaError::Http {
+                    status: Some(status.as_u16()),
+                    message: format!("connection diagnostic returned HTTP status {status}"),
+                });
+            }
+            response
+        } else {
+            response
+                .error_for_status()
+                .map_err(|e| NebraskaError::Http {
+                    status: e.status().map(|s| s.as_u16()),
+                    message: e.without_url().to_string(),
+                })?
+        };
+        response.text().map_err(|e| NebraskaError::Http {
+            status: None,
+            message: e.without_url().to_string(),
+        })
     }
 }
 
@@ -142,5 +183,34 @@ mod tests {
         // The endpoint path can carry an Omaha secret, so it must not survive
         // into the error text.
         assert!(!err.to_string().contains("/v1/update"), "{err}");
+    }
+
+    #[test]
+    fn default_transport_keeps_following_redirects() {
+        let mut server = mockito::Server::new();
+        let next = server
+            .mock("POST", "/next")
+            .with_status(200)
+            .with_body("response")
+            .expect(1)
+            .create();
+        let start = server
+            .mock("POST", "/start")
+            .with_status(307)
+            .with_header("location", "/next")
+            .expect(1)
+            .create();
+
+        assert_eq!(
+            ReqwestTransport::new()
+                .post_xml(
+                    &Url::parse(&format!("{}/start", server.url())).unwrap(),
+                    b"<request/>"
+                )
+                .unwrap(),
+            "response"
+        );
+        start.assert();
+        next.assert();
     }
 }

@@ -348,6 +348,250 @@ pub(super) fn parse_response(body: &str) -> Result<Response, String> {
     serde_path_to_error::deserialize(deserializer).map_err(|e| e.to_string())
 }
 
+/// Parses a connection-check response after validating that it is one complete
+/// Omaha `<response>` XML document.
+pub(super) fn parse_connection_response(body: &str) -> Result<Response, String> {
+    validate_response_document(body)?;
+    parse_response(body)
+}
+
+/// Validates the whole XML document, including content ignored by serde.
+fn validate_response_document(body: &str) -> Result<(), String> {
+    let mut reader = quick_xml::Reader::from_str(body);
+    reader.config_mut().check_comments = true;
+    let mut depth = 0usize;
+    let mut root_seen = false;
+    let mut root_closed = false;
+    let mut saw_event = false;
+    let mut declaration_seen = false;
+
+    loop {
+        let event = reader.read_event().map_err(|error| error.to_string())?;
+        match event {
+            Event::Start(start) => {
+                validate_name(start.name().as_ref())?;
+                if depth == 0 {
+                    if root_seen || start.name().as_ref() != b"response" {
+                        return Err("expected one unprefixed <response> root".to_string());
+                    }
+                    root_seen = true;
+                }
+                validate_attributes(&start)?;
+                depth += 1;
+                saw_event = true;
+            }
+            Event::Empty(empty) => {
+                validate_name(empty.name().as_ref())?;
+                if depth == 0 {
+                    if root_seen || empty.name().as_ref() != b"response" {
+                        return Err("expected one unprefixed <response> root".to_string());
+                    }
+                    root_seen = true;
+                    root_closed = true;
+                }
+                validate_attributes(&empty)?;
+                saw_event = true;
+            }
+            Event::End(end) => {
+                validate_name(end.name().as_ref())?;
+                if depth == 0 {
+                    return Err("unexpected closing element".to_string());
+                }
+                depth -= 1;
+                if depth == 0 {
+                    root_closed = true;
+                }
+                saw_event = true;
+            }
+            Event::Text(text) => {
+                let decoded = text.xml_content().map_err(|error| error.to_string())?;
+                validate_xml_chars(&decoded)?;
+                if depth == 0 && !decoded.chars().all(is_xml_whitespace) {
+                    return Err("text outside the response element".to_string());
+                }
+                saw_event = true;
+            }
+            Event::GeneralRef(reference) => {
+                let name = reference.decode().map_err(|error| error.to_string())?;
+                let resolved = reference
+                    .resolve_char_ref()
+                    .map_err(|error| error.to_string())?;
+                if let Some(character) = resolved {
+                    validate_xml_chars(&character.to_string())?;
+                } else if !matches!(name.as_ref(), "amp" | "lt" | "gt" | "apos" | "quot") {
+                    return Err(format!("unknown XML entity '&{name};'"));
+                }
+                if depth == 0 {
+                    return Err("entity reference outside the response element".to_string());
+                }
+                saw_event = true;
+            }
+            Event::Decl(declaration) => {
+                if saw_event || declaration_seen {
+                    return Err("misplaced XML declaration".to_string());
+                }
+                validate_declaration(&declaration)?;
+                declaration_seen = true;
+            }
+            Event::Comment(comment) => {
+                validate_xml_chars(&comment.decode().map_err(|error| error.to_string())?)?;
+                saw_event = true;
+            }
+            Event::PI(instruction) => {
+                let target = instruction.target();
+                validate_name(target)?;
+                if target.eq_ignore_ascii_case(b"xml") {
+                    return Err("processing-instruction target 'xml' is reserved".to_string());
+                }
+                validate_xml_chars(
+                    std::str::from_utf8(instruction.content())
+                        .map_err(|error| error.to_string())?,
+                )?;
+                saw_event = true;
+            }
+            Event::CData(cdata) => {
+                if depth == 0 {
+                    return Err("CDATA outside the response element".to_string());
+                }
+                validate_xml_chars(&cdata.decode().map_err(|error| error.to_string())?)?;
+                saw_event = true;
+            }
+            Event::DocType(_) => {
+                return Err("DOCTYPE is not accepted in an Omaha response".to_string());
+            }
+            Event::Eof => break,
+        }
+    }
+
+    if !root_seen || depth != 0 || !root_closed {
+        return Err("incomplete Omaha response document".to_string());
+    }
+    Ok(())
+}
+
+fn validate_attributes(start: &quick_xml::events::BytesStart<'_>) -> Result<(), String> {
+    for attribute in start.attributes().with_checks(true) {
+        let attribute = attribute.map_err(|error| error.to_string())?;
+        validate_name(attribute.key.as_ref())?;
+        if attribute.value.contains(&b'<') {
+            return Err("raw '<' in XML attribute value".to_string());
+        }
+        let decoded = attribute
+            .decode_and_unescape_value(start.decoder())
+            .map_err(|error| error.to_string())?;
+        validate_xml_chars(&decoded)?;
+    }
+    Ok(())
+}
+
+fn validate_declaration(declaration: &BytesDecl<'_>) -> Result<(), String> {
+    let declaration_content =
+        std::str::from_utf8(declaration.as_ref()).map_err(|error| error.to_string())?;
+    let parsed_declaration = quick_xml::events::BytesStart::from_content(declaration_content, 3);
+    let mut raw_attributes = parsed_declaration.attributes();
+    let attributes = raw_attributes.with_checks(true);
+    let version = attributes
+        .next()
+        .ok_or_else(|| "XML declaration is missing version".to_string())?
+        .map_err(|error| error.to_string())?;
+    if version.key.as_ref() != b"version" {
+        return Err("XML declaration must start with version".to_string());
+    }
+    let version_value = std::str::from_utf8(&version.value).map_err(|error| error.to_string())?;
+    if !matches!(version_value, "1.0" | "1.1") {
+        return Err(format!("invalid XML version '{version_value}'"));
+    }
+
+    let mut last_attribute = "version";
+    for attribute in attributes {
+        let attribute = attribute.map_err(|error| error.to_string())?;
+        let name =
+            std::str::from_utf8(attribute.key.as_ref()).map_err(|error| error.to_string())?;
+        let value = std::str::from_utf8(&attribute.value).map_err(|error| error.to_string())?;
+        match (last_attribute, name) {
+            ("version", "encoding") => {
+                let mut chars = value.chars();
+                if !chars
+                    .next()
+                    .is_some_and(|character| character.is_ascii_alphabetic())
+                    || !chars.all(|character| {
+                        character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-')
+                    })
+                {
+                    return Err(format!("invalid XML encoding name '{value}'"));
+                }
+                last_attribute = "encoding";
+            }
+            ("version" | "encoding", "standalone") => {
+                if !matches!(value, "yes" | "no") {
+                    return Err(format!("invalid XML standalone value '{value}'"));
+                }
+                last_attribute = "standalone";
+            }
+            _ => return Err(format!("invalid XML declaration attribute '{name}'")),
+        }
+    }
+    Ok(())
+}
+
+fn validate_xml_chars(value: &str) -> Result<(), String> {
+    if value.chars().all(|character| {
+        matches!(character, '\u{9}' | '\u{A}' | '\u{D}')
+            || ('\u{20}'..='\u{D7FF}').contains(&character)
+            || ('\u{E000}'..='\u{FFFD}').contains(&character)
+            || ('\u{10000}'..='\u{10FFFF}').contains(&character)
+    }) {
+        Ok(())
+    } else {
+        Err("invalid character in XML document".to_string())
+    }
+}
+
+fn is_xml_whitespace(character: char) -> bool {
+    matches!(character, '\u{9}' | '\u{A}' | '\u{D}' | '\u{20}')
+}
+
+fn validate_name(value: &[u8]) -> Result<(), String> {
+    let name = std::str::from_utf8(value).map_err(|error| error.to_string())?;
+    let mut characters = name.chars();
+    let Some(first) = characters.next() else {
+        return Err("empty XML name".to_string());
+    };
+    if !is_name_start(first) || !characters.all(is_name_character) {
+        return Err(format!("invalid XML name '{name}'"));
+    }
+    Ok(())
+}
+
+fn is_name_start(character: char) -> bool {
+    matches!(
+        character,
+        ':' | 'A'..='Z'
+            | '_'
+            | 'a'..='z'
+            | '\u{C0}'..='\u{D6}'
+            | '\u{D8}'..='\u{F6}'
+            | '\u{F8}'..='\u{2FF}'
+            | '\u{370}'..='\u{37D}'
+            | '\u{37F}'..='\u{1FFF}'
+            | '\u{200C}'..='\u{200D}'
+            | '\u{2070}'..='\u{218F}'
+            | '\u{2C00}'..='\u{2FEF}'
+            | '\u{3001}'..='\u{D7FF}'
+            | '\u{F900}'..='\u{FDCF}'
+            | '\u{FDF0}'..='\u{FFFD}'
+            | '\u{10000}'..='\u{EFFFF}'
+    )
+}
+
+fn is_name_character(character: char) -> bool {
+    is_name_start(character)
+        || matches!(
+            character,
+            '-' | '.' | '0'..='9' | '\u{B7}' | '\u{300}'..='\u{36F}' | '\u{203F}'..='\u{2040}'
+        )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -601,5 +845,38 @@ mod tests {
             resp.apps[0].status,
             AppStatus::Other("error-madeUpStatus".to_string())
         );
+    }
+
+    #[test]
+    fn connection_parser_accepts_a_complete_response_document() {
+        let body = r#"<?xml version="1.0"?><!--before--><response>
+            <ignored attribute="valid &amp; escaped"><nested/></ignored>
+            <app appid="app-1" status="ok"/>
+        </response><!--after-->"#;
+        assert_eq!(
+            parse_connection_response(body).unwrap().apps[0].app_id,
+            "app-1"
+        );
+    }
+
+    #[test]
+    fn connection_parser_rejects_incomplete_or_unexpected_documents() {
+        for body in [
+            r#"<wrong><app appid="app-1" status="ok"/></wrong>"#,
+            r#"<response><app appid="app-1" status="ok"/></response><"#,
+            r#"<response><app appid="app-1" status="ok"/></response><other/>"#,
+            r#"<response><app appid="app-1" status="ok"/></response>trailing"#,
+            r#"<response><ignored attr="&bogus;"/><app appid="app-1" status="ok"/></response>"#,
+            r#"<response><ignored><nested></ignored><app appid="app-1" status="ok"/></response>"#,
+            r#"<response><ignored attr="unterminated></ignored><app appid="app-1" status="ok"/></response>"#,
+            r#"<response!><app appid="app-1" status="ok"/></response!>"#,
+            "<response><ignored>\u{1}</ignored><app appid=\"app-1\" status=\"ok\"/></response>",
+            "<response><!--invalid -- comment--><app appid=\"app-1\" status=\"ok\"/></response>",
+        ] {
+            assert!(
+                parse_connection_response(body).is_err(),
+                "accepted invalid response: {body}"
+            );
+        }
     }
 }
