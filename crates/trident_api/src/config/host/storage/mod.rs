@@ -175,6 +175,23 @@ impl Storage {
     ) -> Result<StorageGraph, HostConfigurationStaticValidationError> {
         // Check basic constraints
 
+        for disk in &self.disks {
+            let has_device = !disk.device.as_os_str().is_empty();
+            let has_selector = disk.selector.is_some();
+            if has_device == has_selector {
+                return Err(HostConfigurationStaticValidationError::InvalidDiskTarget {
+                    disk_id: disk.id.to_string(),
+                });
+            }
+            if has_selector && !disk.adopted_partitions.is_empty() {
+                return Err(
+                    HostConfigurationStaticValidationError::SelectorWithAdoptedPartitions {
+                        disk_id: disk.id.to_string(),
+                    },
+                );
+            }
+        }
+
         if let Some(encryption) = &self.encryption {
             encryption.validate()?;
         }
@@ -549,7 +566,7 @@ mod tests {
 
     use self::{
         abupdate::AbVolumePair,
-        disks::PartitionTableType,
+        disks::{DiskSelectionStrategy, DiskSelector, PartitionTableType},
         encryption::EncryptedVolume,
         filesystem::{FileSystemSource, MountOptions, MountPoint},
         filesystem_types::NewFileSystemType,
@@ -2908,5 +2925,90 @@ mod tests {
             storage.validate(true).unwrap_err(),
             HostConfigurationStaticValidationError::EspMountPointNotFound,
         );
+    }
+
+    #[test]
+    fn test_validate_disk_without_target_fails_before_graph_build() {
+        let storage = Storage {
+            disks: vec![Disk {
+                id: "selectorless".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert_eq!(
+            storage.validate(false).unwrap_err(),
+            HostConfigurationStaticValidationError::InvalidDiskTarget {
+                disk_id: "selectorless".into()
+            }
+        );
+    }
+
+    #[test]
+    fn test_validate_disk_with_both_targets_fails() {
+        let storage = Storage {
+            disks: vec![Disk {
+                id: "ambiguous".into(),
+                device: "/dev/sda".into(),
+                selector: Some(DiskSelector::default()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert_eq!(
+            storage.validate(false).unwrap_err(),
+            HostConfigurationStaticValidationError::InvalidDiskTarget {
+                disk_id: "ambiguous".into()
+            }
+        );
+    }
+
+    #[test]
+    fn test_validate_selector_with_adopted_partition_fails() {
+        let storage = Storage {
+            disks: vec![Disk {
+                id: "selected".into(),
+                selector: Some(DiskSelector::default()),
+                adopted_partitions: vec![AdoptedPartition {
+                    id: "adopted".into(),
+                    match_label: Some("data".into()),
+                    match_uuid: None,
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert_eq!(
+            storage.validate(false).unwrap_err(),
+            HostConfigurationStaticValidationError::SelectorWithAdoptedPartitions {
+                disk_id: "selected".into()
+            }
+        );
+    }
+
+    #[test]
+    fn test_selector_disks_with_fixed_partitions_build_graph() {
+        let storage = Storage {
+            disks: vec![
+                Disk {
+                    id: "selected-a".into(),
+                    selector: Some(DiskSelector {
+                        strategy: DiskSelectionStrategy::SmallestFit,
+                    }),
+                    partitions: vec![Partition::new("partition-a", 4096)],
+                    ..Default::default()
+                },
+                Disk {
+                    id: "selected-b".into(),
+                    selector: Some(DiskSelector {
+                        strategy: DiskSelectionStrategy::TieredSmallestFit,
+                    }),
+                    partitions: vec![Partition::new("partition-b", 4096)],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        assert!(storage.build_graph().is_ok());
     }
 }

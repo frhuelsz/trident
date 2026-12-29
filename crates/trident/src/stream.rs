@@ -151,6 +151,7 @@ mod tests {
             storage: Storage {
                 disks: vec![Disk {
                     device: PathBuf::from("/dev/sdx"),
+                    selector: None,
                     partitions: vec![Partition::new("part1", 60 * GIGABYTE)], // 60 GiB
                     id: "disk0".to_string(),
                     partition_table_type: Default::default(),

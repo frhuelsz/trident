@@ -216,7 +216,6 @@
       "description": "Per disk configuration.",
       "type": "object",
       "required": [
-        "device",
         "id",
         "partitionTableType",
         "partitions"
@@ -252,6 +251,52 @@
           "items": {
             "$ref": "#/definitions/Partition"
           }
+        },
+        "selector": {
+          "description": "A strategy for selecting a disk instead of specifying a device path.\n\nSelector-based disk resolution is not yet implemented at runtime; this field currently defines the Host Configuration API shape only.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/DiskSelector"
+            }
+          ],
+          "nullable": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "DiskSelectionStrategy": {
+      "description": "Supported strategies for selecting a disk.",
+      "oneOf": [
+        {
+          "description": "Select the smallest disk that fits the requested layout.",
+          "type": "string",
+          "enum": [
+            "smallest-fit"
+          ]
+        },
+        {
+          "description": "Select the smallest fitting disk in tiered order.",
+          "type": "string",
+          "enum": [
+            "tiered-smallest-fit"
+          ]
+        }
+      ]
+    },
+    "DiskSelector": {
+      "description": "Disk selection configuration.",
+      "type": "object",
+      "required": [
+        "strategy"
+      ],
+      "properties": {
+        "strategy": {
+          "description": "The strategy used to select a disk.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/DiskSelectionStrategy"
+            }
+          ]
         }
       },
       "additionalProperties": false

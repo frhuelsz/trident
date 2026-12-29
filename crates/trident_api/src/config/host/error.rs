@@ -84,6 +84,9 @@ pub enum HostConfigurationStaticValidationError {
     #[error("Interface name '{name}' is invalid")]
     InvalidInterfaceName { name: String },
 
+    #[error("Disk '{disk_id}' must specify exactly one of device or selector")]
+    InvalidDiskTarget { disk_id: String },
+
     #[error("Netplan version '{version}' is invalid, must always be '2'")]
     InvalidNetplanVersion { version: u8 },
 
@@ -118,6 +121,9 @@ pub enum HostConfigurationStaticValidationError {
 
     #[error("Path '{path}' must be absolute")]
     PathNotAbsolute { path: String },
+
+    #[error("Disk '{disk_id}' cannot select adopted partitions without an explicit device")]
+    SelectorWithAdoptedPartitions { disk_id: String },
 
     #[error("Verity device name '{device_name}' is invalid, must be '{expected}'")]
     VerityDeviceNameInvalid {

@@ -492,6 +492,7 @@ mod tests {
             spec: Disk {
                 id: "disk-0".to_string(),
                 device: PathBuf::from("/dev/sda"),
+                selector: None,
                 partition_table_type: PartitionTableType::Gpt,
                 partitions,
                 adopted_partitions: vec![],
@@ -596,6 +597,7 @@ mod tests {
             spec: Disk {
                 id: "disk-0".to_string(),
                 device: PathBuf::from("/dev/sda"),
+                selector: None,
                 partition_table_type: PartitionTableType::Gpt,
                 partitions: vec![{
                     let mut p = Partition::new("partition-0", PartitionSize::Fixed(4096.into()));
@@ -626,6 +628,7 @@ mod tests {
             spec: Disk {
                 id: "disk-0".to_string(),
                 device: PathBuf::from("/dev/sda"),
+                selector: None,
                 partition_table_type: PartitionTableType::Gpt,
                 partitions: vec![],
                 adopted_partitions: vec![],

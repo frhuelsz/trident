@@ -189,6 +189,7 @@ mod tests {
         let disk = Disk {
             id: "disk".to_string(),
             device: PathBuf::from("/dev/sda"),
+            selector: None,
             partitions: vec![
                 Partition {
                     id: "part1".to_string(),
@@ -256,6 +257,7 @@ mod tests {
         let disk = Disk {
             id: "disk".to_string(),
             device: PathBuf::from("/dev/sda"),
+            selector: None,
             partitions: vec![
                 Partition {
                     id: "part1".to_string(),

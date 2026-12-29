@@ -181,6 +181,7 @@ fn generate_host_status(
     host_config.storage.disks.push(Disk {
         id: "disk0".to_string(),
         device: disk.into(),
+        selector: None,
         partition_table_type: PartitionTableType::Gpt,
         partitions,
         adopted_partitions: Vec::new(),

@@ -457,6 +457,7 @@ mod tests {
             disks: vec![Disk {
                 id: "os".to_string(),
                 device: "/dev/disk/by-path/pci-0000:00:1f.2-ata-2.0".into(),
+                selector: None,
                 partition_table_type: PartitionTableType::Gpt,
                 partitions: vec![
                     Partition {
@@ -548,6 +549,7 @@ mod tests {
             disks: vec![Disk {
                 id: "os".to_string(),
                 device: "/dev/disk/by-path/pci-0000:00:1f.2-ata-2.0".into(),
+                selector: None,
                 partition_table_type: PartitionTableType::Gpt,
                 partitions: vec![
                     Partition {
@@ -785,6 +787,7 @@ mod tests {
                 disks: vec![Disk {
                     id: "os".to_string(),
                     device: "/dev/disk/by-path/pci-0000:00:1f.2-ata-2.0".into(),
+                    selector: None,
                     partition_table_type: PartitionTableType::Gpt,
                     partitions: vec![
                         Partition {
