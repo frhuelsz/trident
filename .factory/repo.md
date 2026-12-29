@@ -23,6 +23,8 @@ stop_new_work_at: 0.7       # start no new rework loop or task after this fracti
 | Purpose | Command |
 |---|---|
 | Targeted Rust tests (task loop) | `cargo test -p <crate> <module or test name>` |
+| Targeted Tailor CLI tests | `cd tools/tailor && cargo test -p tailor --test <test target>` |
+| Targeted Tailor core tests | `cd tools/tailor && cargo test -p tailor-core <test name>` |
 | Rust lint | `make check` |
 | Full source validation (integration test) | `scripts/cloud-agent/validate.sh all` |
 | Validation groups | `scripts/cloud-agent/validate.sh format`, `rust`, `go` or `tailor` |
@@ -47,6 +49,11 @@ Baseline observations to recheck, not assumed current failures:
   `tests/e2e_tests/helpers/uefi_fallback_validation_script.txt`. This was a source/test
   failure, not an environment limitation; recheck it on each baseline.
 Do not skip these tests; compare baseline and change results.
+
+Tailor is a separate workspace (`tools/tailor/Cargo.toml`); root-workspace Cargo commands do not
+target its crates. For build selection changes, `tools/tailor/crates/tailor/tests/skip.rs` has
+temporary-workspace dry-run scheduling tests, and `tests/signing.rs` covers signing dry-runs.
+`tools/tailor/crates/tailor-core/src/orchestrator.rs` owns `BuildSelection` and cell selection.
 
 ## Rules
 
