@@ -47,7 +47,16 @@ impl FileReader {
             "file" => {
                 // Load from local file
                 debug!("Loading file: '{}'", source.path());
-                let path = PathBuf::from(source.path());
+                match source.host_str() {
+                    None | Some("localhost") => {}
+                    Some(host) => bail!("Unsupported remote host '{}' in file:// URL", host),
+                }
+                let path = source.to_file_path().map_err(|_| {
+                    Error::msg(format!(
+                        "Could not convert file URL '{}' to a local path",
+                        source
+                    ))
+                })?;
                 ensure!(
                     path.exists(),
                     format!("Path '{}' does not exist", path.display()),
@@ -140,7 +149,85 @@ mod tests {
     use std::io::{SeekFrom, Write};
 
     use log::trace;
-    use tempfile::NamedTempFile;
+    use tempfile::{NamedTempFile, TempDir};
+
+    #[test]
+    fn test_file_reader_factory_escaped_local_paths() {
+        let temp_dir = TempDir::new().expect("Failed to create temporary directory");
+        let names = [
+            "installer image #1.cosi",
+            "installer 100% complete.cosi",
+            "安装系统 Ω.cosi",
+        ];
+
+        for name in names {
+            let path = temp_dir.path().join(name);
+            std::fs::write(&path, name.as_bytes()).expect("Failed to create local image");
+            let url = Url::from_file_path(&path).expect("Failed to create file:// URL");
+
+            if name.contains('#') {
+                assert!(url.as_str().contains("%23"), "URL should encode '#': {url}");
+            }
+            if name.contains(' ') {
+                assert!(
+                    url.as_str().contains("%20"),
+                    "URL should encode space: {url}"
+                );
+            }
+            if name.contains('%') {
+                assert!(url.as_str().contains("%25"), "URL should encode '%': {url}");
+            }
+            if name.chars().any(|character| !character.is_ascii()) {
+                assert!(
+                    url.as_str().contains('%'),
+                    "URL should percent-encode Unicode: {url}"
+                );
+            }
+
+            let reader = FileReader::new(&url, Duration::from_secs(5)).unwrap();
+            let mut bytes = Vec::new();
+            reader
+                .reader()
+                .expect("Failed to create reader")
+                .read_to_end(&mut bytes)
+                .expect("Failed to read file");
+            assert_eq!(bytes, name.as_bytes());
+        }
+    }
+
+    #[test]
+    fn test_file_reader_factory_localhost_and_remote_host() {
+        let temp_dir = TempDir::new().expect("Failed to create temporary directory");
+        let path = temp_dir.path().join("existing.cosi");
+        std::fs::write(&path, b"localhost").expect("Failed to create local image");
+        assert!(path.exists());
+
+        let mut localhost_url = Url::from_file_path(&path).expect("Failed to create file:// URL");
+        localhost_url
+            .set_host(Some("localhost"))
+            .expect("Failed to set localhost host");
+        let reader = FileReader::new(&localhost_url, Duration::from_secs(5)).unwrap();
+        let mut bytes = Vec::new();
+        reader
+            .reader()
+            .expect("Failed to create localhost reader")
+            .read_to_end(&mut bytes)
+            .expect("Failed to read localhost file");
+        assert_eq!(bytes, b"localhost");
+
+        let mut remote_url = Url::from_file_path(&path).expect("Failed to create file:// URL");
+        remote_url
+            .set_host(Some("example.invalid"))
+            .expect("Failed to set remote host");
+        assert!(remote_url.path().contains("existing.cosi"));
+        let error = FileReader::new(&remote_url, Duration::from_secs(5))
+            .expect_err("Remote file host should be rejected");
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("Unsupported remote host 'example.invalid'"),
+            "Error should identify the unsupported remote host, got: {message}"
+        );
+    }
 
     #[test]
     fn test_file_reader_factory_file() {

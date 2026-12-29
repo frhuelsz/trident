@@ -22,6 +22,7 @@ pub struct OsImage {
     ///
     /// URLs may have one of the following four schemes: `http://`, `https://`, `file://`, or
     /// `oci://`. COSI files stored as an OCI image must allow for anonymous pulls.
+    /// A `file://` URL refers to a local file; remote file hosts are not supported.
     pub url: Url,
 
     /// The SHA384 checksum of `metadata.json` in the COSI file, as a

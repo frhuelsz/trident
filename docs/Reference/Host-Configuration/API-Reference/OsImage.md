@@ -31,7 +31,7 @@ Always provide the checksum to verify the image's integrity.
 
 The path to the COSI file.
 
-URLs may have one of the following four schemes: `http://`, `https://`, `file://`, or `oci://`. COSI files stored as an OCI image must allow for anonymous pulls.
+URLs may have one of the following four schemes: `http://`, `https://`, `file://`, or `oci://`. COSI files stored as an OCI image must allow for anonymous pulls. A `file://` URL refers to a local file; remote file hosts are not supported.
 
 | Characteristic | Value    |
 | -------------- | -------- |
