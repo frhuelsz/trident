@@ -109,9 +109,17 @@ def _quote_step(quote: str | None, text: str, i: int) -> tuple[str | None, bool]
         return quote, True
     if quote and ch == quote:
         return None, False
-    if not quote and ch in "'\"":
+    if not quote and ch in "'\"" and _opens_quote(text, i):
         return ch, False
     return quote, False
+
+
+def _opens_quote(text: str, i: int) -> bool:
+    """A quote opens a quoted scalar only at the start of a value, never inside a plain one."""
+    j = i - 1
+    while j >= 0 and text[j] in " \t":
+        j -= 1
+    return j < 0 or text[j] in ",[{:-?"
 
 
 def _strip_comment(text: str) -> str:
@@ -122,7 +130,7 @@ def _strip_comment(text: str) -> str:
             continue
         if quote:
             quote, skip = _quote_step(quote, text, i)
-        elif ch in "'\"":
+        elif ch in "'\"" and _opens_quote(text, i):
             quote = ch
         elif ch == "#" and (i == 0 or text[i - 1] in " \t"):
             return text[:i].rstrip()
@@ -140,7 +148,7 @@ def _split_flow(text: str, line: int) -> list[str]:
             cur += ch
             quote, skip = _quote_step(quote, text, i)
             continue
-        if ch in "'\"":
+        if ch in "'\"" and _opens_quote(text, i):
             quote = ch
         elif ch in "[{":
             depth += 1
@@ -167,7 +175,7 @@ def _split_key(text: str) -> tuple[str, str] | None:
             continue
         if quote:
             quote, skip = _quote_step(quote, text, i)
-        elif ch in "'\"":
+        elif ch in "'\"" and _opens_quote(text, i):
             quote = ch
         elif ch in "[{":
             depth += 1
@@ -729,7 +737,8 @@ def judge_threads(threads: list[dict], responders: set[str]) -> list[str]:
 
     A thread an AI or bot reviewer started must be resolved (fixed, or declined with a reason).
     A thread a person started needs a reply from a responder (the pull request author or the
-    account running the check) after that person's last comment; the person resolves it.
+    account running the check) after both the opening comment and the last comment from anyone
+    else; the person resolves it.
     """
     out = []
     for t in threads:
@@ -756,7 +765,8 @@ def judge_threads(threads: list[dict], responders: set[str]) -> list[str]:
             ),
             default=-1,
         )
-        if last_reply < last_other:
+        # The opening comment always needs a reply, even when a responder opened the thread.
+        if last_reply <= max(0, last_other):
             out.append(f"review thread on {where} has no reply to its last comment")
     return out
 
@@ -1101,6 +1111,8 @@ outcome:
             self.assertEqual(judge(False, human, me), [])
             self.assertTrue(judge(False, human, me, human))
             self.assertTrue(judge(False, human, other))
+            self.assertTrue(judge(False, me))
+            self.assertEqual(judge(False, me, human, me), [])
 
         def test_parser_edge_cases(self):
             text = "outcome:\n  role: coder\n# note\n  stage: task\n  evidence:\n    - |\n      a\n      b\n"
@@ -1132,6 +1144,18 @@ outcome:
             self.assertEqual(
                 o["registrations"][0]["lines"], ['#[path = "t.rs"]', "mod t;"]
             )
+
+        def test_apostrophes_in_plain_scalars(self):
+            o = parse_yaml(
+                "outcome:\n"
+                "  summary: it's done  # note\n"
+                "  tests:\n"
+                "    - {id: t, how: missing-api, detail: API doesn't exist yet}\n"
+                "  files: [the user's notes, 'quoted, ok']\n"
+            )["outcome"]
+            self.assertEqual(o["summary"], "it's done")
+            self.assertEqual(o["tests"][0]["detail"], "API doesn't exist yet")
+            self.assertEqual(o["files"], ["the user's notes", "quoted, ok"])
 
         def test_pass_cannot_carry_blocking(self):
             tester = sample.replace("role: quality", "role: tester").replace(
