@@ -716,6 +716,9 @@ pub struct BuildSelection<'a> {
     /// Per-target set of cell slugs a downstream consumer requires — always built regardless of the
     /// selector or a cell's `skip`.
     pub required: BTreeMap<String, BTreeSet<String>>,
+    /// Per-target enabled cell slugs required by explicit `dependsOn` edges. Unlike `required`,
+    /// these cells still honor fragment-level skips.
+    pub explicit_required: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl<'a> BuildSelection<'a> {
@@ -726,6 +729,7 @@ impl<'a> BuildSelection<'a> {
             selector,
             requested: BTreeSet::new(),
             required: BTreeMap::new(),
+            explicit_required: BTreeMap::new(),
         }
     }
 
@@ -737,6 +741,7 @@ impl<'a> BuildSelection<'a> {
             self.selector,
             apply_selector,
             self.required.get(target.name()),
+            self.explicit_required.get(target.name()),
         )
     }
 }
@@ -750,6 +755,7 @@ pub fn select_node_cells(
     selector: &Selector,
     apply_selector: bool,
     required: Option<&BTreeSet<String>>,
+    explicit_required: Option<&BTreeSet<String>>,
 ) -> Result<Vec<Cell>, CoreError> {
     let mut chosen = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
@@ -762,6 +768,15 @@ pub fn select_node_cells(
     if let Some(required) = required {
         for cell in cells(target)? {
             if required.contains(cell.slug.as_ref()) && seen.insert(cell.slug.as_ref().to_owned()) {
+                chosen.push(cell);
+            }
+        }
+    }
+    if let Some(explicit_required) = explicit_required {
+        for cell in cells_selected(target, &Selector::default())? {
+            if explicit_required.contains(cell.slug.as_ref())
+                && seen.insert(cell.slug.as_ref().to_owned())
+            {
                 chosen.push(cell);
             }
         }

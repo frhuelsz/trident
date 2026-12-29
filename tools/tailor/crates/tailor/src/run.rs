@@ -1465,10 +1465,34 @@ async fn build(
     // drops (or errors on) a producer's paired cell (`inter-image-dependencies.md` §4).
     let requested: BTreeSet<String> = targets.iter().map(|t| t.name().to_owned()).collect();
     let mut required: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut explicit_required: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let members_by_name: BTreeMap<&str, &Arc<Target>> = all_members
+        .iter()
+        .map(|target| (target.name(), target))
+        .collect();
+    let default_selector = Selector::default();
     for node in ordered.iter().rev() {
+        // Explicit dependsOn edges require all enabled prerequisite cells, independent of the
+        // consumer's selector. Register these for every closure node, even when that node has no
+        // scheduled cells, so its own prerequisites remain in the schedule.
+        for dependency in &node.definition.depends_on {
+            if let Some(&producer) = members_by_name.get(dependency.as_str()) {
+                for cell in cells_selected(producer, &default_selector)? {
+                    explicit_required
+                        .entry(dependency.clone())
+                        .or_default()
+                        .insert(cell.slug.as_ref().to_owned());
+                }
+            }
+        }
         let apply_selector = requested.contains(node.name());
-        let node_cells =
-            select_node_cells(node, &selection, apply_selector, required.get(node.name()))?;
+        let node_cells = select_node_cells(
+            node,
+            &selection,
+            apply_selector,
+            required.get(node.name()),
+            explicit_required.get(node.name()),
+        )?;
         for cell in &node_cells {
             for (producer, slug) in imagedep::required_producers(cell, &all_members)? {
                 required.entry(producer).or_default().insert(slug);
@@ -1479,6 +1503,7 @@ async fn build(
         selector: &selection,
         requested,
         required,
+        explicit_required,
     };
     let output_dir = tailor_config::absolutize(
         args.output_dir
@@ -1501,7 +1526,8 @@ async fn build(
             .get_or_insert_with(Runtime::default)
             .build_dir_base = Some(output_dir.join(TAILOR_STATE_DIR).join(BUILD_DIR));
     }
-    let signing = signing_requirements(&targets, tool.signing.as_ref())?;
+    let signing_targets = scheduled_signing_targets(&ordered, &build_selection)?;
+    let signing = signing_requirements(&signing_targets, tool.signing.as_ref())?;
     ensure_signing_preview(&tool, &signing)?;
     // Build one signer per required profile (a shared CA per build); `signer_for` resolves a cell to
     // its signer via the image name (meta/docs/2026-06-29-signing.md §6). Empty when nothing signs.
@@ -2001,6 +2027,24 @@ fn signing_requirements<'a>(
         }
     }
     Ok(requirements)
+}
+
+/// Keep signing preflight scoped to build targets with scheduled cells, while preserving signing
+/// behavior for explicitly requested images even when their selection is empty.
+fn scheduled_signing_targets(
+    targets: &[Arc<Target>],
+    selection: &BuildSelection<'_>,
+) -> Result<Vec<Arc<Target>>, AppError> {
+    let mut scheduled = Vec::new();
+    for target in targets {
+        if selection.requested.is_empty()
+            || selection.requested.contains(target.name())
+            || !selection.cells_for(target)?.is_empty()
+        {
+            scheduled.push(Arc::clone(target));
+        }
+    }
+    Ok(scheduled)
 }
 
 /// A required signing profile paired with its resolved [`Signer`].
@@ -3086,6 +3130,7 @@ toolsDirSources:
                 "producer".to_owned(),
                 BTreeSet::from([producer_slug.clone()]),
             )]),
+            explicit_required: BTreeMap::new(),
         };
 
         let err = preflight_toolchain_arches(&ordered, &tool, &toolchains, &selection).unwrap_err();

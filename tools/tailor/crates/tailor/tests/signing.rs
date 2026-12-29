@@ -8,10 +8,11 @@
 //! The `keys/db.{key,crt}` fixtures are PEM-armored stubs (header only), not real key material —
 //! enough for the preflight's PEM-shape check.
 
-use std::path::PathBuf;
+use std::{fs, path::PathBuf};
 
 use assert_cmd::Command;
 use predicates::prelude::*;
+use tempfile::TempDir;
 
 fn signing_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/signing")
@@ -21,6 +22,32 @@ fn tailor() -> Command {
     let mut cmd = Command::cargo_bin("tailor").unwrap();
     cmd.current_dir(signing_dir());
     cmd
+}
+
+fn tailor_in(dir: &std::path::Path) -> Command {
+    let mut cmd = Command::cargo_bin("tailor").unwrap();
+    cmd.current_dir(dir);
+    cmd
+}
+
+fn signing_workspace() -> TempDir {
+    let tmp = TempDir::new().unwrap();
+    tailor_in(tmp.path())
+        .args(["init", "gadget", "advanced"])
+        .assert()
+        .success();
+    fs::copy(
+        signing_dir().join("tailor.yaml"),
+        tmp.path().join("tailor.yaml"),
+    )
+    .unwrap();
+    tmp
+}
+
+fn add_image(ws: &TempDir, name: &str, yaml: &str) {
+    let image = ws.path().join(name);
+    fs::create_dir_all(&image).unwrap();
+    fs::write(image.join("image.yaml"), yaml).unwrap();
 }
 
 #[test]
@@ -113,5 +140,87 @@ fn an_unsigned_image_is_unaffected_by_signing() {
         .stdout(
             predicate::str::contains("(dry-run)")
                 .and(predicate::str::contains("signing profile").not()),
+        );
+}
+
+#[test]
+fn signed_explicit_prerequisite_is_preflighted_and_renders_signed_passes() {
+    let ws = signing_workspace();
+    add_image(
+        &ws,
+        "signed-prerequisite",
+        "name: signed-prerequisite\nsigning: true\nmatrix: { channel: [stable] }\nbase: { path: ./base.raw }\noutputs: [{ format: cosi }]\nconfig: {}\n",
+    );
+    add_image(
+        &ws,
+        "consumer",
+        "name: consumer\ndependsOn: [prepare]\nbase: { path: ./base.raw }\noutputs: [{ format: cosi }]\nconfig: {}\n",
+    );
+    add_image(
+        &ws,
+        "prepare",
+        "name: prepare\ndependsOn: [signed-prerequisite]\nbase: { path: ./base.raw }\noutputs: [{ format: cosi }]\nconfig: {}\n",
+    );
+
+    tailor_in(ws.path())
+        .args(["build", "--dry-run", "consumer"])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("signing profile `test-ca` ready")
+                .and(predicate::str::contains("signed-prerequisite"))
+                .and(predicate::str::contains("--output-image-format raw"))
+                .and(predicate::str::contains("inject-files")),
+        );
+}
+
+#[test]
+fn signed_closure_target_with_no_scheduled_cells_is_not_preflighted() {
+    let ws = signing_workspace();
+    add_image(
+        &ws,
+        "signed-prerequisite",
+        "name: signed-prerequisite\nsigning: true\nmatrix: { channel: [stable] }\nbase: { path: ./base.raw }\noutputs: [{ format: cosi }]\nconfig: {}\n",
+    );
+    let skipped = ws.path().join("signed-prerequisite/by-channel/stable.yaml");
+    fs::create_dir_all(skipped.parent().unwrap()).unwrap();
+    fs::write(skipped, "skip: true\n").unwrap();
+    add_image(
+        &ws,
+        "consumer",
+        "name: consumer\ndependsOn: [signed-prerequisite]\nbase: { path: ./base.raw }\noutputs: [{ format: cosi }]\nconfig: {}\n",
+    );
+
+    tailor_in(ws.path())
+        .args(["build", "--dry-run", "consumer"])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("1 cell(s) (dry-run)")
+                .and(predicate::str::contains("consumer_"))
+                .and(predicate::str::contains("signing profile").not()),
+        );
+}
+
+#[test]
+fn explicitly_requested_signed_target_keeps_signing_when_all_cells_are_skipped() {
+    let ws = signing_workspace();
+    add_image(
+        &ws,
+        "signed-image",
+        "name: signed-image\nsigning: true\nmatrix: { channel: [stable] }\nbase: { path: ./base.raw }\noutputs: [{ format: cosi }]\nconfig: {}\n",
+    );
+    let skipped = ws.path().join("signed-image/by-channel/stable.yaml");
+    fs::create_dir_all(skipped.parent().unwrap()).unwrap();
+    fs::write(skipped, "skip: true\n").unwrap();
+
+    tailor_in(ws.path())
+        .args(["build", "--dry-run", "signed-image"])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("signing profile `test-ca` ready")
+                .and(predicate::str::contains("signed-image"))
+                .and(predicate::str::contains("0 cell(s) (dry-run)")),
         );
 }
