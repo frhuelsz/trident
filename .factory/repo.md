@@ -42,14 +42,16 @@ Baseline observations to recheck, not assumed current failures:
 - Storage tests in `crates/trident/src/subsystems/storage/mod.rs` use a fixture disk path
   that may not exist on a runner. Missing it caused two tests to fail at base `8f3b28e`;
   compare the actual error and environment before classifying a failure.
-- At the same base, `TestUefiFallbackScriptMatchesLegacy` failed because the embedded script
-  in `tools/storm/e2e/scenario/uefi_fallback.go` differed from
-  `tests/e2e_tests/helpers/uefi_fallback_validation_script.txt`. This was a source/test
-  failure, not an environment limitation; recheck it on each baseline.
-Do not skip these tests; compare baseline and change results.
+Do not skip these tests; compare baseline and change results. The source-only validation does not
+run end-to-end tests.
 
 ## Rules
 
+- `.gitignore` currently joins the `.factory-work/` entry to the preceding pattern. At intake,
+  run `git check-ignore -v .factory-work/example/status.txt`; if it is not ignored, add
+  `/.factory-work/` on its own line in `.git/info/exclude` and verify again. Also check the
+  actual job status file after creating it. A directory-only check can give a misleading result.
+  Never commit job working files.
 - Follow the "Pull request descriptions" section of `.github/copilot-instructions.md` for the
   final pull request.
 - Documentation under `docs/` is part of the contract; when behaviour changes, update the
