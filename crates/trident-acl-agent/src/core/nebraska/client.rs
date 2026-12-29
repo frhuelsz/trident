@@ -706,6 +706,12 @@ impl<T: Transport> Client<T> {
             ))
         })?;
 
+        if !matches!(url.scheme(), "https" | "oci") {
+            return Err(NebraskaError::UnexpectedResponse(
+                "package URL scheme must be HTTPS or OCI".to_string(),
+            ));
+        }
+
         let hash = package.hash.as_ref().map(|sha1| PackageHash {
             sha1: sha1.clone(),
             sha256: package.hash_sha256.clone(),
@@ -820,6 +826,93 @@ mod tests {
             </updatecheck>
           </app>
         </response>"#;
+
+    fn offer_response(codebase: &str, packages: &[&str]) -> String {
+        let packages = packages
+            .iter()
+            .map(|name| format!(r#"<package name="{name}" required="true"/>"#))
+            .collect::<String>();
+        format!(
+            r#"<response protocol="3.0" server="n"><app appid="app-1" status="ok"><updatecheck status="ok"><urls><url codebase="{codebase}"/></urls><manifest version="2.0.0"><packages>{packages}</packages></manifest></updatecheck></app></response>"#
+        )
+    }
+
+    fn assert_insecure_offer_rejected(codebase: &str, packages: &[&str]) {
+        let response = offer_response(codebase, packages);
+        let client = client_with(&response);
+        let err = client.check_for_update(&Version::new(1, 0, 0)).unwrap_err();
+        let NebraskaError::UnexpectedResponse(message) = err else {
+            panic!("expected an unexpected-response error, got {err:?}");
+        };
+
+        assert_eq!(message, "package URL scheme must be HTTPS or OCI");
+        assert!(!message.contains(codebase), "{message}");
+        for package in packages {
+            assert!(!message.contains(package), "{message}");
+        }
+    }
+
+    #[test]
+    fn check_offer_rejects_insecure_resolved_primary_urls() {
+        for (codebase, package) in [
+            ("http://updates.example.com/packages/", "image.cosi"),
+            ("file:///tmp/packages/", "image.cosi"),
+            ("ftp://updates.example.com/packages/", "image.cosi"),
+            (
+                "https://updates.example.com/packages/",
+                "http://private.example/image.cosi",
+            ),
+            (
+                "https://updates.example.com/packages/",
+                "file:///tmp/private-image.cosi",
+            ),
+            (
+                "https://updates.example.com/packages/",
+                "ftp://private.example/image.cosi",
+            ),
+        ] {
+            assert_insecure_offer_rejected(codebase, &[package]);
+        }
+    }
+
+    #[test]
+    fn check_offer_rejects_insecure_resolved_extra_file_urls() {
+        for extra in [
+            "http://private.example/image.sig",
+            "file:///tmp/private-image.sig",
+            "ftp://private.example/image.sig",
+        ] {
+            assert_insecure_offer_rejected(
+                "https://updates.example.com/packages/",
+                &["image.cosi", extra],
+            );
+        }
+    }
+
+    #[test]
+    fn check_offer_accepts_oci_codebases_and_absolute_package_urls() {
+        for (codebase, package, expected_url) in [
+            (
+                "oci://updates.example.com/packages/",
+                "image.cosi",
+                "oci://updates.example.com/packages/image.cosi",
+            ),
+            (
+                "https://updates.example.com/packages/",
+                "oci://registry.example.com/images/image.cosi",
+                "oci://registry.example.com/images/image.cosi",
+            ),
+        ] {
+            let response = offer_response(codebase, &[package]);
+            let client = client_with(&response);
+            match client.check_for_update(&Version::new(1, 0, 0)).unwrap() {
+                CheckOutcome::UpdateAvailable(offer) => {
+                    assert_eq!(offer.primary.url.as_str(), expected_url);
+                }
+                other => panic!("expected an update offer, got {other:?}"),
+            }
+        }
+    }
 
     #[test]
     fn check_returns_offer_with_joined_url() {
