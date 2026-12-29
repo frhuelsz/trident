@@ -220,7 +220,7 @@ impl Cosi {
             .context("Failed to read COSI entries")?
         {
             let (entry_path, entry) = entry.context("Failed to read COSI entry")?;
-            self.entries.register(&entry_path, entry);
+            self.entries.register(&entry_path, entry)?;
             if entry_path == path.as_ref() {
                 return self
                     .reader
@@ -385,7 +385,7 @@ fn read_entries_until_file<R: Read + Seek>(
     let mut entries = CosiEntries::default();
     for entry in read_entries(&mut Archive::new(cosi_reader))? {
         let (path, entry) = entry?;
-        entries.register(&path, entry);
+        entries.register(&path, entry)?;
         if path == file_name.as_ref() {
             break;
         }
@@ -1067,7 +1067,7 @@ mod tests {
                 offset: data.position(),
                 size: file_data.len() as u64,
             };
-            entries.register(&filename, entry);
+            entries.register(&filename, entry).unwrap();
 
             data.write_all(file_data.as_bytes()).unwrap();
 
@@ -1313,6 +1313,35 @@ mod tests {
         }
     }
 
+    #[test]
+    fn test_create_cosi_rejects_duplicate_before_metadata() {
+        let hash = "0".repeat(96);
+        let metadata = generate_sample_metadata_v1_0([("image.raw", 1, hash.as_str())].into_iter());
+        let tarball = generate_test_tarball(
+            [
+                ("duplicate.txt", b"first".as_slice()),
+                ("duplicate.txt", b"second".as_slice()),
+                ("metadata.json", metadata.as_bytes()),
+            ]
+            .into_iter(),
+        );
+        let mut temp_file = NamedTempFile::new().unwrap();
+        temp_file.write_all(&tarball).unwrap();
+
+        let error = Cosi::new(
+            &OsImage {
+                url: Url::from_file_path(temp_file.path()).unwrap(),
+                sha384: ImageSha384::Ignored,
+            },
+            Duration::from_secs(5),
+        )
+        .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("Found multiple entries in COSI file with path"));
+        assert!(error.to_string().contains("\"duplicate.txt\""));
+    }
+
     /// Tests the [`Cosi::get_file_reader`] method for lazy file access.
     ///
     /// This method implements lazy loading of COSI archive entries, caching
@@ -1361,7 +1390,7 @@ mod tests {
             let mut archive = Archive::new(Cursor::new(&tarball));
             for entry in read_entries(&mut archive).unwrap() {
                 let (path, entry) = entry.unwrap();
-                entries.register(&path, entry);
+                entries.register(&path, entry).unwrap();
                 // Only cache the first file.
                 if path == Path::new("file_a.txt") {
                     break;
@@ -1439,6 +1468,45 @@ mod tests {
                 err_msg
             );
         }
+    }
+
+    #[test]
+    fn test_get_file_reader_rejects_duplicate_before_requested_entry() {
+        let tarball = generate_test_tarball(
+            [
+                ("duplicate.txt", b"first".as_slice()),
+                ("duplicate.txt", b"second".as_slice()),
+                ("requested.txt", b"requested".as_slice()),
+            ]
+            .into_iter(),
+        );
+        let mut cosi = Cosi {
+            source: Url::parse("mock://").unwrap(),
+            metadata: CosiMetadata {
+                version: KnownMetadataVersion::V1_0.as_version(),
+                id: Some(Uuid::new_v4()),
+                os_arch: SystemArchitecture::Amd64,
+                os_release: OsRelease::default(),
+                os_packages: None,
+                images: vec![],
+                bootloader: None,
+                disk: None,
+                compression: Default::default(),
+            },
+            reader: FileReader::Buffer(Cursor::new(tarball)),
+            metadata_sha384: Sha384Hash::from("0".repeat(96)),
+            entries: CosiEntries::default(),
+            gpt: None,
+        };
+
+        let error = match cosi.get_file_reader("requested.txt") {
+            Err(error) => error,
+            Ok(_) => panic!("duplicate archive path should fail lookup"),
+        };
+        assert!(error
+            .to_string()
+            .contains("Found multiple entries in COSI file with path"));
+        assert!(error.to_string().contains("\"duplicate.txt\""));
     }
 
     /// Tests [`Cosi::stream_image`] and [`Cosi::get_file_data`] for reading compressed images.
