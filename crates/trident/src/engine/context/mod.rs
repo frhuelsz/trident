@@ -478,6 +478,7 @@ mod tests {
             spec: HostConfiguration {
                 storage: config::Storage {
                     disks: vec![Disk {
+                        selector: None,
                         id: "foo".to_owned(),
                         device: PathBuf::from("/dev/sda"),
                         partitions: vec![
@@ -545,6 +546,7 @@ mod tests {
                 storage: config::Storage {
                     disks: vec![
                         Disk {
+                            selector: None,
                             id: "os".to_owned(),
                             device: PathBuf::from("/dev/disk/by-bus/foobar"),
                             partitions: vec![
@@ -573,6 +575,7 @@ mod tests {
                             ..Default::default()
                         },
                         Disk {
+                            selector: None,
                             id: "data".to_owned(),
                             device: PathBuf::from("/dev/disk/by-bus/foobar"),
                             partitions: vec![],
@@ -786,6 +789,7 @@ mod tests {
         let ctx = EngineContext::default().with_spec(HostConfiguration {
             storage: Storage {
                 disks: vec![Disk {
+                    selector: None,
                     id: "disk1".to_owned(),
                     device: PathBuf::from("/dev/sda"),
                     partitions: vec![Partition {
@@ -821,6 +825,7 @@ mod tests {
             spec: HostConfiguration {
                 storage: Storage {
                     disks: vec![Disk {
+                        selector: None,
                         id: "os".to_owned(),
                         partitions: vec![
                             Partition {

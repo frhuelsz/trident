@@ -197,6 +197,7 @@ mod tests {
         (
             Storage {
                 disks: vec![Disk {
+                    selector: None,
                     id: "os".into(),
                     device: "/dev/sda".into(),
                     partitions: vec![
@@ -235,6 +236,7 @@ mod tests {
     #[test]
     fn adopted_partitions_are_rejected() {
         let disks = [Disk {
+            selector: None,
             id: "os".into(),
             adopted_partitions: vec![AdoptedPartition {
                 id: "retained".into(),
@@ -464,6 +466,7 @@ mod tests {
         let (mut storage, _) = fixture();
         storage.disks[0].partitions[1].size = (100 * MIB).into();
         storage.disks.push(Disk {
+            selector: None,
             id: "explicit".into(),
             device: "/dev/sdb".into(),
             partitions: vec![Partition::new("new", PartitionSize::Grow)],

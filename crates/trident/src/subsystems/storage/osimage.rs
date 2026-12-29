@@ -752,6 +752,7 @@ mod tests {
         let hc = HostConfiguration {
             storage: Storage {
                 disks: vec![Disk {
+                    selector: None,
                     id: "disk0".into(),
                     device: "/dev/sda".into(),
                     partitions,
@@ -867,6 +868,7 @@ mod tests {
             .with_spec(HostConfiguration {
                 storage: Storage {
                     disks: vec![Disk {
+                        selector: None,
                         id: "disk1".to_owned(),
                         device: PathBuf::from("/dev/sda"),
                         partitions: vec![Partition {
@@ -1036,6 +1038,7 @@ mod tests {
 
         let graph = Storage {
             disks: vec![Disk {
+                selector: None,
                 device: "/dev/sda".into(),
                 partitions: vec![
                     Partition {
@@ -1081,6 +1084,7 @@ mod tests {
 
         let graph = Storage {
             disks: vec![Disk {
+                selector: None,
                 device: "/dev/sda".into(),
                 partitions: vec![
                     Partition {
@@ -1133,6 +1137,7 @@ mod tests {
 
         let graph = Storage {
             disks: vec![Disk {
+                selector: None,
                 device: "/dev/sda".into(),
                 partitions: vec![
                     Partition {
@@ -1193,6 +1198,7 @@ mod tests {
 
         let graph = Storage {
             disks: vec![Disk {
+                selector: None,
                 device: "/dev/sda".into(),
                 partitions: vec![
                     Partition {
@@ -1377,6 +1383,7 @@ mod tests {
         let fs_mount_point = PathBuf::from(mount_point);
         let graph = Storage {
             disks: vec![Disk {
+                selector: None,
                 device: "/dev/sda".into(),
                 partitions: vec![
                     Partition {

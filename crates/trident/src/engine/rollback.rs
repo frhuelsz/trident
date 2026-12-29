@@ -795,6 +795,7 @@ mod tests {
 
         // Add a disk and partitions
         ctx.spec.storage.disks.push(Disk {
+            selector: None,
             id: "os".to_owned(),
             device: PathBuf::from("/dev/disk/by-bus/foobar"),
             partitions: vec![
@@ -889,6 +890,7 @@ mod tests {
 
         // Add a disk and partitions
         ctx.spec.storage.disks.push(Disk {
+            selector: None,
             id: "os".to_owned(),
             device: PathBuf::from("/dev/disk/by-bus/foobar"),
             partitions: vec![
@@ -1281,6 +1283,7 @@ mod functional_test {
             "root".into() => PathBuf::from("/dev/mapper/root"),
         };
         ctx.spec.storage.disks.push(Disk {
+            selector: None,
             id: "os".to_owned(),
             device: PathBuf::from(TEST_DISK_DEVICE_PATH),
             partitions: vec![
@@ -1433,6 +1436,7 @@ mod functional_test {
         });
 
         ctx.spec.storage.disks = vec![Disk {
+            selector: None,
             id: "os".into(),
             device: PathBuf::from(TEST_DISK_DEVICE_PATH),
             partition_table_type: config::PartitionTableType::Gpt,

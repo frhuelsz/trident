@@ -564,11 +564,13 @@ mod tests {
         Storage {
             disks: vec![
                 Disk {
+                    selector: None,
                     id: "disk1".to_owned(),
                     device: ROOT_MOUNT_POINT_PATH.into(),
                     ..Default::default()
                 },
                 Disk {
+                    selector: None,
                     id: "disk2".to_owned(),
                     device: "/etc".into(),
                     partitions: vec![
@@ -802,6 +804,7 @@ mod tests {
         let storage = Storage {
             disks: vec![
                 Disk {
+                    selector: None,
                     id: "disk1".to_string(),
                     device: PathBuf::from("/dev/sda"),
                     partition_table_type: PartitionTableType::Gpt,
@@ -824,6 +827,7 @@ mod tests {
                     ..Default::default()
                 },
                 Disk {
+                    selector: None,
                     id: "disk2".to_string(),
                     device: PathBuf::from("/dev/sdb"),
                     partition_table_type: PartitionTableType::Gpt,
@@ -860,6 +864,7 @@ mod tests {
         let storage = Storage {
             disks: vec![
                 Disk {
+                    selector: None,
                     id: "disk1".to_string(),
                     device: PathBuf::from("/dev/sda"),
                     partition_table_type: PartitionTableType::Gpt,
@@ -882,6 +887,7 @@ mod tests {
                     ..Default::default()
                 },
                 Disk {
+                    selector: None,
                     id: "disk2".to_string(),
                     device: PathBuf::from("/dev/sdb"),
                     partition_table_type: PartitionTableType::Gpt,
@@ -1029,11 +1035,13 @@ mod tests {
         let mut storage = Storage {
             disks: vec![
                 Disk {
+                    selector: None,
                     id: "disk1".to_owned(),
                     device: ROOT_MOUNT_POINT_PATH.into(),
                     ..Default::default()
                 },
                 Disk {
+                    selector: None,
                     id: "disk2".to_owned(),
                     device: "/tmp".into(),
                     partitions: vec![
@@ -2419,6 +2427,7 @@ mod tests {
                 },
             ],
             disks: vec![Disk {
+                selector: None,
                 id: "disk1".into(),
                 device: "/dev/sdb".into(),
                 partitions: vec![
@@ -2517,11 +2526,13 @@ mod tests {
             storage: Storage {
                 disks: vec![
                     Disk {
+                        selector: None,
                         id: "disk1".to_owned(),
                         device: ROOT_MOUNT_POINT_PATH.into(),
                         ..Default::default()
                     },
                     Disk {
+                        selector: None,
                         id: "disk2".to_owned(),
                         device: "/tmp".into(),
                         partitions: vec![
@@ -2646,6 +2657,7 @@ mod tests {
         let host_config = HostConfiguration {
             storage: Storage {
                 disks: vec![Disk {
+                    selector: None,
                     id: "os".to_owned(),
                     device: PathBuf::from("/dev/disk/by-bus/foobar"),
                     partitions: vec![

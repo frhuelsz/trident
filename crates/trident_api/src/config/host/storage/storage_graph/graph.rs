@@ -461,6 +461,7 @@ mod tests {
     fn encrypted_grow_storage() -> Storage {
         Storage {
             disks: vec![Disk {
+                selector: None,
                 id: "disk".into(),
                 device: "/dev/sda".into(),
                 partitions: vec![
@@ -509,6 +510,7 @@ mod tests {
     fn new_and_filesystem_free_grow_partitions_are_distinct() {
         let graph = Storage {
             disks: vec![Disk {
+                selector: None,
                 id: "disk".into(),
                 device: "/dev/sda".into(),
                 partitions: vec![
@@ -587,6 +589,7 @@ mod tests {
     fn verity_data_and_hash_sizes_use_distinct_metadata_sources() {
         let graph = Storage {
             disks: vec![Disk {
+                selector: None,
                 id: "disk".into(),
                 device: "/dev/sda".into(),
                 partitions: vec![
@@ -638,6 +641,7 @@ mod tests {
         let member_size = (u64::MAX / 4096) * 4096;
         let graph = Storage {
             disks: vec![Disk {
+                selector: None,
                 id: "disk".into(),
                 device: "/dev/sda".into(),
                 partitions: vec![
@@ -953,6 +957,7 @@ mod tests {
 
         let mut storage = Storage {
             disks: vec![Disk {
+                selector: None,
                 id: "disk".into(),
                 device: "/dev/sda".into(),
                 partitions: vec![

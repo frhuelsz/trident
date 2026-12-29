@@ -187,6 +187,7 @@ mod tests {
         let uuid = Uuid::parse_str("123e4567-e89b-12d3-a456-426614174000").unwrap();
 
         let disk = Disk {
+            selector: None,
             id: "disk".to_string(),
             device: PathBuf::from("/dev/sda"),
             partitions: vec![
@@ -254,6 +255,7 @@ mod tests {
         let mut repart = SystemdRepartInvoker::new("/dev/sda", RepartEmptyMode::Force);
 
         let disk = Disk {
+            selector: None,
             id: "disk".to_string(),
             device: PathBuf::from("/dev/sda"),
             partitions: vec![

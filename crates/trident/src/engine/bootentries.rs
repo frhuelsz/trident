@@ -850,6 +850,7 @@ mod tests {
                         is_esp: true,
                     }],
                     disks: vec![Disk {
+                        selector: None,
                         id: "disk1".into(),
                         device: TEST_DISK_DEVICE_PATH.into(),
                         partitions: vec![
@@ -906,6 +907,7 @@ mod tests {
                         is_esp: true,
                     }],
                     disks: vec![Disk {
+                        selector: None,
                         id: "disk1".into(),
                         device: TEST_DISK_DEVICE_PATH.into(),
                         partitions: vec![Partition {
@@ -1422,6 +1424,7 @@ mod functional_test {
                     }],
                     disks: vec![
                         Disk {
+                            selector: None,
                             id: "disk1".into(),
                             device: TEST_DISK_DEVICE_PATH.into(),
                             partitions: vec![Partition {
@@ -1434,6 +1437,7 @@ mod functional_test {
                             ..Default::default()
                         },
                         Disk {
+                            selector: None,
                             id: "disk2".into(),
                             device: TEST_DISK_DEVICE_PATH.into(),
                             partitions: vec![Partition {

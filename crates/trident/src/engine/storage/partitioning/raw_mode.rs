@@ -490,6 +490,7 @@ mod tests {
         ResolvedDisk {
             id: "disk-0".to_string(),
             spec: Disk {
+                selector: None,
                 id: "disk-0".to_string(),
                 device: PathBuf::from("/dev/sda"),
                 partition_table_type: PartitionTableType::Gpt,
@@ -594,6 +595,7 @@ mod tests {
         let disk = ResolvedDisk {
             id: "disk-0".to_string(),
             spec: Disk {
+                selector: None,
                 id: "disk-0".to_string(),
                 device: PathBuf::from("/dev/sda"),
                 partition_table_type: PartitionTableType::Gpt,
@@ -624,6 +626,7 @@ mod tests {
         let disk = ResolvedDisk {
             id: "disk-0".to_string(),
             spec: Disk {
+                selector: None,
                 id: "disk-0".to_string(),
                 device: PathBuf::from("/dev/sda"),
                 partition_table_type: PartitionTableType::Gpt,

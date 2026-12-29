@@ -601,6 +601,7 @@ mod functional_test {
         let hc = HostConfiguration {
             storage: Storage {
                 disks: vec![Disk {
+                    selector: None,
                     id: "sdb".to_string(),
                     device: PathBuf::from(TEST_DISK_DEVICE_PATH),
                     partitions: vec![
@@ -732,6 +733,7 @@ mod functional_test {
             spec: HostConfiguration {
                 storage: Storage {
                     disks: vec![Disk {
+                        selector: None,
                         id: "sdb".to_string(),
                         device: PathBuf::from(TEST_DISK_DEVICE_PATH),
                         partitions: vec![

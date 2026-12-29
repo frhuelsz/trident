@@ -482,6 +482,7 @@ mod tests {
                 is_esp: false,
             }],
             disks: vec![Disk {
+                selector: None,
                 id: "disk0".into(),
                 device: "/dev/disk/by-path/pci-0000:00:1f.2-ata-2".into(),
                 partitions: vec![

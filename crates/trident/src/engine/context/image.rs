@@ -88,6 +88,7 @@ mod tests {
             }),
             storage: StorageConfig {
                 disks: vec![Disk {
+                    selector: None,
                     id: "os".to_owned(),
                     device: PathBuf::from("/dev/disk/by-bus/foobar"),
                     partitions: vec![

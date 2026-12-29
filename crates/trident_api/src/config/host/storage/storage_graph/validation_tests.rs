@@ -44,6 +44,7 @@ fn test_basic_graph() {
     let mut nodes = Vec::new();
 
     let disk = Disk {
+        selector: None,
         id: "disk".into(),
         device: "/dev/sda".into(),
         partition_table_type: PartitionTableType::Gpt,
@@ -118,6 +119,7 @@ fn test_duplicate_node() {
     let mut builder = StorageGraphBuilder::default();
 
     let disk = Disk {
+        selector: None,
         id: "disk".into(),
         device: "/dev/sda".into(),
         partition_table_type: PartitionTableType::Gpt,
@@ -289,6 +291,7 @@ fn test_member_validity() {
     let mut builder = StorageGraphBuilder::default();
 
     let disk = Disk {
+        selector: None,
         id: "disk".into(),
         device: "/dev/sda".into(),
         partition_table_type: PartitionTableType::Gpt,
@@ -651,6 +654,7 @@ fn test_unique_field_constraint_error() {
     let mut builder = StorageGraphBuilder::default();
 
     let disk1 = Disk {
+        selector: None,
         id: "disk1".into(),
         device: "/dev/sda".into(),
         partition_table_type: PartitionTableType::Gpt,
@@ -659,6 +663,7 @@ fn test_unique_field_constraint_error() {
     builder.add_node((&disk1).into());
 
     let disk2 = Disk {
+        selector: None,
         id: "disk2".into(),
         device: "/dev/sda".into(),
         partition_table_type: PartitionTableType::Gpt,

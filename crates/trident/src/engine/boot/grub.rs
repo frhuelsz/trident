@@ -505,6 +505,7 @@ pub(crate) mod functional_test {
             spec: HostConfiguration {
                 storage: config::Storage {
                     disks: vec![Disk {
+                        selector: None,
                         id: "foo".into(),
                         device: PathBuf::from(TEST_DISK_DEVICE_PATH),
                         partitions: vec![
@@ -605,6 +606,7 @@ pub(crate) mod functional_test {
             spec: HostConfiguration {
                 storage: config::Storage {
                     disks: vec![Disk {
+                        selector: None,
                         id: "foo".into(),
                         device: PathBuf::from(TEST_DISK_DEVICE_PATH),
                         partitions: vec![
@@ -677,6 +679,7 @@ pub(crate) mod functional_test {
             spec: HostConfiguration {
                 storage: config::Storage {
                     disks: vec![Disk {
+                        selector: None,
                         id: "os".into(),
                         device: PathBuf::from(TEST_DISK_DEVICE_PATH),
                         partitions: vec![
@@ -764,6 +767,7 @@ pub(crate) mod functional_test {
             spec: HostConfiguration {
                 storage: config::Storage {
                     disks: vec![Disk {
+                        selector: None,
                         id: "foo".into(),
                         device: PathBuf::from(TEST_DISK_DEVICE_PATH),
                         partitions: vec![
@@ -825,6 +829,7 @@ pub(crate) mod functional_test {
             spec: HostConfiguration {
                 storage: config::Storage {
                     disks: vec![Disk {
+                        selector: None,
                         id: "foo".into(),
                         device: PathBuf::from(TEST_DISK_DEVICE_PATH),
                         partitions: vec![

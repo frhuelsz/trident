@@ -458,6 +458,7 @@ mod tests {
         let hc = HostConfiguration {
             storage: Storage {
                 disks: vec![Disk {
+                    selector: None,
                     id: "os".to_owned(),
                     device: PathBuf::from("/dev/disk/by-bus/foobar"),
                     partition_table_type: PartitionTableType::Gpt,
@@ -616,6 +617,7 @@ mod tests {
             .with_spec(HostConfiguration {
                 storage: Storage {
                     disks: vec![Disk {
+                        selector: None,
                         id: "os".to_owned(),
                         device: PathBuf::from("/dev/disk/by-bus/foobar"),
                         partition_table_type: PartitionTableType::Gpt,

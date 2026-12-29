@@ -438,6 +438,7 @@ mod tests {
             storage: Storage {
                 disks: vec![
                     Disk {
+                        selector: None,
                         id: "disk1".to_string(),
                         device: PathBuf::from("/dev/sda"),
                         partitions: vec![
@@ -459,6 +460,7 @@ mod tests {
                         ..Default::default()
                     },
                     Disk {
+                        selector: None,
                         id: "disk2".to_string(),
                         device: PathBuf::from(TEST_DISK_DEVICE_PATH),
                         partitions: vec![
@@ -517,6 +519,7 @@ mod tests {
         validate_host_config_delta(&host_config, &host_status.spec).unwrap();
 
         host_config.storage.disks.push(Disk {
+            selector: None,
             id: "disk3".to_string(),
             device: PathBuf::from("/dev/sdb"),
             partitions: vec![
@@ -557,6 +560,7 @@ mod tests {
         // Append a new disk to the Host Configuration.
         let mut host_config = host_config;
         host_config.storage.disks.push(Disk {
+            selector: None,
             id: "disk3".to_string(),
             device: PathBuf::from("/dev/sdc"),
             partitions: vec![
@@ -665,6 +669,7 @@ mod tests {
         let host_config = HostConfiguration {
             storage: Storage {
                 disks: vec![Disk {
+                    selector: None,
                     id: "disk1".to_string(),
                     device: PathBuf::from("/dev/sda"),
                     partitions: vec![
@@ -726,6 +731,7 @@ mod tests {
         // Append a new disk and create a new Host Configuration.
         let mut host_config1 = host_config.clone();
         host_config1.storage.disks.push(Disk {
+            selector: None,
             id: "disk3".to_string(),
             device: PathBuf::from("/dev/sdc"),
             partitions: vec![
@@ -914,6 +920,7 @@ mod functional_test {
             storage: Storage {
                 disks: vec![
                     Disk {
+                        selector: None,
                         id: "disk".to_string(),
                         device: PathBuf::from("/dev/sda"),
                         partitions: vec![Partition {
@@ -953,6 +960,7 @@ mod functional_test {
                         ],
                     },
                     Disk {
+                        selector: None,
                         id: "disk2".to_string(),
                         device: PathBuf::from(TEST_DISK_DEVICE_PATH),
                         partitions: vec![Partition {

@@ -455,6 +455,7 @@ mod tests {
         // /var/lib/confexts are on A/B volumes.
         host_config.storage = Storage {
             disks: vec![Disk {
+                selector: None,
                 id: "os".to_string(),
                 device: "/dev/disk/by-path/pci-0000:00:1f.2-ata-2.0".into(),
                 partition_table_type: PartitionTableType::Gpt,
@@ -546,6 +547,7 @@ mod tests {
         // /var/lib/extensions/ is not on a shared partition
         host_config.storage = Storage {
             disks: vec![Disk {
+                selector: None,
                 id: "os".to_string(),
                 device: "/dev/disk/by-path/pci-0000:00:1f.2-ata-2.0".into(),
                 partition_table_type: PartitionTableType::Gpt,
@@ -783,6 +785,7 @@ mod tests {
         let mut host_config = HostConfiguration {
             storage: Storage {
                 disks: vec![Disk {
+                    selector: None,
                     id: "os".to_string(),
                     device: "/dev/disk/by-path/pci-0000:00:1f.2-ata-2.0".into(),
                     partition_table_type: PartitionTableType::Gpt,

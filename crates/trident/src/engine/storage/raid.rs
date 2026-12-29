@@ -317,6 +317,7 @@ mod tests {
             spec: HostConfiguration {
                 storage: Storage {
                     disks: vec![Disk {
+                        selector: None,
                         id: "os".to_string(),
                         device: PathBuf::from("/dev/disk/by-bus/foobar"),
                         partitions: vec![
@@ -417,6 +418,7 @@ mod functional_test {
             spec: HostConfiguration {
                 storage: Storage {
                     disks: vec![Disk {
+                        selector: None,
                         id: "disk".to_string(),
                         device: PathBuf::from(TEST_DISK_DEVICE_PATH),
                         partitions: vec![
@@ -511,6 +513,7 @@ mod functional_test {
             spec: HostConfiguration {
                 storage: Storage {
                     disks: vec![Disk {
+                        selector: None,
                         id: "disk".to_string(),
                         device: PathBuf::from("/dev/sdb"),
                         partitions: vec![
@@ -566,6 +569,7 @@ mod functional_test {
             spec: HostConfiguration {
                 storage: Storage {
                     disks: vec![Disk {
+                        selector: None,
                         id: "disk".to_string(),
                         device: PathBuf::from("/dev/sdb"),
                         partitions: vec![
@@ -620,6 +624,7 @@ mod functional_test {
             spec: HostConfiguration {
                 storage: Storage {
                     disks: vec![Disk {
+                        selector: None,
                         id: "disk".to_string(),
                         device: PathBuf::from("/dev/sdb"),
                         partitions: vec![
@@ -677,6 +682,7 @@ mod functional_test {
             spec: HostConfiguration {
                 storage: config::Storage {
                     disks: vec![Disk {
+                        selector: None,
                         id: "foo".into(),
                         device: PathBuf::from(TEST_DISK_DEVICE_PATH),
                         partitions: vec![

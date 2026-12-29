@@ -309,6 +309,7 @@ mod tests {
     fn get_storage(recovery_key_file: &tempfile::NamedTempFile) -> Storage {
         Storage {
             disks: vec![Disk {
+                selector: None,
                 id: "os".to_owned(),
                 device: "/dev/disk/by-path/pci-0000:00:1f.2-ata-2".into(),
                 partitions: vec![

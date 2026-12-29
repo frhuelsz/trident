@@ -973,6 +973,7 @@ mod functional_test {
             spec: HostConfiguration {
                 storage: config::Storage {
                     disks: vec![Disk {
+                        selector: None,
                         id: "os".to_string(),
                         device: PathBuf::from("/dev/sr"),
                         partitions: vec![Partition {
@@ -1037,6 +1038,7 @@ mod functional_test {
             spec: HostConfiguration {
                 storage: config::Storage {
                     disks: vec![Disk {
+                        selector: None,
                         id: "os".to_string(),
                         device: PathBuf::from(TEST_DISK_DEVICE_PATH),
                         partitions: vec![
@@ -1185,6 +1187,7 @@ mod functional_test {
             spec: HostConfiguration {
                 storage: config::Storage {
                     disks: vec![Disk {
+                        selector: None,
                         id: "os".to_string(),
                         device: PathBuf::from("/dev/sr"),
                         partitions: vec![Partition {
@@ -1297,6 +1300,7 @@ mod functional_test {
             spec: HostConfiguration {
                 storage: config::Storage {
                     disks: vec![Disk {
+                        selector: None,
                         id: "os".to_string(),
                         device: PathBuf::from("/dev/sr"),
                         partitions: vec![Partition {
@@ -1389,6 +1393,7 @@ mod functional_test {
             spec: HostConfiguration {
                 storage: config::Storage {
                     disks: vec![Disk {
+                        selector: None,
                         id: "os".to_string(),
                         device: PathBuf::from(OS_DISK_DEVICE_PATH),
                         partitions: vec![Partition {

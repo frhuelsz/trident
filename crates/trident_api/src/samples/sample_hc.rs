@@ -35,6 +35,7 @@ pub fn sample_host_configuration(name: &str) -> Result<(&'static str, HostConfig
                 }),
                 storage: Storage {
                     disks: vec![Disk {
+                        selector: None,
                         id: "os".to_string(),
                         device: "/dev/disk/by-path/pci-0000:00:1f.2-ata-2.0".into(),
                         partition_table_type: PartitionTableType::Gpt,
@@ -90,6 +91,7 @@ pub fn sample_host_configuration(name: &str) -> Result<(&'static str, HostConfig
                 }),
                 storage: Storage {
                     disks: vec![Disk {
+                        selector: None,
                         id: "os".to_string(),
                         device: "/dev/disk/by-path/pci-0000:00:1f.2-ata-2.0".into(),
                         partition_table_type: PartitionTableType::Gpt,
@@ -228,6 +230,7 @@ pub fn sample_host_configuration(name: &str) -> Result<(&'static str, HostConfig
                 }),
                 storage: Storage {
                     disks: vec![Disk {
+                        selector: None,
                         id: "os".to_string(),
                         device: "/dev/disk/by-path/pci-0000:00:1f.2-ata-2.0".into(),
                         partition_table_type: PartitionTableType::Gpt,
@@ -463,6 +466,7 @@ pub fn sample_host_configuration(name: &str) -> Result<(&'static str, HostConfig
                 }),
                 storage: Storage {
                     disks: vec![Disk {
+                        selector: None,
                         id: "os".to_string(),
                         device: "/dev/disk/by-path/pci-0000:00:1f.2-ata-2.0".into(),
                         partition_table_type: PartitionTableType::Gpt,
@@ -659,6 +663,7 @@ pub fn sample_host_configuration(name: &str) -> Result<(&'static str, HostConfig
                 storage: Storage {
                     disks: vec![
                         Disk {
+                            selector: None,
                             id: "disk1".to_string(),
                             device: "/dev/disk/by-path/pci-0000:00:1f.2-ata-2".into(),
                             partition_table_type: PartitionTableType::Gpt,
@@ -765,6 +770,7 @@ pub fn sample_host_configuration(name: &str) -> Result<(&'static str, HostConfig
                             ..Default::default()
                         },
                         Disk {
+                            selector: None,
                             id: "disk2".to_string(),
                             device: "/dev/disk/by-path/pci-0000:00:1f.2-ata-3".into(),
                             partition_table_type: PartitionTableType::Gpt,
@@ -1140,6 +1146,7 @@ pub fn sample_host_configuration(name: &str) -> Result<(&'static str, HostConfig
                 storage: Storage {
                     disks: vec![
                         Disk {
+                            selector: None,
                             id: "disk1".to_string(),
                             device: "/dev/disk/by-path/pci-0000:00:1f.2-ata-2".into(),
                             partition_table_type: PartitionTableType::Gpt,
@@ -1169,6 +1176,7 @@ pub fn sample_host_configuration(name: &str) -> Result<(&'static str, HostConfig
                             adopted_partitions: vec![],
                         },
                         Disk {
+                            selector: None,
                             id: "disk2".to_string(),
                             device: "/dev/disk/by-path/pci-0000:00:1f.2-ata-3".into(),
                             partition_table_type: PartitionTableType::Gpt,
@@ -1306,6 +1314,7 @@ pub fn sample_host_configuration(name: &str) -> Result<(&'static str, HostConfig
                 storage: Storage {
                     disks: vec![
                         Disk {
+                            selector: None,
                             id: "disk1".to_string(),
                             device: "/dev/disk/by-path/pci-0000:00:1f.2-ata-2".into(),
                             partition_table_type: PartitionTableType::Gpt,
@@ -1342,6 +1351,7 @@ pub fn sample_host_configuration(name: &str) -> Result<(&'static str, HostConfig
                             adopted_partitions: vec![],
                         },
                         Disk {
+                            selector: None,
                             id: "disk2".to_string(),
                             device: "/dev/disk/by-path/pci-0000:00:1f.2-ata-3".into(),
                             partition_table_type: PartitionTableType::Gpt,
@@ -1465,6 +1475,7 @@ pub fn sample_host_configuration(name: &str) -> Result<(&'static str, HostConfig
                 storage: Storage {
                     disks: vec![
                         Disk {
+                            selector: None,
                             id: "disk1".to_string(),
                             device: "/dev/disk/by-path/pci-0000:00:1f.2-ata-2".into(),
                             partition_table_type: PartitionTableType::Gpt,
@@ -1494,6 +1505,7 @@ pub fn sample_host_configuration(name: &str) -> Result<(&'static str, HostConfig
                             adopted_partitions: vec![],
                         },
                         Disk {
+                            selector: None,
                             id: "disk2".to_string(),
                             device: "/dev/disk/by-path/pci-0000:00:1f.2-ata-3".into(),
                             partition_table_type: PartitionTableType::Gpt,

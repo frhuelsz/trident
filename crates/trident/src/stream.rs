@@ -150,6 +150,7 @@ mod tests {
         let mut host_config = HostConfiguration {
             storage: Storage {
                 disks: vec![Disk {
+                    selector: None,
                     device: PathBuf::from("/dev/sdx"),
                     partitions: vec![Partition::new("part1", 60 * GIGABYTE)], // 60 GiB
                     id: "disk0".to_string(),

@@ -226,6 +226,7 @@ fn inner_initial_host_status(
         spec: HostConfiguration {
             storage: Storage {
                 disks: vec![Disk {
+                    selector: None,
                     id: disk_name.clone(),
                     device: root_blk_device.clone().device_path(),
                     partition_table_type: PartitionTableType::Gpt,
