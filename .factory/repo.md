@@ -37,19 +37,22 @@ On a standard hosted runner with a cold build cache, `validate.sh all` takes abo
 give it a timeout of at least 25 minutes and the integration run at least twice the baseline.
 The `all` group runs format, Rust, Go, then Tailor and stops on the first failure (`set -e`).
 If it fails, run each validation group it did not reach separately so all groups are covered.
-Within Rust, `make test` also stops at the first failing command. If the workspace tests fail,
-run the unreached client check separately:
-`cargo test --locked -p trident-client --all-features --no-fail-fast`.
+The Rust group runs `make check`, `make validate-api-schema`, then `make test` and likewise
+stops on failure; run its unreached checks separately too. `make test` runs
+`cargo test --all --no-fail-fast`.
+
+For focused `trident_api` tests, `cargo test -p trident_api --features documentation <name>`
+worked where a default-feature invocation failed to compile on base `6050577` due to missing
+optional dependencies. Recheck the baseline before classifying a failure; this focused command
+does not replace full validation. For changes to its test modules, also run
+`cargo clippy --locked -p trident_api --features documentation --tests -- -D warnings`:
+test modules placed before later items triggered `items_after_test_module` in full validation.
 
 Baseline observations to recheck, not assumed current failures:
 - Storage tests in `crates/trident/src/subsystems/storage/mod.rs` use a fixture disk path
   that may not exist on a runner. Missing it caused two tests to fail at base `8f3b28e`;
   compare the actual error and environment before classifying a failure.
-- At the same base, `TestUefiFallbackScriptMatchesLegacy` failed because the embedded script
-  in `tools/storm/e2e/scenario/uefi_fallback.go` differed from
-  `tests/e2e_tests/helpers/uefi_fallback_validation_script.txt`. This was a source/test
-  failure, not an environment limitation; recheck it on each baseline.
-Do not skip these tests; compare baseline and change results.
+Do not skip the tests; compare baseline and change results.
 
 Tailor (`tools/tailor/`) is a separate Cargo workspace with its own pinned toolchain
 (`tools/tailor/rust-toolchain.toml`); root-workspace Cargo commands and `make check` do not cover
@@ -66,5 +69,6 @@ mutated artifacts after the copy was removed.
   final pull request.
 - Documentation under `docs/` is part of the contract; when behaviour changes, update the
   documentation in the same change.
-- Do not modify generated API schema or documentation files by hand; regenerate them with
-  `make build-api-schema` and check them with `make validate-api-schema`.
+- Do not modify generated API schema or documentation files by hand. Use `make build-api-docs`
+  to regenerate the checked-in schema and API documentation; `make validate-api-schema`
+  checks the schema. `make build-api-schema` alone generates the schema under `target/`.
