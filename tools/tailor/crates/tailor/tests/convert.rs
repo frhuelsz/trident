@@ -52,6 +52,49 @@ fn dry_run_renders_the_convert_invocation() {
 }
 
 #[test]
+fn baremetal_default_uses_cosi_name_and_baremetal_format() {
+    let (tmp, input) = workspace_with_input();
+    convert_in(tmp.path())
+        .args([
+            "convert",
+            input.to_str().unwrap(),
+            "--to",
+            "baremetal-image",
+            "--dry-run",
+        ])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("--output-image-format baremetal-image")
+                .and(predicate::str::contains("disk.cosi"))
+                .and(predicate::str::contains("disk.raw").not()),
+        );
+}
+
+#[test]
+fn baremetal_explicit_output_wins_over_default_name() {
+    let (tmp, input) = workspace_with_input();
+    let chosen = tmp.path().join("chosen").join("name.bin");
+    convert_in(tmp.path())
+        .args([
+            "convert",
+            input.to_str().unwrap(),
+            "--to",
+            "baremetal-image",
+            "-o",
+            chosen.to_str().unwrap(),
+            "--dry-run",
+        ])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("--output-image-format baremetal-image")
+                .and(predicate::str::contains("name.cosi"))
+                .and(predicate::str::contains("disk.cosi").not()),
+        );
+}
+
+#[test]
 fn dry_run_honors_arch_and_container_overrides() {
     let (tmp, input) = workspace_with_input();
     convert_in(tmp.path())

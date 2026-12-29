@@ -1324,23 +1324,12 @@ async fn convert(args: &ConvertArgs, engine: &EngineOverride) -> Result<(), AppE
         }
     };
 
-    // Default the output beside the input (its name with the target extension); an explicit `-o` is
-    // resolved against the current directory.
-    let default_name = format!(
-        "{}.{}",
-        input
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("converted"),
-        format_extension(args.to)
-    );
     let input_parent = input
         .parent()
         .map_or_else(|| cwd.clone(), Path::to_path_buf);
-    let final_output = match &args.output {
-        Some(path) => tailor_config::absolutize(path, &cwd),
-        None => input_parent.join(&default_name),
-    };
+    // Default the output beside the input (its name with the target extension); an explicit `-o` is
+    // resolved against the current directory.
+    let final_output = resolve_convert_output(&input, &cwd, args.to, args.output.as_deref());
     let output_parent = final_output
         .parent()
         .map_or_else(|| cwd.clone(), Path::to_path_buf);
@@ -1471,10 +1460,36 @@ fn format_extension(format: OutputFormat) -> &'static str {
         OutputFormat::Vhd | OutputFormat::VhdFixed => "vhd",
         OutputFormat::Vhdx => "vhdx",
         OutputFormat::Qcow2 => "qcow2",
-        OutputFormat::Raw | OutputFormat::BaremetalImage => "raw",
+        OutputFormat::Raw => "raw",
+        OutputFormat::BaremetalImage => "cosi",
         OutputFormat::Iso => "iso",
         OutputFormat::PxeTar => "tar.gz",
         OutputFormat::PxeDir => "",
+    }
+}
+
+fn resolve_convert_output(
+    input: &Path,
+    cwd: &Path,
+    format: OutputFormat,
+    explicit_output: Option<&Path>,
+) -> PathBuf {
+    match explicit_output {
+        Some(path) => tailor_config::absolutize(path, cwd),
+        None => {
+            let input_parent = input
+                .parent()
+                .map_or_else(|| cwd.to_path_buf(), Path::to_path_buf);
+            let default_name = format!(
+                "{}.{}",
+                input
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("converted"),
+                format_extension(format)
+            );
+            input_parent.join(default_name)
+        }
     }
 }
 
@@ -2866,6 +2881,29 @@ mod tests {
         testing::{FakeExecutor, FakeResolver},
     };
     use tokio_util::sync::CancellationToken;
+
+    #[test]
+    fn baremetal_convert_default_destination_is_beside_input() {
+        let cwd = Path::new("/tmp/work");
+        let input = Path::new("/tmp/work/imgs/disk.vhdx");
+
+        assert_eq!(
+            resolve_convert_output(input, cwd, OutputFormat::BaremetalImage, None),
+            PathBuf::from("/tmp/work/imgs/disk.cosi")
+        );
+    }
+
+    #[test]
+    fn baremetal_convert_explicit_destination_is_authoritative() {
+        let cwd = Path::new("/tmp/work");
+        let input = Path::new("/tmp/work/imgs/disk.vhdx");
+        let chosen = Path::new("/chosen/name.bin");
+
+        assert_eq!(
+            resolve_convert_output(input, cwd, OutputFormat::BaremetalImage, Some(chosen),),
+            PathBuf::from("/chosen/name.bin")
+        );
+    }
 
     #[derive(Debug, Clone, Default)]
     struct MockRuntime {
