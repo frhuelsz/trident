@@ -15,4 +15,3 @@ signing:
   profiles:
     test-ca:
       backend: local-test-ca
-

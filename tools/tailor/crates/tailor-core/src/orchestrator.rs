@@ -759,9 +759,19 @@ pub fn select_node_cells(
     let mut chosen = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
     if apply_selector {
-        for cell in cells_selected(target, selector)? {
-            seen.insert(cell.slug.as_ref().to_owned());
-            chosen.push(cell);
+        match cells_selected(target, selector) {
+            Ok(selected) => {
+                for cell in selected {
+                    seen.insert(cell.slug.as_ref().to_owned());
+                    chosen.push(cell);
+                }
+            }
+            // This target was explicitly named too, but its prerequisite role must not require
+            // the consumer's cell/axis selector to match it. Other explicitly requested targets
+            // still validate the selector, so unrelated typos are not hidden.
+            Err(CoreError::NoCellsSelected { .. } | CoreError::UnknownSelectorAxis { .. })
+                if all_enabled => {}
+            Err(error) => return Err(error),
         }
     }
     if all_enabled {

@@ -142,6 +142,87 @@ fn explicitly_requested_prerequisite_unions_selection_without_duplicate_cells() 
 }
 
 #[test]
+fn positional_consumer_cell_and_explicit_prerequisite_union_their_cells() {
+    let output = tailor()
+        .args([
+            "build",
+            "--dry-run",
+            "consumer_stable_amd64_cosi",
+            "foundation",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(
+        scheduled_slugs(&stdout),
+        [
+            "foundation_stable_amd64_cosi",
+            "foundation_edge_amd64_cosi",
+            "prepare_stable_amd64_cosi",
+            "consumer_stable_amd64_cosi"
+        ],
+        "{stdout}"
+    );
+}
+
+#[test]
+fn cell_option_consumer_selection_and_explicit_prerequisite_union_their_cells() {
+    let output = tailor()
+        .args([
+            "build",
+            "--dry-run",
+            "consumer",
+            "foundation",
+            "--cell",
+            "consumer_stable_amd64_cosi",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(
+        scheduled_slugs(&stdout),
+        [
+            "foundation_stable_amd64_cosi",
+            "foundation_edge_amd64_cosi",
+            "prepare_stable_amd64_cosi",
+            "consumer_stable_amd64_cosi"
+        ],
+        "{stdout}"
+    );
+}
+
+#[test]
+fn unrelated_explicit_target_keeps_no_matching_cell_diagnostic() {
+    let output = tailor()
+        .args([
+            "build",
+            "--dry-run",
+            "consumer",
+            "skip-order-only",
+            "--cell",
+            "consumer_stable_amd64_cosi",
+        ])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("no cells match the selection for image `skip-order-only`"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn ordinary_skip_filtering_and_explicit_skip_pins_are_preserved() {
     let bulk = tailor().args(["build", "--dry-run"]).output().unwrap();
     assert!(bulk.status.success());
