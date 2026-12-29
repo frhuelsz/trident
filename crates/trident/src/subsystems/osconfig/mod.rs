@@ -72,11 +72,13 @@ fn mos_config_requires_os_modifier(mos_config: &ManagementOs) -> bool {
 /// Returns whether the hostname should be updated during A/B Update.
 ///
 /// If the OS configuration does not specify a hostname, so long as DISABLE_HOSTNAME_CARRY_OVER flag
-/// is not set to true, we want to carry over the existing machine hostname after updating.
+/// is not set to true, we carry over the existing hostname except on Azure Container Linux.
 fn should_carry_over_hostname(ctx: &EngineContext) -> bool {
-    !ctx.spec
-        .internal_params
-        .get_flag(DISABLE_HOSTNAME_CARRY_OVER)
+    !ctx.host_os_release.get_distro().is_acl()
+        && !ctx
+            .spec
+            .internal_params
+            .get_flag(DISABLE_HOSTNAME_CARRY_OVER)
         && ctx.servicing_type == ServicingType::AbUpdate
 }
 
@@ -96,9 +98,16 @@ fn runtime_update_sufficient(ctx: &EngineContext) -> bool {
         && old_os.selinux == new_os.selinux
 }
 
+#[cfg(test)]
+type ModifierDispatch = fn(&OSModifierConfig) -> Result<(), anyhow::Error>;
+
 #[derive(Default, Debug)]
 pub struct OsConfigSubsystem {
     prev_hostname: Option<String>,
+    #[cfg(test)]
+    hostname_reader: Option<fn() -> std::io::Result<String>>,
+    #[cfg(test)]
+    modifier_dispatch: Option<ModifierDispatch>,
 }
 impl Subsystem for OsConfigSubsystem {
     fn name(&self) -> &'static str {
@@ -145,8 +154,14 @@ impl Subsystem for OsConfigSubsystem {
 
             // Save the current hostname to carry forward into the updated volume.
             if should_carry_over_hostname(ctx) {
+                #[cfg(test)]
+                let read_hostname = self
+                    .hostname_reader
+                    .unwrap_or(|| fs::read_to_string(HOSTNAME_PATH));
+                #[cfg(not(test))]
+                let read_hostname = || fs::read_to_string(HOSTNAME_PATH);
                 self.prev_hostname = Some(
-                    fs::read_to_string(HOSTNAME_PATH)
+                    read_hostname()
                         .structured(ServicingError::ReadHostname {
                             path: HOSTNAME_PATH.into(),
                         })?
@@ -255,6 +270,11 @@ impl OsConfigSubsystem {
         if ctx.is_uki()? && ctx.spec.os.selinux.mode.is_some() {
             debug!("Updating SELinux config");
             os_modifier_config.selinux = Some(ctx.spec.os.selinux.clone());
+        }
+
+        #[cfg(test)]
+        if let Some(dispatch) = self.modifier_dispatch {
+            return dispatch(&os_modifier_config).structured(ServicingError::RunOsModifier);
         }
 
         os_modifier_config
@@ -375,8 +395,9 @@ impl Subsystem for MosConfigSubsystem {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::{cell::Cell, fs, path::PathBuf};
 
+    use osutils::{osmodifier::OSModifierConfig, osrelease::OsRelease};
     use trident_api::{
         config::{
             Extension, HostConfiguration, KernelCommandLine, ManagementOs, Module, Os, Password,
@@ -387,7 +408,146 @@ mod tests {
     };
     use url::Url;
 
-    use crate::engine::EngineContext;
+    use crate::engine::{EngineContext, Subsystem};
+
+    thread_local! {
+        static DISPATCH_COUNT: Cell<usize> = const { Cell::new(0) };
+    }
+
+    fn unexpected_hostname_read() -> std::io::Result<String> {
+        panic!("ACL must not read the previous hostname")
+    }
+
+    fn read_test_hostname() -> std::io::Result<String> {
+        Ok(" carried-hostname\n".into())
+    }
+
+    fn dispatch_without_hostname(config: &OSModifierConfig) -> Result<(), anyhow::Error> {
+        assert_eq!(config.hostname, None);
+        assert_eq!(
+            config
+                .kernel_command_line
+                .as_ref()
+                .unwrap()
+                .extra_command_line,
+            ["example=1"]
+        );
+        DISPATCH_COUNT.with(|count| count.set(count.get() + 1));
+        Ok(())
+    }
+
+    fn dispatch_explicit_hostname(config: &OSModifierConfig) -> Result<(), anyhow::Error> {
+        assert_eq!(config.hostname.as_deref(), Some("explicit-hostname"));
+        DISPATCH_COUNT.with(|count| count.set(count.get() + 1));
+        Ok(())
+    }
+
+    fn dispatch_carried_hostname(config: &OSModifierConfig) -> Result<(), anyhow::Error> {
+        assert_eq!(config.hostname.as_deref(), Some("carried-hostname"));
+        DISPATCH_COUNT.with(|count| count.set(count.get() + 1));
+        Ok(())
+    }
+
+    fn acl_release() -> OsRelease {
+        OsRelease {
+            id: Some("azurelinux".into()),
+            variant_id: Some("azurecontainerlinux".into()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn test_hostname_carry_over_policy() {
+        use super::should_carry_over_hostname;
+
+        for servicing_type in [
+            ServicingType::NoActiveServicing,
+            ServicingType::CleanInstall,
+            ServicingType::AbUpdate,
+            ServicingType::RuntimeUpdate,
+            ServicingType::ManualRollbackAb,
+            ServicingType::ManualRollbackRuntime,
+        ] {
+            for disabled in [false, true] {
+                let mut ctx = EngineContext {
+                    servicing_type,
+                    host_os_release: acl_release(),
+                    ..Default::default()
+                };
+                ctx.spec.internal_params =
+                    serde_yaml::from_str(&format!("disableHostnameCarryOver: {disabled}")).unwrap();
+                assert!(
+                    !should_carry_over_hostname(&ctx),
+                    "{servicing_type:?}, {disabled}"
+                );
+                ctx.host_os_release = OsRelease::default();
+                assert_eq!(
+                    should_carry_over_hostname(&ctx),
+                    servicing_type == ServicingType::AbUpdate && !disabled,
+                    "{servicing_type:?}, {disabled}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_acl_hostname_boundaries() {
+        use super::{os_changes_required, OsConfigSubsystem};
+
+        let mut ctx = EngineContext {
+            servicing_type: ServicingType::AbUpdate,
+            host_os_release: acl_release(),
+            is_uki: Some(false),
+            ..Default::default()
+        };
+        let mount_root = tempfile::tempdir().unwrap();
+        fs::create_dir(mount_root.path().join("etc")).unwrap();
+        let mut subsystem = OsConfigSubsystem {
+            hostname_reader: Some(unexpected_hostname_read),
+            ..Default::default()
+        };
+        DISPATCH_COUNT.with(|count| count.set(0));
+        assert!(!os_changes_required(&ctx));
+        ctx.spec
+            .os
+            .kernel_command_line
+            .extra_command_line
+            .push("example=1".into());
+        assert!(os_changes_required(&ctx));
+        subsystem.provision(&ctx, mount_root.path()).unwrap();
+        assert_eq!(
+            fs::read(mount_root.path().join("etc/machine-id")).unwrap(),
+            fs::read("/etc/machine-id").unwrap()
+        );
+        assert_eq!(subsystem.prev_hostname, None);
+        fs::remove_file(mount_root.path().join("etc/machine-id")).unwrap();
+
+        // Even a stale previous hostname must not be sent to OS Modifier on ACL.
+        subsystem.prev_hostname = Some("old-hostname".into());
+        subsystem.modifier_dispatch = Some(dispatch_without_hostname);
+        subsystem.configure(&ctx).unwrap();
+        DISPATCH_COUNT.with(|count| assert_eq!(count.get(), 1));
+
+        subsystem.prev_hostname = None;
+        ctx.spec.os.kernel_command_line.extra_command_line.clear();
+        ctx.spec.os.hostname = Some("explicit-hostname".into());
+        subsystem.provision(&ctx, mount_root.path()).unwrap();
+        assert_eq!(subsystem.prev_hostname, None);
+        fs::remove_file(mount_root.path().join("etc/machine-id")).unwrap();
+        assert!(os_changes_required(&ctx));
+        subsystem.modifier_dispatch = Some(dispatch_explicit_hostname);
+        subsystem.configure(&ctx).unwrap();
+        DISPATCH_COUNT.with(|count| assert_eq!(count.get(), 2));
+
+        ctx.host_os_release = OsRelease::default();
+        ctx.spec.os.hostname = None;
+        subsystem.hostname_reader = Some(read_test_hostname);
+        subsystem.provision(&ctx, mount_root.path()).unwrap();
+        assert_eq!(subsystem.prev_hostname.as_deref(), Some("carried-hostname"));
+        subsystem.modifier_dispatch = Some(dispatch_carried_hostname);
+        subsystem.configure(&ctx).unwrap();
+        DISPATCH_COUNT.with(|count| assert_eq!(count.get(), 3));
+    }
 
     #[test]
     fn test_os_changes_required_reboot() {
@@ -713,17 +873,34 @@ mod functional_test {
 
     #[functional_test(feature = "helpers")]
     fn test_os_config_configure_hostname_ab_update() {
+        check_hostname_ab_update(false);
+    }
+
+    #[functional_test(feature = "helpers")]
+    fn test_os_config_configure_explicit_hostname_acl_ab_update() {
+        check_hostname_ab_update(true);
+    }
+
+    #[cfg(test)]
+    fn check_hostname_ab_update(acl: bool) {
         // Get current system hostname
         let prev_hostname = fs::read_to_string(HOSTNAME_PATH)
             .unwrap()
             .trim()
             .to_string();
 
-        // Create EngineContext with no hostname specified
-        let ctx = EngineContext {
+        let mut ctx = EngineContext {
             servicing_type: ServicingType::AbUpdate,
             is_uki: Some(false),
             ..Default::default()
+        };
+        let expected = if acl {
+            ctx.host_os_release.id = Some("azurelinux".into());
+            ctx.host_os_release.variant_id = Some("azurecontainerlinux".into());
+            ctx.spec.os.hostname = Some("explicit-hostname".into());
+            "explicit-hostname"
+        } else {
+            "carry-over-hostname"
         };
         assert!(os_changes_required(&ctx));
 
@@ -737,13 +914,14 @@ mod functional_test {
         // Configure OsConfig subsystem and set prev_hostname parameter
         let mut os_config_subsystem = OsConfigSubsystem {
             prev_hostname: Some("carry-over-hostname".into()),
+            ..Default::default()
         };
         let _ = os_config_subsystem.configure(&ctx);
 
         // Check that hostname has updated
         assert_eq!(
             fs::read_to_string(Path::new("/etc/hostname")).unwrap(),
-            "carry-over-hostname"
+            expected
         );
 
         // Clean up and revert to previous hostname

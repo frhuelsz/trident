@@ -92,6 +92,9 @@ pub struct EngineContext {
     /// The OS image that Trident is using to service the host.
     pub image: Option<OsImage>,
 
+    /// OS release of the running host, distinct from the servicing image.
+    pub host_os_release: OsRelease,
+
     /// The storage graph representing the storage configuration of the host.
     pub storage_graph: StorageGraph,
 
@@ -119,6 +122,7 @@ impl Default for EngineContext {
             disk_uuids: Default::default(),
             install_index: Default::default(),
             image: Default::default(),
+            host_os_release: Default::default(),
             storage_graph: Default::default(),
             filesystems: Default::default(),
             is_uki: Default::default(),
@@ -152,6 +156,8 @@ impl EngineContext {
             disk_uuids: params.disk_uuids,
             install_index: params.install_index,
             image: params.image,
+            host_os_release: OsRelease::read()
+                .structured(InternalError::Internal("Failed to read host OS release"))?,
             storage_graph: graph,
             filesystems: Vec::new(),
             is_uki: params.is_uki,
@@ -454,6 +460,54 @@ mod tests {
         MountOptions, MountPoint, Partition, PartitionSize, PartitionType, Raid, RaidLevel,
         SoftwareRaidArray, Storage, VerityDevice,
     };
+
+    #[test]
+    fn test_host_os_release() {
+        assert_eq!(
+            EngineContext::default().host_os_release,
+            OsRelease::default()
+        );
+        let spec = HostConfiguration {
+            storage: Storage {
+                disks: vec![Disk {
+                    id: "os".into(),
+                    device: "/dev/sda".into(),
+                    partitions: vec![Partition {
+                        id: "esp".into(),
+                        size: 4096.into(),
+                        partition_type: PartitionType::Esp,
+                        uuid: None,
+                        label: None,
+                    }],
+                    ..Default::default()
+                }],
+                filesystems: vec![FileSystem {
+                    device_id: Some("esp".into()),
+                    source: FileSystemSource::Image,
+                    mount_point: Some(MountPoint {
+                        path: "/boot/efi".into(),
+                        options: MountOptions::empty(),
+                    }),
+                    is_esp: true,
+                }],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let ctx = EngineContext::new(EngineContextParams {
+            spec,
+            spec_old: Default::default(),
+            servicing_type: ServicingType::AbUpdate,
+            partition_paths: Default::default(),
+            ab_active_volume: None,
+            disk_uuids: Default::default(),
+            install_index: 0,
+            image: None,
+            is_uki: None,
+        })
+        .unwrap();
+        assert_eq!(ctx.host_os_release, OsRelease::read().unwrap());
+    }
 
     #[test]
     fn test_get_root_block_device_path() {
