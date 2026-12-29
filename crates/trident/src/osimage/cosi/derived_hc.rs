@@ -242,7 +242,7 @@ mod tests {
                 },
                 Cosi, KnownMetadataVersion,
             },
-            OsImageFileSystemType,
+            OsImage, OsImageFileSystemType, OsImageInner,
         },
     };
 
@@ -317,6 +317,30 @@ mod tests {
             reader: FileReader::Buffer(Cursor::new(Vec::<u8>::new())),
             entries: CosiEntries::default(),
         }
+    }
+
+    #[test]
+    fn os_image_exposes_cosi_os_release() {
+        let expected = OsRelease {
+            id: Some("cosi-test-os".into()),
+            name: Some("COSI test image".into()),
+            version_id: Some("9.8".into()),
+            ..Default::default()
+        };
+        let metadata = CosiMetadata {
+            version: KnownMetadataVersion::V1_2.as_version(),
+            os_arch: SystemArchitecture::Amd64,
+            os_release: expected.clone(),
+            images: Vec::new(),
+            os_packages: None,
+            id: None,
+            bootloader: None,
+            disk: None,
+            compression: None,
+        };
+        let image = OsImage(OsImageInner::Cosi(create_test_cosi(metadata, None)));
+
+        assert_eq!(image.os_release(), &expected);
     }
 
     /// Creates a sample ImageFile with the given path.

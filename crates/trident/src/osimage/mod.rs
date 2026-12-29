@@ -9,6 +9,7 @@ use std::{
 use anyhow::Error;
 use gpt::{DiskDevice, GptDisk};
 use log::{debug, info};
+use osutils::osrelease::OsRelease;
 use serde::{Deserialize, Serialize};
 use url::Url;
 use uuid::Uuid;
@@ -57,6 +58,16 @@ enum OsImageInner {
 }
 
 impl OsImage {
+    /// Returns the OS release metadata carried by the image.
+    #[allow(dead_code)] // Retained as a crate-visible image API for OS detection consumers.
+    pub(crate) fn os_release(&self) -> &OsRelease {
+        match &self.0 {
+            OsImageInner::Cosi(cosi) => &cosi.metadata.os_release,
+            #[cfg(test)]
+            OsImageInner::Mock(mock) => &mock.os_release,
+        }
+    }
+
     pub(crate) fn cosi(source: &config::OsImage, timeout: Duration) -> Result<Self, Error> {
         Ok(Self(OsImageInner::Cosi(Cosi::new(source, timeout)?)))
     }
@@ -423,8 +434,6 @@ mod tests {
 
     use std::collections::HashSet;
 
-    use osutils::osrelease::OsRelease;
-
     use mock::MockImage;
     use uuid::Uuid;
 
@@ -477,6 +486,7 @@ mod tests {
 
         assert_eq!(mock.source(), &source_url);
         assert_eq!(mock.architecture(), arch);
+        assert_eq!(mock.os_release(), &os_release);
 
         assert_eq!(
             mock.available_mount_points().collect::<HashSet<&Path>>(),
