@@ -8,7 +8,10 @@ use anyhow::{bail, Context, Error};
 use filesystem::FileSystemData;
 use log::{debug, trace};
 
-use osutils::osrelease::{Distro, OsRelease};
+use osutils::{
+    container,
+    osrelease::{Distro, OsRelease},
+};
 use trident_api::{
     config::{HostConfiguration, Partition, VerityDevice},
     constants::{
@@ -29,6 +32,34 @@ use crate::{
     STREAM_SLOW_SPEED_REPORTING_INTERVAL_SECONDS_DEFAULT,
     STREAM_SLOW_SPEED_REPORTING_THRESHOLD_MBPS_DEFAULT,
 };
+
+#[cfg(test)]
+std::thread_local! {
+    static TEST_CONTAINER_HOST_ROOT: std::cell::RefCell<Option<(bool, PathBuf)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn is_running_in_container() -> Result<bool, TridentError> {
+    #[cfg(test)]
+    if let Some(is_container) =
+        TEST_CONTAINER_HOST_ROOT.with(|fixture| fixture.borrow().as_ref().map(|(value, _)| *value))
+    {
+        return Ok(is_container);
+    }
+
+    container::is_running_in_container()
+}
+
+fn get_host_root_path() -> Result<PathBuf, TridentError> {
+    #[cfg(test)]
+    if let Some(host_root) = TEST_CONTAINER_HOST_ROOT
+        .with(|fixture| fixture.borrow().as_ref().map(|(_, path)| path.clone()))
+    {
+        return Ok(host_root);
+    }
+
+    container::get_host_root_path()
+}
 
 #[allow(dead_code)]
 pub mod filesystem;
@@ -160,9 +191,8 @@ impl EngineContext {
                 )))?
                 .to_path_buf();
 
-        let os_release = OsRelease::read().structured(InternalError::Internal(
-            "Failed to read OS release information",
-        ))?;
+        let os_release =
+            read_host_os_release(is_running_in_container, get_host_root_path, OsRelease::read)?;
         let bootloader = params.image.as_ref().and_then(OsImage::bootloader);
         Ok(Self {
             spec: params.spec,
@@ -467,6 +497,21 @@ impl EngineContext {
     }
 }
 
+fn read_host_os_release(
+    is_container: impl FnOnce() -> Result<bool, TridentError>,
+    host_root_path: impl FnOnce() -> Result<PathBuf, TridentError>,
+    read_local: impl FnOnce() -> Result<OsRelease, Error>,
+) -> Result<OsRelease, TridentError> {
+    let os_release = if is_container()? {
+        OsRelease::read_root(host_root_path()?)
+    } else {
+        read_local()
+    };
+    os_release.structured(InternalError::Internal(
+        "Failed to read OS release information",
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -477,12 +522,92 @@ mod tests {
     use maplit::btreemap;
 
     use osutils::testutils::repart::TEST_DISK_DEVICE_PATH;
+    use tempfile::tempdir;
 
     use trident_api::config::{
         self, AbUpdate, AbVolumePair, Disk, FileSystem, FileSystemSource, HostConfiguration,
         MountOptions, MountPoint, Partition, PartitionSize, PartitionType, Raid, RaidLevel,
         SoftwareRaidArray, Storage, VerityDevice,
     };
+
+    struct TestContainerHostRootGuard;
+
+    impl Drop for TestContainerHostRootGuard {
+        fn drop(&mut self) {
+            TEST_CONTAINER_HOST_ROOT.with(|fixture| *fixture.borrow_mut() = None);
+        }
+    }
+
+    #[test]
+    fn test_new_reads_container_host_os_release_from_host_root() {
+        let host_root = tempdir().unwrap();
+        std::fs::create_dir(host_root.path().join("etc")).unwrap();
+        let local_os_release = OsRelease::read().unwrap();
+        let (host_os_release_contents, expected_host_distro) =
+            if local_os_release.get_distro() == Distro::AzureContainerLinux {
+                ("ID=ubuntu\n", Distro::Ubuntu)
+            } else {
+                (
+                    "ID=azurelinux\nVARIANT_ID=azurecontainerlinux\n",
+                    Distro::AzureContainerLinux,
+                )
+            };
+        std::fs::write(
+            host_root.path().join("etc/os-release"),
+            host_os_release_contents,
+        )
+        .unwrap();
+        TEST_CONTAINER_HOST_ROOT.with(|fixture| {
+            *fixture.borrow_mut() = Some((true, host_root.path().to_path_buf()));
+        });
+        let _override_guard = TestContainerHostRootGuard;
+
+        let params = EngineContextParams {
+            spec: HostConfiguration {
+                storage: Storage {
+                    disks: vec![Disk {
+                        id: "os".to_owned(),
+                        device: PathBuf::from("/dev/test"),
+                        partitions: vec![Partition {
+                            id: "esp".to_owned(),
+                            partition_type: PartitionType::Esp,
+                            size: 4096.into(),
+                            uuid: None,
+                            label: None,
+                        }],
+                        ..Default::default()
+                    }],
+                    filesystems: vec![FileSystem {
+                        device_id: Some("esp".to_owned()),
+                        source: FileSystemSource::Image,
+                        mount_point: Some(MountPoint {
+                            path: PathBuf::from("/boot/efi"),
+                            options: MountOptions::empty(),
+                        }),
+                        is_esp: true,
+                    }],
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            spec_old: HostConfiguration::default(),
+            servicing_type: ServicingType::NoActiveServicing,
+            is_stream_image: false,
+            partition_paths: BTreeMap::new(),
+            ab_active_volume: None,
+            disk_uuids: HashMap::new(),
+            install_index: 0,
+            image: None,
+            is_uki: None,
+        };
+
+        let ctx = EngineContext::new(params).unwrap();
+        assert_eq!(ctx.host_os_release.get_distro(), expected_host_distro);
+        assert_ne!(
+            ctx.host_os_release.get_distro(),
+            local_os_release.get_distro()
+        );
+    }
 
     #[test]
     fn test_get_root_block_device_path() {
