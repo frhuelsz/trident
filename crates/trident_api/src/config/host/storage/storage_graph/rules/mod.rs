@@ -536,28 +536,6 @@ impl PartitionType {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn usr_verity_signature_has_no_mountpoints_or_verity_role() {
-        let partition_type = PartitionType::UsrVeritySig;
-
-        assert_eq!(partition_type.valid_mountpoints(), AllowBlockList::None);
-        assert_eq!(partition_type.to_verity(), None);
-
-        assert!(!SpecialReferenceKind::VerityDataDevice
-            .allowed_partition_types()
-            .unwrap()
-            .contains(partition_type));
-        assert!(!SpecialReferenceKind::VerityHashDevice
-            .allowed_partition_types()
-            .unwrap()
-            .contains(partition_type));
-    }
-}
-
 impl BlkDevReferrerKind {
     /// Returns the valid RAID levels for a given referrer kind.
     ///
@@ -610,5 +588,27 @@ impl BlkDevReferrerKind {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn usr_verity_signature_has_no_mountpoints_or_verity_role() {
+        let partition_type = PartitionType::UsrVeritySig;
+
+        assert_eq!(partition_type.valid_mountpoints(), AllowBlockList::None);
+        assert_eq!(partition_type.to_verity(), None);
+
+        assert!(!SpecialReferenceKind::VerityDataDevice
+            .allowed_partition_types()
+            .unwrap()
+            .contains(partition_type));
+        assert!(!SpecialReferenceKind::VerityHashDevice
+            .allowed_partition_types()
+            .unwrap()
+            .contains(partition_type));
     }
 }
