@@ -378,3 +378,4 @@ vendor/
 # Staged Go helper inputs for Tailor.
 /tests/images/tailor/common/files/rcp-agent
 /tests/images/tailor/common/files/rcp-agent.service
+/.factory-work/
