@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
 };
 
@@ -52,6 +52,63 @@ impl TabFile {
     pub fn write(&self, tab_file_path: impl AsRef<Path>) -> Result<(), Error> {
         std::fs::write(tab_file_path.as_ref(), self.render().as_bytes())
             .with_context(|| format!("Failed to write new {}", tab_file_path.as_ref().display()))
+    }
+
+    /// Merge this tab file's entries with the existing contents of an fstab file.
+    pub fn merge_with_existing(&self, existing: &str) -> String {
+        let mount_points: HashSet<PathBuf> = self
+            .entries
+            .iter()
+            .filter_map(|entry| match &entry.mount_point {
+                TabMountPoint::Path(path) => Some(path.clone()),
+                TabMountPoint::None => None,
+            })
+            .collect();
+
+        let mut merged = String::new();
+        for line in existing.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                merged.push_str(line);
+                merged.push('\n');
+                continue;
+            }
+
+            let mut fields = trimmed.split_whitespace();
+            let _device = fields.next();
+            let Some(mount_point) = fields.next() else {
+                log::warn!("Preserving malformed fstab line without a mount point: {line:?}");
+                merged.push_str(line);
+                merged.push('\n');
+                continue;
+            };
+
+            if mount_points.contains(Path::new(mount_point)) {
+                merged.push_str("# ");
+                merged.push_str(line);
+                merged.push_str(" # Entry replaced by Trident\n");
+            } else {
+                merged.push_str(line);
+                merged.push('\n');
+            }
+        }
+
+        if !merged.is_empty() {
+            merged.push('\n');
+        }
+        merged.push_str("# Entries below were created by Trident:\n");
+        merged.push_str(&self.render());
+        merged
+    }
+
+    /// Merge this tab file with the existing file at `tab_file_path` and write it back.
+    pub fn merge_and_write(&self, tab_file_path: impl AsRef<Path>) -> Result<(), Error> {
+        let tab_file_path = tab_file_path.as_ref();
+        let existing =
+            std::fs::read_to_string(tab_file_path).context("Failed to read existing fstab file")?;
+        let merged = self.merge_with_existing(&existing);
+        std::fs::write(tab_file_path, merged.as_bytes())
+            .with_context(|| format!("Failed to write merged {}", tab_file_path.display()))
     }
 
     /// Render this tab file as a string.
@@ -389,5 +446,136 @@ mod tests {
         // one entry is malformed
         let input = r#"{"filesystems": [{"source":"foo","target":"bar"},{"sourcssse":"foo2","target":"bar"},{"source":"foo2","target":"bar"}]}"#;
         assert!(super::parse_findmnt_output(input).is_err());
+    }
+
+    #[test]
+    fn test_merge_with_existing_request_example() {
+        let tab_file = TabFile {
+            entries: vec![
+                TabFileEntry::new_path("/dev/new", "/data", TabFileSystemType::Auto),
+                TabFileEntry::new_path("/dev/new2", "/other", TabFileSystemType::Auto),
+                TabFileEntry::new_tmpfs("/tmpfs"),
+                TabFileEntry::new_swap("/dev/sda"),
+            ],
+        };
+        let existing = "# Header comment\n\
+            /dev/old /data auto defaults 0 2\n\
+            /dev/keep /keep auto defaults 0 2\n\
+            /dev/some /tmpfs tmpfs defaults 0 0\n";
+        let expected = "# Header comment\n\
+            # /dev/old /data auto defaults 0 2 # Entry replaced by Trident\n\
+            /dev/keep /keep auto defaults 0 2\n\
+            # /dev/some /tmpfs tmpfs defaults 0 0 # Entry replaced by Trident\n\
+            \n\
+            # Entries below were created by Trident:\n\
+            /dev/new /data auto defaults 0 2\n\
+            /dev/new2 /other auto defaults 0 2\n\
+            tmpfs /tmpfs tmpfs defaults 0 2\n\
+            /dev/sda none swap defaults 0 0\n";
+
+        assert_eq!(tab_file.merge_with_existing(existing), expected);
+    }
+
+    #[test]
+    fn test_merge_preserves_lines_and_comments_exactly() {
+        let tab_file = TabFile {
+            entries: vec![TabFileEntry::new_path(
+                "/dev/new",
+                "/data",
+                TabFileSystemType::Auto,
+            )],
+        };
+        let existing = "  # indented comment  \n\t  \n  # /data is managed outside Trident  \n  /dev/old   /data  auto defaults 0 2  \nmalformed  \n/dev/keep /keep auto defaults 0 2";
+        let expected = "  # indented comment  \n\t  \n  # /data is managed outside Trident  \n#   /dev/old   /data  auto defaults 0 2   # Entry replaced by Trident\nmalformed  \n/dev/keep /keep auto defaults 0 2\n\n# Entries below were created by Trident:\n/dev/new /data auto defaults 0 2\n";
+
+        assert_eq!(tab_file.merge_with_existing(existing), expected);
+    }
+
+    #[test]
+    fn test_merge_conflicts_with_disabled_path_but_not_none_mount_point() {
+        let tab_file = TabFile {
+            entries: vec![
+                TabFileEntry::new_path("/dev/disabled", "/disabled", TabFileSystemType::Auto)
+                    .with_disabled_reason(Some("not ready")),
+                TabFileEntry::new_swap("/dev/swap"),
+            ],
+        };
+        let existing = "/dev/old /disabled ext4 defaults 0 2\n\
+            /dev/old-swap none swap defaults 0 0\n";
+        let expected = "# /dev/old /disabled ext4 defaults 0 2 # Entry replaced by Trident\n\
+            /dev/old-swap none swap defaults 0 0\n\
+            \n\
+            # Entries below were created by Trident:\n\
+            # not ready\n\
+            # /dev/disabled /disabled auto defaults 0 2\n\
+            /dev/swap none swap defaults 0 0\n";
+
+        assert_eq!(tab_file.merge_with_existing(existing), expected);
+    }
+
+    #[test]
+    fn test_merge_empty_existing_and_rendered_suffix() {
+        let tab_file = TabFile {
+            entries: vec![
+                TabFileEntry::new_path("/dev/root", "/", TabFileSystemType::Auto),
+                TabFileEntry::new_path("/dev/disabled", "/disabled", TabFileSystemType::Auto)
+                    .with_disabled_reason(Some("not ready")),
+                TabFileEntry::new_tmpfs("/tmpfs"),
+                TabFileEntry::new_overlay("/overlay"),
+                TabFileEntry::new_swap("/dev/swap"),
+            ],
+        };
+        let merged = tab_file.merge_with_existing("");
+
+        assert_eq!(
+            merged,
+            format!(
+                "# Entries below were created by Trident:\n{}",
+                tab_file.render()
+            )
+        );
+        assert!(!merged.starts_with('\n'));
+        assert!(merged.ends_with(&tab_file.render()));
+    }
+
+    #[test]
+    fn test_merge_and_write_matches_merge_with_existing() {
+        let tab_file = TabFile {
+            entries: vec![TabFileEntry::new_path(
+                "/dev/new",
+                "/data",
+                TabFileSystemType::Auto,
+            )],
+        };
+        let existing = "/dev/old /data auto defaults 0 2\n/dev/keep /keep auto defaults 0 2\n";
+        let mut file = NamedTempFile::new().unwrap();
+        file.write_all(existing.as_bytes()).unwrap();
+
+        tab_file.merge_and_write(file.path()).unwrap();
+
+        let written = std::fs::read_to_string(file.path()).unwrap();
+        assert_eq!(written, tab_file.merge_with_existing(existing));
+    }
+
+    #[test]
+    fn test_merge_and_write_missing_file_context() {
+        let directory = tempfile::tempdir().unwrap();
+        let missing_path = directory.path().join("missing-fstab");
+        let tab_file = TabFile::default();
+
+        let error = tab_file.merge_and_write(&missing_path).unwrap_err();
+
+        assert_eq!(error.to_string(), "Failed to read existing fstab file");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_merge_and_write_read_only_proc_file_context() {
+        let _existing = std::fs::read_to_string("/proc/version").unwrap();
+        let tab_file = TabFile::default();
+
+        let error = tab_file.merge_and_write("/proc/version").unwrap_err();
+
+        assert_eq!(error.to_string(), "Failed to write merged /proc/version");
     }
 }
