@@ -38,14 +38,20 @@ Within Rust, `make test` also stops at the first failing command. If the workspa
 run the unreached client check separately:
 `cargo test --locked -p trident-client --all-features --no-fail-fast`.
 
+For Tailor changes, prefer `scripts/cloud-agent/validate.sh tailor`; it uses the pinned Tailor
+toolchain and isolated workspace procedure. Use real CLI fixture tests for resolver or selector
+changes; direct smoke checks do not replace committed regressions.
+For `tailor explain` positionals that can be an image name or exact cell slug, preserve existing
+`-s/--select` and `--cell` behavior while treating the positional slug as an explicit slug selector
+(like `--cell`) so skipped cells are retained. Do not append the positional slug to `--cell` or
+change build's intentional OR behavior. For acceptance-level coverage, assert complete `cell  `
+header lists for matching, mismatching, and conflicting selectors, including matching
+`-s/--select` alone and in option combinations.
+
 Baseline observations to recheck, not assumed current failures:
 - Storage tests in `crates/trident/src/subsystems/storage/mod.rs` use a fixture disk path
   that may not exist on a runner. Missing it caused two tests to fail at base `8f3b28e`;
   compare the actual error and environment before classifying a failure.
-- At the same base, `TestUefiFallbackScriptMatchesLegacy` failed because the embedded script
-  in `tools/storm/e2e/scenario/uefi_fallback.go` differed from
-  `tests/e2e_tests/helpers/uefi_fallback_validation_script.txt`. This was a source/test
-  failure, not an environment limitation; recheck it on each baseline.
 Do not skip these tests; compare baseline and change results.
 
 ## Rules
