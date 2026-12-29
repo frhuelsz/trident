@@ -686,10 +686,12 @@ mod tests {
             .unwrap()
             .volume_pairs;
         assert_eq!(pairs.len(), 3);
+        assert_eq!(pairs[0].id, "usr-data");
         assert_eq!(
             (pairs[0].volume_a_id.as_str(), pairs[0].volume_b_id.as_str()),
             ("usr-a", "usr-b")
         );
+        assert_eq!(pairs[1].id, "usr-hash");
         assert_eq!(
             (pairs[1].volume_a_id.as_str(), pairs[1].volume_b_id.as_str()),
             ("hash-a", "hash-b")
@@ -697,6 +699,14 @@ mod tests {
         assert_eq!(pairs[2].id, "usr-hash-sig");
         assert_eq!(pairs[2].volume_a_id, "hash-sig-a");
         assert_eq!(pairs[2].volume_b_id, "hash-sig-b");
+
+        assert_eq!(
+            signatures.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            ["hash-sig-a", "hash-sig-b"]
+        );
+        assert!(signatures
+            .iter()
+            .all(|p| p.label.as_deref() == Some(p.id.as_str())));
     }
 
     fn assert_lone_signature(
@@ -709,14 +719,15 @@ mod tests {
         let init_host_status = inner_initial_host_status(&sfdisk, &blkdevice).unwrap();
         init_host_status.spec.validate().unwrap();
 
-        assert_eq!(
-            init_host_status.spec.storage.disks[0]
-                .partitions
-                .iter()
-                .filter(|p| p.id.starts_with("hash-sig-"))
-                .count(),
-            1
-        );
+        let signatures: Vec<_> = init_host_status.spec.storage.disks[0]
+            .partitions
+            .iter()
+            .filter(|p| p.id.starts_with("hash-sig-"))
+            .collect();
+        assert_eq!(signatures.len(), 1);
+        assert_eq!(signatures[0].id, lone_label);
+        assert_eq!(signatures[0].label.as_deref(), Some(lone_label));
+        assert_eq!(signatures[0].partition_type, PartitionType::UsrVeritySig);
         let pairs = &init_host_status
             .spec
             .storage
@@ -724,10 +735,12 @@ mod tests {
             .unwrap()
             .volume_pairs;
         assert_eq!(pairs.len(), 2);
+        assert_eq!(pairs[0].id, "usr-data");
         assert_eq!(
             (pairs[0].volume_a_id.as_str(), pairs[0].volume_b_id.as_str()),
             ("usr-a", "usr-b")
         );
+        assert_eq!(pairs[1].id, "usr-hash");
         assert_eq!(
             (pairs[1].volume_a_id.as_str(), pairs[1].volume_b_id.as_str()),
             ("hash-a", "hash-b")
@@ -833,7 +846,13 @@ mod tests {
                 error.contains("Missing partition labels found on root disk"),
                 "{error}"
             );
-            assert!(error.contains(label), "{error}");
+            let missing_labels = error
+                .strip_prefix("Missing partition labels found on root disk: ")
+                .expect("missing-partition error should include its label list");
+            assert!(
+                missing_labels.contains(&format!("\"{label}\"")),
+                "missing label {label:?} was not named in the missing-label list: {error}"
+            );
         }
     }
 
