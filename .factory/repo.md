@@ -38,9 +38,11 @@ On a standard hosted runner with a cold build cache, `validate.sh all` takes abo
 give it a timeout of at least 25 minutes and the integration run at least twice the baseline.
 The `all` group runs format, Rust, Go, then Tailor and stops on the first failure (`set -e`).
 If it fails, run each validation group it did not reach separately so all groups are covered.
-Within Rust, `make test` also stops at the first failing command. If the workspace tests fail,
-run the unreached client check separately:
-`cargo test --locked -p trident-client --all-features --no-fail-fast`.
+Within Rust, `make test` also stops at the first failing command. Do not run a separate
+`trident-client` follow-up: this repository's root `Cargo.toml` has no `trident-client` workspace
+member, and `cargo test -p trident-client --all-features` fails because Cargo cannot select
+features for a package outside the workspace. If a distinct client package is added to the
+workspace, update this instruction to its verified test command.
 
 Baseline observations to recheck, not assumed current failures:
 - Storage tests in `crates/trident/src/subsystems/storage/mod.rs` use a fixture disk path
