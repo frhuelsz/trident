@@ -523,6 +523,35 @@ mod tests {
         assert!(text.contains("INSTALLING"), "{text}");
     }
 
+    /// Multiline preparation content stays in logs while the rendered heading is one line.
+    #[test]
+    fn multiline_activity_heading_renders_only_its_first_line() {
+        let mut model = Model::new();
+        model.event(Event::Preparing(
+            "Preparing storage\n  Host Configuration:\n    disks: []".into(),
+        ));
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|frame| render(frame, &model)).unwrap();
+
+        let rows = terminal
+            .backend()
+            .buffer()
+            .content
+            .chunks(80)
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+            .collect::<Vec<_>>();
+        let panel_title = rows
+            .iter()
+            .position(|row| row.contains("Activity / logs"))
+            .unwrap();
+        let heading = &rows[panel_title + 1];
+        assert!(heading.contains("Preparing storage"), "{heading}");
+        assert!(!heading.contains("Host Configuration:"), "{heading}");
+        assert!(!heading.contains("disks: []"), "{heading}");
+        assert!(rows.iter().any(|row| row.contains("Host Configuration:")));
+        assert!(rows.iter().any(|row| row.contains("disks: []")));
+    }
+
     /// RPC log severities and the Trident source receive independent colors.
     #[test]
     fn rpc_logs_are_coloured_by_severity() {

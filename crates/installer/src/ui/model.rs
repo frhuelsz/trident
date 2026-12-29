@@ -328,7 +328,7 @@ impl Model {
                 message,
             ),
             Event::Preparing(activity) => {
-                self.activity = activity.clone();
+                self.activity = activity_summary(&activity);
                 self.log(LogSource::Inst, LogLevel::Info, activity)
             }
             Event::Prepared {
@@ -358,7 +358,7 @@ impl Model {
                 ServicingEvent::Log(log) => {
                     let level = log.level;
                     if level == LogLevel::Info {
-                        self.activity = display_text(&log.message);
+                        self.activity = activity_summary(&log.message);
                     }
                     self.log(LogSource::Trident, level, log.message)
                 }
@@ -623,6 +623,15 @@ pub(super) fn display_text(text: &str) -> String {
         .replace('\t', "    ")
 }
 
+/// Sanitizes a progress message and keeps only its first source line for the heading.
+fn activity_summary(message: &str) -> String {
+    display_text(message)
+        .split('\n')
+        .next()
+        .unwrap_or_default()
+        .to_owned()
+}
+
 /// Applies the display filter, treating unknown daemon severities as warnings.
 pub(super) fn log_visible(level: LogLevel, verbosity: LevelFilter) -> bool {
     let level = match level {
@@ -718,6 +727,27 @@ mod tests {
         assert_eq!(model.activity, step);
     }
 
+    /// Multiline preparation summaries use one sanitized line without shortening records.
+    #[test]
+    fn multiline_preparation_keeps_full_log_and_serial_message() {
+        let mut model = Model::new();
+        let message = "Preparing\tstorage\n  Host Configuration:\n    disks: []";
+        let entry = model.event(Event::Preparing(message.into()));
+
+        assert_eq!(model.activity, "Preparing    storage");
+        assert_eq!(
+            entry.message,
+            "Preparing    storage\n  Host Configuration:\n    disks: []"
+        );
+        assert_eq!(model.logs.back().unwrap().message, entry.message);
+        assert_eq!(
+            entry.plain(),
+            "00:00 [INST:INFO] Preparing    storage\n\
+             00:00 [INST:INFO]   Host Configuration:\n\
+             00:00 [INST:INFO]     disks: []"
+        );
+    }
+
     /// Installer logger events retain their own source tag and severity styling.
     #[test]
     fn installer_logger_records_use_inst_source_and_colour() {
@@ -761,6 +791,31 @@ mod tests {
         assert_eq!(entry.source, LogSource::Trident);
         assert_eq!(model.activity, "Preparing storage");
         assert_eq!(entry.plain(), "00:00 [TRIDENT:INFO] Preparing storage");
+    }
+
+    /// Multiline Trident info updates the heading only, preserving every log line.
+    #[test]
+    fn multiline_trident_info_keeps_full_log_and_serial_message() {
+        let mut model = Model::new();
+        let message = "Preparing storage\n  Host Configuration:\n    disks: []";
+        let entry = model.event(Event::Response(ServicingEvent::Log(LogRecord {
+            timestamp: None,
+            level: LogLevel::Info,
+            message: message.into(),
+            module: String::new(),
+            target: String::new(),
+            location: None,
+        })));
+
+        assert_eq!(model.activity, "Preparing storage");
+        assert_eq!(entry.message, message);
+        assert_eq!(model.logs.back().unwrap().message, message);
+        assert_eq!(
+            entry.plain(),
+            "00:00 [TRIDENT:INFO] Preparing storage\n\
+             00:00 [TRIDENT:INFO]   Host Configuration:\n\
+             00:00 [TRIDENT:INFO]     disks: []"
+        );
     }
 
     /// Unknown daemon severities remain identifiable in serial output and visible as warnings.
