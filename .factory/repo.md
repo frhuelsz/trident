@@ -11,6 +11,19 @@ Maintained by `factory-analyst`.
   request descriptions. Read the sections relevant to your role before acting.
 - `AGENTS.md` files, where present in a directory, add local rules for that directory.
 
+## Architecture
+
+- Start subsystem work in the relevant crate rather than adding cross-crate abstractions for one
+  implementation. The osmodifier crate owns GRUB default-file editing; `crates/osmodifier/README.md`
+  is its subsystem overview and `crates/osmodifier/src/default_grub.rs` is the implementation and
+  colocated unit-test location.
+- Preserve existing public types, line/path representations, file I/O, and caller behavior unless
+  the approved spec explicitly changes an interface. Test observable complete line vectors and
+  public entry points, not only isolated string helpers.
+- For shell-style GRUB assignment edits, test exact full-line formatting and exercise the real
+  caller. If replacements can contain shell metacharacters, validate the resulting file with a
+  shell parser and specify any quote-escaping policy in the approved spec.
+
 ## Session limit
 
 ```
@@ -37,6 +50,8 @@ On a standard hosted runner with a cold build cache, `validate.sh all` takes abo
 give it a timeout of at least 25 minutes and the integration run at least twice the baseline.
 The `all` group runs format, Rust, Go, then Tailor and stops on the first failure (`set -e`).
 If it fails, run each validation group it did not reach separately so all groups are covered.
+Record an external-check runtime tool timeout as `unverified (environment)` and do not repeatedly
+retry it in the same runtime. Report the timeout separately from source-validation results.
 Within Rust, `make test` also stops at the first failing command. If the workspace tests fail,
 run the unreached client check separately:
 `cargo test --locked -p trident-client --all-features --no-fail-fast`.
