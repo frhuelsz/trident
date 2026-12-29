@@ -17,8 +17,9 @@ at the end of each factory job, and its changes ride on that job's pull request.
 | `roles/<role>.md` | Optional extra instructions for one role: `supervisor`, `architect`, `coder`, `quality`, `tester` or `analyst`. |
 | `knowledge/<topic>.md` | Durable, verified knowledge that helps the factory work here: subsystem notes, test harness tips, slow or flaky checks, environment limits. |
 
-Job working files are never kept here. They live in `.factory-work/<job>/`, which `.gitignore`
-excludes.
+Job working files are never kept here. They live in `.factory-work/<job>/` and are transient;
+never stage or commit them. Verify that working files are actually ignored before staging other
+changes rather than assuming a directory-level ignore check covers its contents.
 
 ## Publication policy
 

@@ -38,6 +38,15 @@ Within Rust, `make test` also stops at the first failing command. If the workspa
 run the unreached client check separately:
 `cargo test --locked -p trident-client --all-features --no-fail-fast`.
 
+Tailor is a self-contained workspace under `tools/tailor` with its own Rust toolchain
+(`1.98.1`). The root Cargo configuration can be inherited by Cargo commands run inside the
+repository, so run targeted Tailor tests from a temporary copy of `tools/tailor` outside the
+repository, as `validate.sh` does for the full Tailor group. Keep Cargo build output under
+`target/tailor`. For example, from the isolated copy run
+`cargo +1.98.1 test --locked -p tailor --test cli explain`, setting `CARGO_TARGET_DIR` to that
+repository target directory. Adapt the package and test filter to the check needed. Do not run
+targeted Tailor Cargo commands against the in-repository manifest.
+
 Baseline observations to recheck, not assumed current failures:
 - Storage tests in `crates/trident/src/subsystems/storage/mod.rs` use a fixture disk path
   that may not exist on a runner. Missing it caused two tests to fail at base `8f3b28e`;
@@ -50,6 +59,9 @@ Do not skip these tests; compare baseline and change results.
 
 ## Rules
 
+- Before staging, inspect `git status --untracked-files=all` and verify ignore behavior against
+  representative files with `git check-ignore -v`; a directory-only check may not prove its
+  working files are ignored. Never stage or commit `.factory-work/`.
 - Follow the "Pull request descriptions" section of `.github/copilot-instructions.md` for the
   final pull request.
 - Documentation under `docs/` is part of the contract; when behaviour changes, update the
