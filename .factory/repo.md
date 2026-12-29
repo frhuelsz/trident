@@ -27,8 +27,6 @@ final_verification_until: 0.85  # re-verifying committed, reviewed work may stil
 | Rust lint | `make check` |
 | Full source validation (integration test) | `scripts/cloud-agent/validate.sh all` |
 | Validation groups | `scripts/cloud-agent/validate.sh format`, `rust`, `go` or `tailor` |
-| Targeted Tailor tests (task loop) | `cd tools/tailor && cargo +1.98.1 test --locked -p <crate> [--test <target>] [<name>]` |
-| Tailor lint (task loop) | `cd tools/tailor && cargo +1.98.1 fmt --all --check && cargo +1.98.1 clippy --workspace --all-targets --locked -- -D warnings` |
 
 `validate.sh` runs source-only validation that does not need virtual machine images. Tests that
 need images, hardware or the end-to-end environments cannot run in the factory; record the
@@ -41,6 +39,17 @@ Within Rust, `make test` also stops at the first failing command. If the workspa
 run the unreached client check separately:
 `cargo test --locked -p trident-client --all-features --no-fail-fast`.
 
+Validation configuration caveat verified at base revision `11b5fe6`: the script's Go group
+generates `pkg/tridentgrpc/grpc.go`, which is absent; the available Harpoon generator is
+`tools/pkg/harpoon/harpoon.go`. The Tailor group expects `tools/tailor/`, also absent, and setup
+calls `make install-protoc`, for which the Makefile has no target. Consequently, `validate.sh all`
+cannot complete on this revision even if the Rust group passes. Do not mark missing groups as
+passed or silently skip them: run other reachable groups independently, report unavailable groups
+as blocked, and compare the checked-out tree with the script before retrying. The supplemental Go
+test after generating Harpoon bindings fails Go vet at `tools/storm/servicing/tests/update.go:221`
+(`%w` passed to `logrus.Errorf`); do not waive vet or treat that run as a pass. Recheck these facts
+if the validation script or referenced paths change.
+
 Baseline observations to recheck, not assumed current failures:
 - Storage tests in `crates/trident/src/subsystems/storage/mod.rs` use a fixture disk path
   that may not exist on a runner. Missing it caused two tests to fail at base `8f3b28e`;
@@ -50,15 +59,6 @@ Baseline observations to recheck, not assumed current failures:
   `tests/e2e_tests/helpers/uefi_fallback_validation_script.txt`. This was a source/test
   failure, not an environment limitation; recheck it on each baseline.
 Do not skip these tests; compare baseline and change results.
-
-Tailor (`tools/tailor/`) is a separate Cargo workspace with its own pinned toolchain
-(`tools/tailor/rust-toolchain.toml`); root-workspace Cargo commands and `make check` do not cover
-it. A coder or reviewer changing Tailor runs the Tailor lint row above, not only its tests:
-`validate.sh tailor` fails on any fmt or clippy finding. Its CLI integration tests live in
-`tools/tailor/crates/tailor/tests/` and its dry-runs need no container daemon. The workspace
-reports four ignored live-network tests; a pass does not mean they ran. When probing mutations in
-a copy of the workspace, also give the copy its own `CARGO_TARGET_DIR`: a shared target kept
-mutated artifacts after the copy was removed.
 
 ## Rules
 
