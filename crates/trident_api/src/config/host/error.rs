@@ -119,6 +119,12 @@ pub enum HostConfigurationStaticValidationError {
     #[error("Path '{path}' must be absolute")]
     PathNotAbsolute { path: String },
 
+    #[error("Disk '{disk_id}' must specify exactly one of 'device' or 'selector'")]
+    InvalidDiskTarget { disk_id: String },
+
+    #[error("Disk '{disk_id}' uses a selector and cannot adopt partitions")]
+    SelectorWithAdoptedPartitions { disk_id: String },
+
     #[error("Verity device name '{device_name}' is invalid, must be '{expected}'")]
     VerityDeviceNameInvalid {
         device_name: String,

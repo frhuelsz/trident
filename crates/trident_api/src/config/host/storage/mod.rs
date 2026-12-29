@@ -175,6 +175,26 @@ impl Storage {
     ) -> Result<StorageGraph, HostConfigurationStaticValidationError> {
         // Check basic constraints
 
+        // Disk target validation must happen before encryption and graph checks.
+        for disk in &self.disks {
+            let has_device = !disk.device.as_os_str().is_empty();
+            let has_selector = disk.selector.is_some();
+
+            if has_device == has_selector {
+                return Err(HostConfigurationStaticValidationError::InvalidDiskTarget {
+                    disk_id: disk.id.to_string(),
+                });
+            }
+
+            if has_selector && !disk.adopted_partitions.is_empty() {
+                return Err(
+                    HostConfigurationStaticValidationError::SelectorWithAdoptedPartitions {
+                        disk_id: disk.id.to_string(),
+                    },
+                );
+            }
+        }
+
         if let Some(encryption) = &self.encryption {
             encryption.validate()?;
         }
@@ -549,7 +569,7 @@ mod tests {
 
     use self::{
         abupdate::AbVolumePair,
-        disks::PartitionTableType,
+        disks::{DiskSelector, PartitionTableType},
         encryption::EncryptedVolume,
         filesystem::{FileSystemSource, MountOptions, MountPoint},
         filesystem_types::NewFileSystemType,
@@ -774,6 +794,68 @@ mod tests {
         });
 
         storage
+    }
+
+    #[test]
+    fn test_validate_disk_without_target_fails_before_graph() {
+        let storage = Storage {
+            disks: vec![Disk {
+                id: "disk1".to_owned(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        assert_eq!(
+            storage.validate(false).unwrap_err(),
+            HostConfigurationStaticValidationError::InvalidDiskTarget {
+                disk_id: "disk1".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn test_validate_disk_with_device_and_selector_fails() {
+        let storage = Storage {
+            disks: vec![Disk {
+                id: "disk1".to_owned(),
+                device: "/dev/sda".into(),
+                selector: Some(DiskSelector::default()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        assert_eq!(
+            storage.validate(false).unwrap_err(),
+            HostConfigurationStaticValidationError::InvalidDiskTarget {
+                disk_id: "disk1".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn test_validate_selector_disk_with_adoption_fails() {
+        let storage = Storage {
+            disks: vec![Disk {
+                id: "disk1".to_owned(),
+                selector: Some(DiskSelector::default()),
+                adopted_partitions: vec![AdoptedPartition {
+                    id: "adopted".to_owned(),
+                    match_label: Some("data".into()),
+                    match_uuid: None,
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        assert_eq!(
+            storage.validate(false).unwrap_err(),
+            HostConfigurationStaticValidationError::SelectorWithAdoptedPartitions {
+                disk_id: "disk1".into(),
+            }
+        );
     }
 
     /// Test that validates that to_sdrepart_part_type() returns the correct string for each
