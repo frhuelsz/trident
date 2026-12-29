@@ -60,6 +60,11 @@ reports four ignored live-network tests; a pass does not mean they ran. When pro
 a copy of the workspace, also give the copy its own `CARGO_TARGET_DIR`: a shared target kept
 mutated artifacts after the copy was removed.
 
+For sysfs changes, `crates/osutils/src/sysfs.rs` has inline tests using temporary directories
+and path-injectable readers. Run `cargo test -p osutils sysfs::tests`. When a read must
+preserve both I/O error identity and explanatory context, assert both: checking only the error
+type does not detect removal of the context.
+
 ## Rules
 
 - Follow the "Pull request descriptions" section of `.github/copilot-instructions.md` for the
