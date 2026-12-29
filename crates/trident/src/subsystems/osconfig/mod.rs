@@ -7,7 +7,7 @@ use osmodifier::{OSModifierConfig, OsModifierContext};
 use osutils::path;
 use trident_api::{
     config::{ManagementOs, Services, SshMode},
-    constants::internal_params::DISABLE_HOSTNAME_CARRY_OVER,
+    constants::internal_params::{DISABLE_HOSTNAME_CARRY_OVER, DISABLE_MACHINE_ID_CARRY_OVER},
     error::{ReportError, ServicingError, TridentError},
     is_default,
     status::ServicingType,
@@ -83,6 +83,16 @@ fn should_carry_over_hostname(ctx: &EngineContext) -> bool {
         && ctx.servicing_type == ServicingType::AbUpdate
 }
 
+/// Returns whether the machine ID should be carried over during A/B Update.
+fn should_carry_over_machine_id(ctx: &EngineContext) -> bool {
+    ctx.servicing_type == ServicingType::AbUpdate
+        && !ctx.host_os_release.get_distro().is_acl()
+        && !ctx
+            .spec
+            .internal_params
+            .get_flag(DISABLE_MACHINE_ID_CARRY_OVER)
+}
+
 /// Returns whether a Runtime Update is sufficient or if an A/B Update is required.
 fn runtime_update_sufficient(ctx: &EngineContext) -> bool {
     let old_os = &ctx.spec_old.os;
@@ -135,24 +145,24 @@ impl Subsystem for OsConfigSubsystem {
             return Ok(());
         }
 
-        if ctx.servicing_type == ServicingType::AbUpdate {
+        if should_carry_over_machine_id(ctx) {
             // Copy the current machine-id to the target root mount point to
             // preserve machine identity across servicing.
             let dest_machine_id_path = path::join_relative(mount_path, MACHINE_ID_PATH);
             fs::copy(MACHINE_ID_PATH, dest_machine_id_path)
                 .structured(ServicingError::CopyMachineId)?;
+        }
 
-            // Save the current hostname to carry forward into the updated volume.
-            if should_carry_over_hostname(ctx) {
-                self.prev_hostname = Some(
-                    fs::read_to_string(HOSTNAME_PATH)
-                        .structured(ServicingError::ReadHostname {
-                            path: HOSTNAME_PATH.into(),
-                        })?
-                        .trim()
-                        .to_string(),
-                );
-            }
+        // Save the current hostname to carry forward into the updated volume.
+        if should_carry_over_hostname(ctx) {
+            self.prev_hostname = Some(
+                fs::read_to_string(HOSTNAME_PATH)
+                    .structured(ServicingError::ReadHostname {
+                        path: HOSTNAME_PATH.into(),
+                    })?
+                    .trim()
+                    .to_string(),
+            );
         }
 
         Ok(())
@@ -379,7 +389,7 @@ mod tests {
             Extension, HostConfiguration, KernelCommandLine, ManagementOs, Module, Os, Password,
             Selinux, Services, UefiFallbackMode, User,
         },
-        constants::internal_params::DISABLE_HOSTNAME_CARRY_OVER,
+        constants::internal_params::{DISABLE_HOSTNAME_CARRY_OVER, DISABLE_MACHINE_ID_CARRY_OVER},
         primitives::hash::Sha384Hash,
         status::ServicingType,
     };
@@ -682,6 +692,74 @@ mod tests {
         assert!(
             !should_carry_over_hostname(&ctx),
             "Empty AbUpdate context with internal_flag.DISABLE_HOSTNAME_CARRY_OVER should not carry over hostname"
+        );
+    }
+
+    #[test]
+    fn test_should_carry_over_machine_id() {
+        use super::should_carry_over_machine_id;
+
+        let mut ctx = EngineContext::default();
+        assert!(
+            !should_carry_over_machine_id(&ctx),
+            "Default context should not carry over machine ID"
+        );
+
+        ctx.servicing_type = ServicingType::AbUpdate;
+        assert!(
+            should_carry_over_machine_id(&ctx),
+            "AbUpdate context should carry over machine ID"
+        );
+
+        let mut acl_os_release = OsRelease::EMPTY;
+        acl_os_release.id = Some("azurelinux".to_string());
+        acl_os_release.variant_id = Some("azurecontainerlinux".to_string());
+        ctx.host_os_release = acl_os_release;
+        assert!(
+            !should_carry_over_machine_id(&ctx),
+            "ACL AbUpdate context should not carry over machine ID"
+        );
+
+        ctx.host_os_release = OsRelease::EMPTY;
+        ctx.spec
+            .internal_params
+            .set_flag(DISABLE_MACHINE_ID_CARRY_OVER);
+        assert!(
+            !should_carry_over_machine_id(&ctx),
+            "AbUpdate context with DISABLE_MACHINE_ID_CARRY_OVER should not carry over machine ID"
+        );
+    }
+
+    #[test]
+    fn test_osconfig_provision_machine_id_disabled_still_carries_over_hostname() {
+        use std::{fs, path::Path};
+
+        use super::{OsConfigSubsystem, Subsystem};
+
+        let mut ctx = EngineContext {
+            servicing_type: ServicingType::AbUpdate,
+            ..Default::default()
+        };
+        ctx.spec
+            .internal_params
+            .set_flag(DISABLE_MACHINE_ID_CARRY_OVER);
+
+        assert!(super::should_carry_over_hostname(&ctx));
+        assert!(!super::should_carry_over_machine_id(&ctx));
+
+        let expected_hostname = fs::read_to_string(super::HOSTNAME_PATH)
+            .expect("test requires a readable host hostname file")
+            .trim()
+            .to_string();
+        let mut subsystem = OsConfigSubsystem::default();
+
+        subsystem
+            .provision(&ctx, Path::new("/nonexistent/mount"))
+            .expect("disabled machine-ID carry-over must not access the mount path");
+
+        assert_eq!(
+            subsystem.prev_hostname.as_deref(),
+            Some(expected_hostname.as_str())
         );
     }
 
