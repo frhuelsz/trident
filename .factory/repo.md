@@ -16,6 +16,7 @@ Maintained by `factory-analyst`.
 ```
 session_limit_minutes: 59   # Copilot cloud agent session; other runtimes may override
 stop_new_work_at: 0.7       # start no new rework loop or task after this fraction
+final_verification_until: 0.85  # re-verifying committed, reviewed work may still start until here
 ```
 
 ## Build, test and validate
