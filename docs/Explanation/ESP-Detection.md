@@ -211,8 +211,8 @@ available to all boot-related subsystems. This path is used for:
   directory structure.
 - **UEFI fallback** — Boot files are copied to the UEFI fallback path on the
   ESP. See [UEFI Fallback](./UEFI-Fallback.md) for more details.
-- **fstab generation** — The ESP mount point is included in the generated fstab
-  for the target OS.
+- **fstab generation** — For images that generate an fstab, the ESP mount point
+  is included; Azure Container Linux images do not generate one.
 - **Bootloader servicing** — A/B update bootloader management uses the ESP path
   to locate and manage boot entries. See
   [Bootloader Configuration](./Bootloader-Configuration.md) for more details.
