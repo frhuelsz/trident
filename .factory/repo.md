@@ -5,10 +5,8 @@ Maintained by `factory-analyst`.
 
 ## Conventions
 
-- `.github/copilot-instructions.md` is the authoritative guide to this repository's conventions:
-  Rust nits (imports, visibility, error handling, logging, tests, serde types, Cargo hygiene),
-  the crate map, "where does this code go", layering rules, code reuse, review etiquette and pull
-  request descriptions. Read the sections relevant to your role before acting.
+- `.github/copilot-instructions.md` contains PR review guidance. Follow `CONTRIBUTING.md` and
+  the patterns in the relevant source files for repository conventions.
 - `AGENTS.md` files, where present in a directory, add local rules for that directory.
 
 ## Session limit
@@ -28,43 +26,44 @@ final_verification_until: 0.85  # re-verifying committed, reviewed work may stil
 | Rust lint (whole workspace) | `make check` |
 | Full source validation (integration test) | `scripts/cloud-agent/validate.sh all` |
 | Validation groups | `scripts/cloud-agent/validate.sh format`, `rust`, `go` or `tailor` |
-| Targeted Tailor tests (task loop) | `cd tools/tailor && cargo +1.98.1 test --locked -p <crate> [--test <target>] [<name>]` |
-| Tailor lint (task loop) | `cd tools/tailor && cargo +1.98.1 fmt --all --check && cargo +1.98.1 clippy --workspace --all-targets --locked -- -D warnings` |
 
 `validate.sh` runs source-only validation that does not need virtual machine images. Tests that
-need images, hardware or the end-to-end environments cannot run in the factory; record the
+need images, hardware or end-to-end environments may be unavailable; record the
 acceptance criteria that depend on them as `unverified (environment)` with what a human must run.
 On a standard hosted runner with a cold build cache, `validate.sh all` takes about 11 minutes;
 give it a timeout of at least 25 minutes and the integration run at least twice the baseline.
 The `all` group runs format, Rust, Go, then Tailor and stops on the first failure (`set -e`).
 If it fails, run each validation group it did not reach separately so all groups are covered.
 Within Rust, `make test` also stops at the first failing command. If the workspace tests fail,
-run the unreached client check separately:
-`cargo test --locked -p trident-client --all-features --no-fail-fast`.
+inspect `Makefile` for any unreached checks. In this tree `make test` runs only
+`cargo test --all --no-fail-fast`; there is no separate `trident-client` workspace crate.
 
 Baseline observations to recheck, not assumed current failures:
 - Storage tests in `crates/trident/src/subsystems/storage/mod.rs` use a fixture disk path
   that may not exist on a runner. Missing it caused two tests to fail on a hosted runner;
   compare the actual error and environment before classifying a failure.
-- On an earlier base, `TestUefiFallbackScriptMatchesLegacy` failed because the embedded script
-  in `tools/storm/e2e/scenario/uefi_fallback.go` differed from
-  `tests/e2e_tests/helpers/uefi_fallback_validation_script.txt`. This was a source/test
-  failure, not an environment limitation; recheck it on each baseline.
+- Go vet has reported an unsupported wrapping directive in
+  `tools/storm/servicing/tests/update.go`; compare baseline and change output rather than
+  assuming the failure persists or skipping the Go group.
+- `TestUefiFallbackScriptMatchesLegacy` was reported failing on another revision but is absent
+  here. If present on a later revision, classify its baseline result from actual output.
 Do not skip these tests; compare baseline and change results.
 
-Tailor (`tools/tailor/`) is a separate Cargo workspace with its own pinned toolchain
-(`tools/tailor/rust-toolchain.toml`); root-workspace Cargo commands and `make check` do not cover
-it. A coder or reviewer changing Tailor runs the Tailor lint row above, not only its tests:
-`validate.sh tailor` fails on any fmt or clippy finding. Its CLI integration tests live in
-`tools/tailor/crates/tailor/tests/` and its dry-runs need no container daemon. The workspace
-reports four ignored live-network tests; a pass does not mean they ran. When probing mutations in
-a copy of the workspace, also give the copy its own `CARGO_TARGET_DIR`: a shared target kept
-mutated artifacts after the copy was removed.
+`tools/tailor/` is absent in this tree; `validate.sh tailor` reports it not applicable.
+Do not treat that message as a Tailor test pass. If a later revision adds Tailor, inspect that
+revision's toolchain and run its separate workspace formatting, lint and test checks.
+
+The test-impact catalog describes a different source layout: `python3
+.github/skills/factory-tests/select.py check` reports numerous unmatched paths, including Tailor
+and client paths. Treat selections as a starting point, not proof of complete coverage; inspect
+the current tree and selected suite commands. The base and usr-verity Storm suite scripts refer to
+absent Tailor paths. For image preparation see `tests/images/builder/README.md` and
+`tests/images/testimages.py`; for execution see
+`.pipelines/templates/stages/testing_e2e/test_execution_template.yml`. Do not mark the VM suites
+passed without running the corresponding scenarios on a prepared host or in the pipeline.
 
 ## Rules
 
-- Follow the "Pull request descriptions" section of `.github/copilot-instructions.md` for the
-  final pull request.
 - Documentation under `docs/` is part of the contract; when behaviour changes, update the
   documentation in the same change.
 - Do not modify generated API schema or documentation files by hand; regenerate them with

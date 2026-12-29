@@ -11,6 +11,11 @@
 # name is the id and groups are only for browsing. Run `select.py check` after
 # any change.
 #
+# This catalog has unmatched paths in the current tree. In particular, its
+# Tailor-based image build commands and client paths do not apply here. See
+# .factory/repo.md and verify suite commands against the checked-out revision;
+# do not silently drop selected coverage when a command is stale.
+#
 # Conventions used by the suite files:
 # - `run` is executed from the repository root. Multi-line values are shell
 #   scripts: run them line by line and stop at the first failure.

@@ -9,7 +9,9 @@ kind: e2e
 description: >-
   Configuration `base` on the host runtime: clean install from the
   installer ISO, swap, SELinux, then A/B updates and commit. Siblings with
-  the same images: simple (install only).
+  the same images: simple (install only). The run script below refers to
+  Tailor paths absent in this tree; see .factory/repo.md for the image
+  builder and pipeline entry points. The suite remains required.
 run: |
   make bin/trident-rpms.tar.gz bin/storm-trident bin/tailor artifacts/id_rsa
   bin/tailor --manifest tests/images/tailor/tailor.yaml bases download baremetal
