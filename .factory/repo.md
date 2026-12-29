@@ -10,6 +10,12 @@ Maintained by `factory-analyst`.
   the crate map, "where does this code go", layering rules, code reuse, review etiquette and pull
   request descriptions. Read the sections relevant to your role before acting.
 - `AGENTS.md` files, where present in a directory, add local rules for that directory.
+- For factory work, these parts of the guide are mandatory, not advisory: rule 9 (strictest
+  visibility; `trident` items used only inside the crate are not `pub`, and nothing is re-exported
+  from `lib.rs` without a caller outside its module), rule 27 (comments explain why), rule 28
+  (concise code) and the "Code reuse" checklist (`osutils` first). Every new item gets a doc
+  comment, as the `factory-review` code-quality checks require; the guide's "do not request
+  documentation" line governs pull-request review comments, not what the factory writes.
 
 ## Session limit
 

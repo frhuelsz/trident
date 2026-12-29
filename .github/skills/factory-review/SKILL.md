@@ -14,8 +14,32 @@ description: Review and test-adequacy rubric for the software factory. Used by f
 3. **Tests.** Do the tests prove the behaviour, or merely run the code? (See below.)
 4. **Repository conventions.** The repository's own agent and contribution guidance (see
    `.factory/repo.md`): error handling, logging, module layout, naming, documentation.
-5. **Maintainability.** Duplication, dead code, unclear names, missing documentation of
-   non-obvious decisions.
+5. **Code quality.** Reuse, proportionality, visibility and documentation, checked as described
+   below, plus dead code and unclear names.
+
+## Code-quality checks
+
+Do these on every code review, from the diff itself, not from the coder's summary:
+
+- **Duplication.** For each new helper or block of logic, search the codebase for an existing
+  facility that does the same job. A second implementation of existing behaviour is blocking:
+  name the existing facility and require the change to reuse or extend it.
+- **Proportionality.** Compare the diff with what the design planned. Restructuring of existing
+  code the design did not ask for (extracted functions, new closures or generics, reshaped
+  control flow), including restructuring done only for testability, is major: require it reverted
+  or justified in the design. A diff far larger than the problem warrants is major even when
+  each piece looks reasonable; say which parts are not needed.
+- **Visibility.** List every item the diff adds or widens to `pub`, `pub(crate)` or a
+  re-export, and search for its users. Visibility wider than its actual users need is major,
+  unless the item is a documented public interface or has a consumer outside the repository.
+  This includes keeping an item public "for compatibility" when nothing outside the repository
+  uses it.
+- **Documentation.** List every new module, type, function, method and constant. A missing doc
+  comment, or one that only restates the name, is major. Logic a reader would not expect (an
+  ordering requirement, a race being avoided, a security check) without an explaining comment is
+  major. These apply even if the repository's review etiquette tells human reviewers not to ask
+  for documentation: that etiquette is about comment noise on pull requests, not about what the
+  factory delivers.
 
 Follow the repository's own review guidance on what not to comment on. Do not ask for changes
 that are matters of taste.
