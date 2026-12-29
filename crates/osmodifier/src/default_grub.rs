@@ -70,17 +70,24 @@ impl DefaultGrub {
     /// If not, append it.
     pub fn set_variable(&mut self, name: &str, value: &str) {
         let prefix = format!("{name}=");
-        let new_line = format!("{name}=\"{value}\"");
 
         for line in &mut self.lines {
-            if line.trim().starts_with(&prefix) {
-                *line = new_line;
+            let trimmed = line.trim();
+            if trimmed.starts_with(&prefix) {
+                let leading_whitespace = &line[..line.len() - line.trim_start().len()];
+                let existing_value = &trimmed[prefix.len()..];
+                let quote = if existing_value.starts_with('\'') {
+                    '\''
+                } else {
+                    '"'
+                };
+                *line = format!("{leading_whitespace}{name}={quote}{value}{quote}");
                 return;
             }
         }
 
         // Not found — append
-        self.lines.push(new_line);
+        self.lines.push(format!("{name}=\"{value}\""));
     }
 
     /// Update kernel command line args in GRUB_CMDLINE_LINUX.
@@ -204,6 +211,90 @@ mod tests {
 
         grub.set_variable("NEW_VAR", "new_value");
         assert_eq!(grub.get_variable("NEW_VAR"), Some("new_value".to_string()));
+        assert_eq!(grub.lines.last().unwrap(), "NEW_VAR=\"new_value\"");
+    }
+
+    #[test]
+    fn test_set_variable_preserves_existing_formatting() {
+        let cases = [
+            ("GRUB_DEVICE='/dev/sda1'", "GRUB_DEVICE='/dev/sdb1'"),
+            ("  GRUB_TIMEOUT=5", "  GRUB_TIMEOUT=\"0\""),
+            ("\tGRUB_DEVICE=\"/dev/sda1\"", "\tGRUB_DEVICE=\"/dev/sdb1\""),
+            ("    GRUB_DEVICE='/dev/sda1'", "    GRUB_DEVICE='/dev/sdb1'"),
+            ("\u{2003}GRUB_TIMEOUT=5", "\u{2003}GRUB_TIMEOUT=\"0\""),
+        ];
+
+        for (original, expected) in cases {
+            let mut grub = DefaultGrub {
+                lines: vec![original.to_string()],
+                path: PathBuf::from("/etc/default/grub"),
+            };
+
+            let value = if original.contains("GRUB_TIMEOUT") {
+                "0"
+            } else {
+                "/dev/sdb1"
+            };
+            let name = if original.contains("GRUB_TIMEOUT") {
+                "GRUB_TIMEOUT"
+            } else {
+                "GRUB_DEVICE"
+            };
+            grub.set_variable(name, value);
+
+            if original == "GRUB_DEVICE='/dev/sda1'" {
+                assert_eq!(
+                    grub.get_variable("GRUB_DEVICE"),
+                    Some("/dev/sdb1".to_string())
+                );
+            }
+            assert_eq!(grub.lines, vec![expected.to_string()]);
+        }
+    }
+
+    #[test]
+    fn test_get_variable_returns_first_duplicate_for_each_quote_style() {
+        for (first, later, expected) in [
+            (
+                "GRUB_DEVICE='/dev/sda1'",
+                "GRUB_DEVICE='/dev/sdb1'",
+                "/dev/sda1",
+            ),
+            (
+                "GRUB_DEVICE=\"/dev/sda1\"",
+                "GRUB_DEVICE=\"/dev/sdb1\"",
+                "/dev/sda1",
+            ),
+            (
+                "GRUB_DEVICE=/dev/sda1",
+                "GRUB_DEVICE=/dev/sdb1",
+                "/dev/sda1",
+            ),
+        ] {
+            let grub = DefaultGrub {
+                lines: vec![first.to_string(), later.to_string()],
+                path: PathBuf::from("/etc/default/grub"),
+            };
+
+            assert_eq!(grub.get_variable("GRUB_DEVICE"), Some(expected.to_string()));
+            assert_eq!(grub.lines[1], later);
+        }
+    }
+
+    #[test]
+    fn test_set_variable_updates_only_first_duplicate() {
+        let later = "GRUB_DEVICE='/dev/sdb1'";
+        let mut grub = DefaultGrub {
+            lines: vec!["GRUB_DEVICE=\"/dev/sda1\"".to_string(), later.to_string()],
+            path: PathBuf::from("/etc/default/grub"),
+        };
+
+        grub.set_variable("GRUB_DEVICE", "/dev/root");
+
+        assert_eq!(
+            grub.lines,
+            vec!["GRUB_DEVICE=\"/dev/root\"".to_string(), later.to_string()]
+        );
     }
 
     #[test]
@@ -350,7 +441,7 @@ mod tests {
         fs::create_dir_all(&grub_path).unwrap();
         fs::write(
             grub_path.join("grub"),
-            "GRUB_TIMEOUT=5\nGRUB_CMDLINE_LINUX=\"quiet selinux=1\"\n",
+            "  GRUB_TIMEOUT=5\nGRUB_CMDLINE_LINUX=\"quiet selinux=1\"\n",
         )
         .unwrap();
 
@@ -361,10 +452,28 @@ mod tests {
         // Read, modify, write
         let mut grub = DefaultGrub::read(&ctx).unwrap();
         grub.set_variable("GRUB_TIMEOUT", "0");
+        assert_eq!(
+            grub.lines,
+            vec![
+                "  GRUB_TIMEOUT=\"0\"".to_string(),
+                "GRUB_CMDLINE_LINUX=\"quiet selinux=1\"".to_string()
+            ]
+        );
         grub.write().unwrap();
+        assert_eq!(
+            fs::read_to_string(grub_path.join("grub")).unwrap(),
+            "  GRUB_TIMEOUT=\"0\"\nGRUB_CMDLINE_LINUX=\"quiet selinux=1\"\n"
+        );
 
         // Read again and verify
         let grub2 = DefaultGrub::read(&ctx).unwrap();
+        assert_eq!(
+            grub2.lines,
+            vec![
+                "  GRUB_TIMEOUT=\"0\"".to_string(),
+                "GRUB_CMDLINE_LINUX=\"quiet selinux=1\"".to_string()
+            ]
+        );
         assert_eq!(grub2.get_variable("GRUB_TIMEOUT"), Some("0".to_string()));
         assert_eq!(
             grub2.get_variable("GRUB_CMDLINE_LINUX"),
