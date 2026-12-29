@@ -78,6 +78,10 @@ Quality bar:
 
 - **Reuse before writing.** The design lists the existing facilities it reuses and justifies any
   new abstraction. Duplicating an existing helper is a design defect.
+- **Proportional and narrow.** The design is the smallest one that meets the spec. Restructuring
+  existing code needs a reason the change itself supplies (never testability alone). New and
+  moved items have the strictest visibility their callers need; widening, or keeping an unused
+  public item for compatibility, needs a named consumer.
 - **Placement follows the repository's architecture.** New code goes where the repository's
   layering and module rules say it belongs (see `.factory/repo.md`).
 - **Tasks are small and verifiable.** Each task can be implemented and reviewed in one sitting,

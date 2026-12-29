@@ -38,6 +38,13 @@ Write `.factory-work/<job>/design.md` in the format of `factory-spec-design`.
   problems. Cite them with file and line.
 - **Reuse before writing.** Prefer extending an existing facility to adding a parallel one. If
   you add a new abstraction, justify it.
+- **Keep the change proportional.** Plan the smallest change that meets the spec. Do not plan
+  restructuring of existing code unless the change needs it, and never only for testability.
+  Estimate the size of each task (files and rough lines); if the total is far larger than the
+  problem warrants, simplify the design before handing it on.
+- **Plan visibility.** For each new or moved item, state its visibility and the callers that
+  need it. Do not keep or add public items "for compatibility" unless a documented public
+  interface or a consumer outside the repository needs them; check with a search.
 - **Place code where the repository's architecture says it belongs.** Respect layering rules.
 - **Propose refactors** only when they make the change cleaner or remove duplication the change
   would otherwise add, and make them their own task.
