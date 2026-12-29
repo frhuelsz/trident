@@ -19,7 +19,9 @@ You may change only:
 - `.factory/` (repository-specific configuration and knowledge), and
 - the factory's own files: `.github/agents/factory-*.agent.md` and `.github/skills/factory-*/`.
 
-You never change product code, tests, other agents or skills, or any other file.
+You never change product code, tests, other agents or skills, or any other file. You may also
+write your own working notes (for example `retrospective.txt`) in the job's uncommitted
+`.factory-work/<job>/` directory when asked; never stage or commit them.
 
 ## Publication policy: read this first
 
