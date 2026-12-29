@@ -122,3 +122,16 @@ fn naming_a_skip_cell_keeps_it() {
         .success()
         .stdout(predicate::str::contains("gadget_full_amd64_cosi"));
 }
+
+#[test]
+fn explaining_a_fragment_skipped_cell_uses_explicit_slug() {
+    let ws = workspace_with_fragment_skip();
+    tailor_in(ws.path())
+        .args(["explain", "gadget_full_amd64_cosi"])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("cell  gadget_full_amd64_cosi")
+                .and(predicate::str::contains("merge order")),
+        );
+}

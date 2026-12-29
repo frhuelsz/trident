@@ -159,6 +159,7 @@ pub(crate) enum Command {
     /// Show the merge order (the ordered fragment files) for a cell; `--with-config` also prints the
     /// merged IC config.
     Explain {
+        /// Image name or cell slug.
         image: String,
         #[command(flatten)]
         select: SelectArgs,

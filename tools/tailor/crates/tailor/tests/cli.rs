@@ -494,6 +494,118 @@ fn composite_fragment_applies_only_to_its_axis_pair() {
         .stdout(predicate::str::contains("composite-only-pkg").not());
 }
 
+// ───────────────────────────── explain: image and cell-slug positionals ───────────────────────
+
+#[test]
+fn explain_image_positional_retains_axis_selection() {
+    let assert = in_dir("matrix")
+        .args([
+            "explain",
+            "gizmo",
+            "-s",
+            "edition=pro,arch=amd64,channel=stable",
+        ])
+        .assert()
+        .success();
+    let out = String::from_utf8_lossy(&assert.get_output().stdout);
+    assert!(
+        out.contains(
+            "cell  gizmo_pro_amd64_stable_raw   (arch=amd64, channel=stable, edition=pro)"
+        )
+    );
+    assert!(out.contains("merge order (top = base, bottom wins):"));
+    assert_eq!(
+        out.lines()
+            .filter(|line| line.starts_with("cell  "))
+            .count(),
+        1
+    );
+    assert!(!out.contains("gizmo_lite_amd64_stable_cosi"));
+}
+
+#[test]
+fn explain_accepts_a_cell_slug_positional() {
+    let assert = in_dir("matrix")
+        .args(["explain", "gizmo_pro_arm64_edge_raw"])
+        .assert()
+        .success();
+    let out = String::from_utf8_lossy(&assert.get_output().stdout);
+    assert!(
+        out.contains("cell  gizmo_pro_arm64_edge_raw   (arch=arm64, channel=edge, edition=pro)")
+    );
+    assert!(out.contains("merge order (top = base, bottom wins):"));
+    assert_eq!(
+        out.lines()
+            .filter(|line| line.starts_with("cell  "))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn explain_cell_slug_accepts_select_and_with_config() {
+    let assert = in_dir("matrix")
+        .args([
+            "explain",
+            "gizmo_pro_arm64_edge_raw",
+            "--with-config",
+            "-s",
+            "arch=arm64",
+        ])
+        .assert()
+        .success();
+    let out = String::from_utf8_lossy(&assert.get_output().stdout);
+    assert!(out.contains("merge order (top = base, bottom wins):"));
+    assert!(out.contains("boot-edge-aa64"));
+}
+
+#[test]
+fn explain_rejects_an_unknown_positional() {
+    in_dir("matrix")
+        .args(["explain", "not-a-real-slug"])
+        .assert()
+        .failure()
+        .stderr(
+            predicate::str::contains("no matching image or cell slug:")
+                .and(predicate::str::contains("not-a-real-slug")),
+        );
+}
+
+#[test]
+fn explain_cell_slug_rejects_a_different_cell_flag() {
+    in_dir("matrix")
+        .args([
+            "explain",
+            "gizmo_pro_arm64_edge_raw",
+            "--cell",
+            "gizmo_lite_arm64_edge_cosi",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("no cells match"));
+}
+
+#[test]
+fn explain_cell_slug_accepts_a_matching_cell_flag() {
+    let assert = in_dir("matrix")
+        .args([
+            "explain",
+            "gizmo_pro_arm64_edge_raw",
+            "--cell",
+            "gizmo_pro_arm64_edge_raw",
+        ])
+        .assert()
+        .success();
+    let out = String::from_utf8_lossy(&assert.get_output().stdout);
+    assert_eq!(
+        out.lines()
+            .filter(|line| line.starts_with("cell  "))
+            .count(),
+        1
+    );
+    assert!(out.contains("gizmo_pro_arm64_edge_raw"));
+}
+
 // ───────────────────────────── selection: slices, single cells, validation ───────────────────────
 
 #[test]

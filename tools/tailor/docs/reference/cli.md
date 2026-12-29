@@ -92,7 +92,12 @@ JSON entries contain `image`, `slug`, `axes`, and `format`, plus `baseImage` whe
 
 Print one selected cell slug per line. Equivalent to `tailor matrix --format slugs`.
 
-## `tailor explain <image>`
+## `tailor explain <image-or-cell-slug>`
+
+Accept an image name or a complete cell slug. An image positional keeps normal axis and `--cell`
+selection, while a cell-slug positional scopes the explanation to that exact cell. Positional slug
+scoping is combined with `-s/--select`; a `--cell` value must match the positional slug. Fragment-skipped
+cells can be explained by naming their slug directly.
 
 Print the **merge order** for each selected cell: the ordered list of fragment files that merge into it
 (base first, later files win), each annotated with why it applies and any `$include`d libraries. This makes

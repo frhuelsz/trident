@@ -152,7 +152,7 @@ pub(crate) async fn dispatch(cli: Cli) -> Result<(), AppError> {
             image,
             select,
             with_config,
-        } => explain(&workspace, &image, &selector(&select, &[])?, with_config),
+        } => explain(&workspace, &image, &select, with_config),
         Command::Matrix(args) => matrix(
             &workspace,
             &args.images,
@@ -520,14 +520,29 @@ fn stale_exports(
 fn explain(
     workspace: &Workspace,
     name: &str,
-    selector: &Selector,
+    select: &crate::cli::SelectArgs,
     with_config: bool,
 ) -> Result<(), AppError> {
-    let targets = build_targets(workspace, std::slice::from_ref(&name.to_owned()))?;
+    let all_members = all_member_targets(workspace)?;
+    let (image_names, positional_slugs) =
+        classify_build_positionals(std::slice::from_ref(&name.to_owned()), &all_members)?;
+    let targets = build_targets(workspace, &image_names)?;
     let target = targets
         .first()
         .ok_or_else(|| AppError::Message(format!("unknown image `{name}`")))?;
-    let cells = cells_selected(target, selector)?;
+
+    let selector = if let Some(positional_slug) = positional_slugs.first() {
+        if !select.cell.is_empty() && !select.cell.iter().any(|slug| slug == positional_slug) {
+            return Err(CoreError::NoCellsSelected {
+                image: target.name().to_owned(),
+            }
+            .into());
+        }
+        Selector::parse(&select.select, std::slice::from_ref(positional_slug), &[])?
+    } else {
+        selector(select, &[])?
+    };
+    let cells = cells_selected(target, &selector)?;
 
     // One merge plan per axis-cell (outputs don't change fragment selection), in first-seen order.
     let mut seen: BTreeSet<BTreeMap<String, String>> = BTreeSet::new();

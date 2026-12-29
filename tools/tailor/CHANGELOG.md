@@ -9,6 +9,7 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ### Changed
 
+- `tailor explain` now accepts a cell slug as well as an image name; an unknown name reports `no matching image or cell slug`.
 - `tailor lock`, `tailor update`, and `tailor build --locked` are now gated behind
   a new `lock-preview` Cargo feature and are **absent from default builds**.
   Lockfile *enforcement* (`--locked` failing on missing entries or drift) is not
