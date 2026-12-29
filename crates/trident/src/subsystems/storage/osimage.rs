@@ -310,6 +310,15 @@ fn validate_esp(os_image: &OsImage, ctx: &EngineContext) -> Result<(), TridentEr
         return Ok(());
     };
 
+    if esp_img.mount_point.as_path() != ctx.esp_mount_path.as_path() {
+        return Err(TridentError::new(
+            InvalidInputError::EspMountPointMismatch {
+                os_image_esp_mount_point: esp_img.mount_point.display().to_string(),
+                host_config_esp_mount_point: ctx.esp_mount_path.display().to_string(),
+            },
+        ));
+    }
+
     // Ensure there is no verity hash attached
     if esp_img.has_verity() {
         return Err(TridentError::new(InvalidInputError::UnexpectedVerityOnEsp));
@@ -741,6 +750,129 @@ mod tests {
             });
 
         // Expect validation to succeed
+        validate_esp(ctx.image.as_ref().unwrap(), &ctx).unwrap();
+    }
+
+    #[test]
+    fn test_validate_esp_mismatch_image_efi_host_default() {
+        let mut ctx = EngineContext::default().with_image(MockOsImage {
+            source: Url::parse(OSIMAGE_DUMMY_SOURCE).unwrap(),
+            os_arch: SystemArchitecture::Amd64,
+            os_release: OsRelease::default(),
+            images: vec![MockImage {
+                mount_point: PathBuf::from("/efi"),
+                fs_type: OsImageFileSystemType::Vfat,
+                fs_uuid: OsUuid::Uuid(Uuid::new_v4()),
+                part_type: DiscoverablePartitionType::Esp,
+                verity: None,
+            }],
+            is_uki: false,
+            partitioning_info: None,
+        });
+        ctx.esp_mount_path = PathBuf::from("/boot/efi");
+
+        let err = validate_esp(ctx.image.as_ref().unwrap(), &ctx).unwrap_err();
+        assert_eq!(
+            err.kind(),
+            &ErrorKind::InvalidInput(InvalidInputError::EspMountPointMismatch {
+                os_image_esp_mount_point: "/efi".to_string(),
+                host_config_esp_mount_point: "/boot/efi".to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn test_validate_esp_mismatch_image_default_host_efi() {
+        let mut ctx = EngineContext::default().with_image(MockOsImage {
+            source: Url::parse(OSIMAGE_DUMMY_SOURCE).unwrap(),
+            os_arch: SystemArchitecture::Amd64,
+            os_release: OsRelease::default(),
+            images: vec![MockImage {
+                mount_point: PathBuf::from("/boot/efi"),
+                fs_type: OsImageFileSystemType::Vfat,
+                fs_uuid: OsUuid::Uuid(Uuid::new_v4()),
+                part_type: DiscoverablePartitionType::Esp,
+                verity: None,
+            }],
+            is_uki: false,
+            partitioning_info: None,
+        });
+        ctx.esp_mount_path = PathBuf::from("/efi");
+
+        let err = validate_esp(ctx.image.as_ref().unwrap(), &ctx).unwrap_err();
+        assert_eq!(
+            err.kind(),
+            &ErrorKind::InvalidInput(InvalidInputError::EspMountPointMismatch {
+                os_image_esp_mount_point: "/boot/efi".to_string(),
+                host_config_esp_mount_point: "/efi".to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn test_validate_esp_matching_mount_points() {
+        for mount_point in ["/boot/efi", "/efi"] {
+            let mut ctx = EngineContext::default().with_image(MockOsImage {
+                source: Url::parse(OSIMAGE_DUMMY_SOURCE).unwrap(),
+                os_arch: SystemArchitecture::Amd64,
+                os_release: OsRelease::default(),
+                images: vec![MockImage {
+                    mount_point: PathBuf::from(mount_point),
+                    fs_type: OsImageFileSystemType::Vfat,
+                    fs_uuid: OsUuid::Uuid(Uuid::new_v4()),
+                    part_type: DiscoverablePartitionType::Esp,
+                    verity: None,
+                }],
+                is_uki: false,
+                partitioning_info: None,
+            });
+            ctx.esp_mount_path = PathBuf::from(mount_point);
+
+            validate_esp(ctx.image.as_ref().unwrap(), &ctx).unwrap();
+        }
+    }
+
+    #[test]
+    fn test_validate_esp_mismatch_precedes_verity() {
+        let mut ctx = EngineContext::default().with_image(MockOsImage {
+            source: Url::parse(OSIMAGE_DUMMY_SOURCE).unwrap(),
+            os_arch: SystemArchitecture::Amd64,
+            os_release: OsRelease::default(),
+            images: vec![MockImage {
+                mount_point: PathBuf::from("/efi"),
+                fs_type: OsImageFileSystemType::Vfat,
+                fs_uuid: OsUuid::Uuid(Uuid::new_v4()),
+                part_type: DiscoverablePartitionType::Esp,
+                verity: Some(MockVerity {
+                    roothash: "mock-hash".to_string(),
+                }),
+            }],
+            is_uki: false,
+            partitioning_info: None,
+        });
+        ctx.esp_mount_path = PathBuf::from("/boot/efi");
+
+        let err = validate_esp(ctx.image.as_ref().unwrap(), &ctx).unwrap_err();
+        assert_eq!(
+            err.kind(),
+            &ErrorKind::InvalidInput(InvalidInputError::EspMountPointMismatch {
+                os_image_esp_mount_point: "/efi".to_string(),
+                host_config_esp_mount_point: "/boot/efi".to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn test_validate_esp_no_esp_filesystem() {
+        let ctx = EngineContext::default().with_image(MockOsImage {
+            source: Url::parse(OSIMAGE_DUMMY_SOURCE).unwrap(),
+            os_arch: SystemArchitecture::Amd64,
+            os_release: OsRelease::default(),
+            images: vec![],
+            is_uki: false,
+            partitioning_info: None,
+        });
+
         validate_esp(ctx.image.as_ref().unwrap(), &ctx).unwrap();
     }
 

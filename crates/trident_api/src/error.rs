@@ -16,6 +16,7 @@ use trident_proto::v1::{
 
 use crate::{
     config::{HostConfigurationDynamicValidationError, HostConfigurationStaticValidationError},
+    constants::DEFAULT_ESP_MOUNT_POINT_PATH,
     primitives::bytes::ByteCount,
     status::{ServicingState, ServicingType},
     storage_graph::error::StorageGraphBuildError,
@@ -305,6 +306,18 @@ pub enum InvalidInputError {
 
     #[error("Found verity hash on ESP image. ESP filesystem should never have verity enabled.")]
     UnexpectedVerityOnEsp,
+
+    #[error(
+        "Failed to validate ESP mount point: OS image has ESP mounted at '{os_image_esp_mount_point}' \
+        but Host Configuration has ESP mounted at '{host_config_esp_mount_point}'. If the ESP in the \
+        image is indeed mounted at a location that is NOT the default ESP mount point \
+        ('{DEFAULT_ESP_MOUNT_POINT_PATH}'), mark the correct filesystem as the ESP using the ESP \
+        override option in the Host Configuration filesystem definition."
+    )]
+    EspMountPointMismatch {
+        os_image_esp_mount_point: String,
+        host_config_esp_mount_point: String,
+    },
 
     #[error(
         "Unsupported filesystem type for filesystem mounted at '{mount_point}': {fs_type}. \
@@ -1105,6 +1118,19 @@ mod tests {
     use serde_yaml::Value;
 
     use super::*;
+
+    #[test]
+    fn test_esp_mount_point_mismatch_message() {
+        let error = InvalidInputError::EspMountPointMismatch {
+            os_image_esp_mount_point: "/efi".to_string(),
+            host_config_esp_mount_point: "/boot/efi".to_string(),
+        };
+
+        assert_eq!(
+            error.to_string(),
+            "Failed to validate ESP mount point: OS image has ESP mounted at '/efi' but Host Configuration has ESP mounted at '/boot/efi'. If the ESP in the image is indeed mounted at a location that is NOT the default ESP mount point ('/boot/efi'), mark the correct filesystem as the ESP using the ESP override option in the Host Configuration filesystem definition."
+        );
+    }
 
     #[test]
     fn test_stringify_iterable() {
