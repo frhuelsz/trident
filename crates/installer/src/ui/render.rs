@@ -10,7 +10,6 @@ use ratatui::{
     widgets::{Block, Borders, Clear, List, ListItem, Paragraph, Wrap},
     Frame,
 };
-use textwrap::{self, Options, WordSeparator, WordSplitter, WrapAlgorithm};
 
 use crate::APPLICATION_NAME;
 
@@ -135,7 +134,7 @@ fn log_panel(model: &Model, area: Rect) -> Paragraph<'_> {
     };
     if header_lines > 0 {
         lines.push(Line::from(Span::styled(
-            model.activity.clone(),
+            model.activity.split('\n').next().unwrap_or_default(),
             Style::default().fg(theme::theme_color(COLOR_BRAND, model.linux_vt)),
         )));
         lines.push(Line::default());
@@ -182,19 +181,19 @@ fn log_window<'a>(lines: &[Line<'a>], width: u16, height: u16, scroll: usize) ->
     if width == 0 || height == 0 {
         return Vec::new();
     }
-    // Greedy wrapping without inserted hyphens keeps each rendered row a slice of the source.
     let columns = usize::from(width);
-    let options = Options::new(columns)
-        .wrap_algorithm(WrapAlgorithm::FirstFit)
-        .word_separator(WordSeparator::AsciiSpace)
-        .word_splitter(WordSplitter::NoHyphenation);
     let row_counts = lines
         .iter()
         .map(|line| {
-            if line.width() <= columns {
+            // ASCII spans cannot form a wider cross-span grapheme. Avoid allocating for
+            // the common case of a large history of short, formatted log lines.
+            if line.width() <= columns
+                && (line.spans.len() <= 1 || line.spans.iter().all(|span| span.content.is_ascii()))
+            {
                 1
             } else {
-                textwrap::wrap(&line.to_string(), &options).len()
+                let text = line_text(line);
+                wrapped_ranges(&text, columns).count()
             }
         })
         .collect::<Vec<_>>();
@@ -211,27 +210,13 @@ fn log_window<'a>(lines: &[Line<'a>], width: u16, height: u16, scroll: usize) ->
             skip -= count;
             continue;
         }
-        // Most historical lines fit already; copy only the handful inside the visible window.
-        if line.width() <= columns {
-            rows.push(line.clone());
-            if rows.len() == visible_rows {
-                return rows;
-            }
-            continue;
-        }
-        let text = line.to_string();
-        let mut position = 0;
-        for row in textwrap::wrap(&text, &options) {
-            let start = position
-                + text[position..]
-                    .find(row.as_ref())
-                    .expect("invariant: unhyphenated rows are source substrings");
-            position = start + row.len();
+        let text = line_text(line);
+        for range in wrapped_ranges(&text, columns) {
             if skip > 0 {
                 skip -= 1;
                 continue;
             }
-            rows.push(styled_slice(line, start..position));
+            rows.push(styled_row(line, &text, range));
             if rows.len() == visible_rows {
                 return rows;
             }
@@ -240,34 +225,111 @@ fn log_window<'a>(lines: &[Line<'a>], width: u16, height: u16, scroll: usize) ->
     rows
 }
 
-/// Reapplies the original span colors to a wrapped row, whose byte boundaries come from textwrap.
-fn styled_slice<'a>(line: &Line<'a>, range: Range<usize>) -> Line<'a> {
+/// Segment across span boundaries without copying the common single-span case.
+fn line_text<'a>(line: &'a Line<'_>) -> Cow<'a, str> {
+    match line.spans.as_slice() {
+        [] => Cow::Borrowed(""),
+        [span] => Cow::Borrowed(span.content.as_ref()),
+        _ => Cow::Owned(
+            line.spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect(),
+        ),
+    }
+}
+
+/// Count and emit with the same streaming break decisions, even for very long lines.
+fn wrapped_ranges(text: &str, columns: usize) -> impl Iterator<Item = Range<usize>> + '_ {
     let mut position = 0;
-    let spans = line
-        .spans
-        .iter()
-        .filter_map(|span| {
-            let span_start = position;
-            position += span.content.len();
-            let start = range.start.max(span_start);
-            let end = range.end.min(position);
-            if start >= end {
-                return None;
+    let mut empty = text.is_empty();
+    std::iter::from_fn(move || {
+        if empty {
+            empty = false;
+            return Some(0..0);
+        }
+        if position == text.len() {
+            return None;
+        }
+        let start = position;
+        let span = Span::raw(&text[start..]);
+        let mut end = start;
+        let mut width = 0;
+        let mut space_break = None;
+        let mut has_nonspace = false;
+        for grapheme in span.styled_graphemes(Style::default()) {
+            let grapheme_width = Span::raw(grapheme.symbol).width();
+            if width + grapheme_width > columns && end > start {
+                // Do not turn indentation into a blank-looking row if a word prefix fit.
+                position = match space_break {
+                    Some((boundary, true)) => boundary,
+                    Some((boundary, false)) if !has_nonspace => boundary,
+                    _ => end,
+                };
+                return Some(start..position);
             }
-            let range = start - span_start..end - span_start;
-            // Borrow log-message slices; copy only spans already owned by the formatted prefix.
-            let content = match &span.content {
-                Cow::Borrowed(text) => Cow::Borrowed(&text[range]),
-                Cow::Owned(text) => Cow::Owned(text[range].to_owned()),
-            };
-            Some(Span::styled(content, span.style))
-        })
-        .collect();
+            width += grapheme_width;
+            end += grapheme.symbol.len();
+            if grapheme.symbol == " " {
+                space_break = Some((end, has_nonspace));
+            } else {
+                has_nonspace = true;
+            }
+        }
+        position = text.len();
+        Some(start..position)
+    })
+}
+
+/// Preserve source styles while keeping a cross-span grapheme in one styled span.
+fn styled_row<'a>(line: &Line<'a>, text: &str, range: Range<usize>) -> Line<'a> {
+    let mut spans = Vec::new();
+    let mut span_index = 0;
+    let mut span_start = 0;
+    let mut position = range.start;
+    let mut run: Option<Range<usize>> = None;
+    let row = Span::raw(&text[range]);
+    for grapheme in row.styled_graphemes(Style::default()) {
+        while span_index < line.spans.len()
+            && position >= span_start + line.spans[span_index].content.len()
+        {
+            if let Some(run) = run.take() {
+                push_source_slice(&mut spans, &line.spans[span_index], run);
+            }
+            span_start += line.spans[span_index].content.len();
+            span_index += 1;
+        }
+        let end = position + grapheme.symbol.len();
+        let source = &line.spans[span_index];
+        if end <= span_start + source.content.len() {
+            match &mut run {
+                Some(run) => run.end = end - span_start,
+                None => run = Some(position - span_start..end - span_start),
+            }
+        } else {
+            if let Some(run) = run.take() {
+                push_source_slice(&mut spans, source, run);
+            }
+            spans.push(Span::styled(grapheme.symbol.to_owned(), source.style));
+        }
+        position = end;
+    }
+    if let Some(run) = run {
+        push_source_slice(&mut spans, &line.spans[span_index], run);
+    }
     Line {
         spans,
         style: line.style,
         alignment: line.alignment,
     }
+}
+
+fn push_source_slice<'a>(spans: &mut Vec<Span<'a>>, source: &Span<'a>, range: Range<usize>) {
+    let content = match &source.content {
+        Cow::Borrowed(text) => Cow::Borrowed(&text[range]),
+        Cow::Owned(text) => Cow::Owned(text[range].to_owned()),
+    };
+    spans.push(Span::styled(content, source.style));
 }
 
 /// Draws the current screen without changing its state or performing runtime actions.
@@ -460,6 +522,154 @@ mod tests {
         model::LogSource,
         theme::{COLOR_DEBUG, COLOR_INFO, COLOR_TRACE},
     };
+
+    fn row_text(rows: &[Line<'_>]) -> Vec<String> {
+        rows.iter().map(Line::to_string).collect()
+    }
+
+    #[test]
+    fn wrapping_preserves_spaces_and_prefers_word_boundaries() {
+        for (text, width, expected) in [
+            ("hello world", 8, vec!["hello ", "world"]),
+            ("  abcdef", 5, vec!["  abc", "def"]),
+            ("  abc  def   ghi ", 7, vec!["  abc  ", "def   ", "ghi "]),
+            ("a     b", 3, vec!["a  ", "   ", "b"]),
+        ] {
+            let rows = log_window(&[Line::from(text)], width, 20, 0);
+            assert_eq!(row_text(&rows), expected);
+            assert_eq!(row_text(&rows).concat(), text);
+            assert!(rows.iter().all(|row| row.width() <= usize::from(width)));
+        }
+    }
+
+    #[test]
+    fn wrapping_splits_long_words_without_losing_text() {
+        let text = "abcdefghijk";
+        let rows = log_window(&[Line::from(text)], 4, 20, 0);
+        assert_eq!(row_text(&rows), ["abcd", "efgh", "ijk"]);
+        assert_eq!(row_text(&rows).concat(), text);
+        assert!(rows.iter().all(|row| row.width() <= 4));
+    }
+
+    #[test]
+    fn wrapping_keeps_joined_and_modified_emoji_whole() {
+        for emoji in ["👩‍💻", "👍🏽"] {
+            assert_eq!(Span::raw(emoji).width(), 2);
+            let text = format!("a{emoji}b");
+            let line = Line::from(text.as_str());
+            let rows = log_window(slice::from_ref(&line), 2, 20, 0);
+            assert_eq!(row_text(&rows), ["a", emoji, "b"]);
+            assert!(rows.iter().all(|row| row.width() <= 2));
+            let narrow = log_window(slice::from_ref(&line), 1, 20, 0);
+            assert_eq!(row_text(&narrow), ["a", emoji, "b"]);
+            assert_eq!(narrow[1].width(), 2);
+            assert_eq!(row_text(&narrow).concat(), text);
+        }
+    }
+
+    #[test]
+    fn wrapping_preserves_styles_alignment_and_cross_span_graphemes() {
+        let red = Style::default().fg(Color::Red);
+        let blue = Style::default().fg(Color::Blue);
+        let line_style = Style::default().bg(Color::Black);
+        let line = Line::from(vec![Span::styled("ab", red), Span::styled("cd", blue)])
+            .style(line_style)
+            .alignment(Alignment::Right);
+        let rows = log_window(slice::from_ref(&line), 3, 10, 0);
+        assert_eq!(row_text(&rows), ["abc", "d"]);
+        assert_eq!(rows[0].spans[0].style, red);
+        assert_eq!(rows[0].spans[1].style, blue);
+        assert_eq!(rows[1].spans[0].style, blue);
+        assert!(rows.iter().all(|row| row.style == line_style));
+        assert!(rows
+            .iter()
+            .all(|row| row.alignment == Some(Alignment::Right)));
+
+        let line = Line::from(vec![Span::styled("x👩", red), Span::styled("‍💻y", blue)]);
+        for width in [1, 2, 10] {
+            let rows = log_window(slice::from_ref(&line), width, 10, 0);
+            assert_eq!(row_text(&rows).concat(), "x👩‍💻y");
+            let emoji = rows
+                .iter()
+                .flat_map(|row| &row.spans)
+                .find(|span| span.content.contains("👩"))
+                .unwrap();
+            assert_eq!(emoji.content, "👩‍💻");
+            assert_eq!(emoji.style, red);
+            let y = rows
+                .iter()
+                .flat_map(|row| &row.spans)
+                .find(|span| span.content.contains('y'))
+                .unwrap();
+            assert_eq!(y.style, blue);
+            assert!(rows
+                .iter()
+                .all(|row| row.width() <= usize::from(width) || row.to_string() == "👩‍💻"));
+        }
+    }
+
+    #[test]
+    fn cross_span_grapheme_width_and_scrolling_use_the_same_breaks() {
+        let red = Style::default().fg(Color::Red);
+        let blue = Style::default().fg(Color::Blue);
+        let line = Line::from(vec![
+            Span::styled("♥", red),
+            Span::raw(""),
+            Span::styled("\u{fe0f}", blue),
+            Span::styled("a", blue),
+        ]);
+        assert_eq!(Span::raw("♥️").width(), 2);
+        let all = log_window(slice::from_ref(&line), 2, 10, 0);
+        assert_eq!(row_text(&all), ["♥️", "a"]);
+        assert_eq!(all[0].spans[0].style, red);
+        assert_eq!(
+            row_text(&log_window(slice::from_ref(&line), 2, 1, 0)),
+            ["a"]
+        );
+        assert_eq!(
+            row_text(&log_window(slice::from_ref(&line), 2, 1, usize::MAX)),
+            ["♥️"]
+        );
+    }
+
+    #[test]
+    fn activity_heading_only_shows_first_line() {
+        for screen in [Screen::Progress, Screen::Menu] {
+            let mut model = Model::new();
+            model.screen = screen;
+            model.activity = "first activity\nsecond activity".into();
+            let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+            terminal
+                .draw(|frame| {
+                    frame.render_widget(log_panel(&model, frame.area()), frame.area());
+                })
+                .unwrap();
+            let text = terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>();
+            assert!(text.contains("first activity"), "{screen:?}: {text}");
+            assert!(!text.contains("second activity"), "{screen:?}: {text}");
+
+            model.activity = "\nsecond activity".into();
+            terminal
+                .draw(|frame| {
+                    frame.render_widget(log_panel(&model, frame.area()), frame.area());
+                })
+                .unwrap();
+            let text = terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>();
+            assert!(!text.contains("second activity"), "{screen:?}: {text}");
+        }
+    }
 
     /// The full-size header and background keep their intended colors and spacing.
     #[test]
