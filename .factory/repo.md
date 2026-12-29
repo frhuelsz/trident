@@ -43,6 +43,16 @@ run the unreached client check separately:
 `cargo test --locked -p trident-client --all-features --no-fail-fast`.
 
 Baseline observations to recheck, not assumed current failures:
+- `python3 .github/skills/factory-tests/select.py check` found numerous catalog
+  path references absent from the baseline checkout, while `select` still
+  selected suites for changed paths. Report this check failure as a catalog
+  consistency issue, not as evidence that selected suites passed or failed;
+  keep the mappings visible for a separate cleanup rather than suppressing
+  the check.
+- `scripts/cloud-agent/validate.sh format` failed on the baseline because
+  Black wanted to reformat `.github/skills/factory-tests/select.py`. Compare
+  against the current base and report the exact baseline finding; do not skip
+  formatting checks or treat unrelated formatting failures as change-specific.
 - Storage tests in `crates/trident/src/subsystems/storage/mod.rs` use a fixture disk path
   that may not exist on a runner. Missing it caused two tests to fail on a hosted runner;
   compare the actual error and environment before classifying a failure.

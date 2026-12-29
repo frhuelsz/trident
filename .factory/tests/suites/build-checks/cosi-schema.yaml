@@ -1,12 +1,43 @@
 # Build, packaging, generated-content and documentation checks.
 kind: lint
 description: >-
-  Checks each published COSI metadata JSON schema against the metaschema,
-  then requires every tests/cosi sample under valid/ to pass and every
-  sample under invalid/ to be rejected (check-jsonschema, installed with
-  pip in the workflow).
+  Checks every checked-in COSI metadata JSON schema against the metaschema,
+  then requires every matching tests/cosi sample under valid/ to pass and
+  every sample under invalid/ to be rejected (check-jsonschema, installed
+  with pip in the workflow). Schema versions are discovered from the files
+  present in the checkout, so adding a version does not require updating a
+  hard-coded list.
 run: |
-  for v in 1.2 1.3; do s=docs/Reference/Composable-OS-Image/cosi-metadata-v$v.schema.json; check-jsonschema --check-metaschema $s && check-jsonschema --schemafile $s tests/cosi/metadata_samples/v$v/valid/*.json || exit 1; for f in tests/cosi/metadata_samples/v$v/invalid/*.json; do if check-jsonschema --schemafile $s $f >/dev/null 2>&1; then echo "accepted invalid sample $f"; exit 1; fi; done; done
+  found=false
+  for s in docs/Reference/Composable-OS-Image/cosi-metadata-v*.schema.json; do
+    [ -f "$s" ] || continue
+    found=true
+    v=${s##*-v}
+    v=${v%.schema.json}
+    check-jsonschema --check-metaschema "$s" || exit 1
+    samples=tests/cosi/metadata_samples/v"$v"
+    set -- "$samples"/valid/*.json
+    if [ ! -f "$1" ]; then
+      echo "no valid samples in $samples/valid"
+      exit 1
+    fi
+    check-jsonschema --schemafile "$s" "$@" || exit 1
+    set -- "$samples"/invalid/*.json
+    if [ ! -f "$1" ]; then
+      echo "no invalid samples in $samples/invalid"
+      exit 1
+    fi
+    for f in "$@"; do
+      if check-jsonschema --schemafile "$s" "$f" >/dev/null 2>&1; then
+        echo "accepted invalid sample $f"
+        exit 1
+      fi
+    done
+  done
+  if [ "$found" = false ]; then
+    echo "no COSI metadata schema found"
+    exit 1
+  fi
 pipeline: ".github/workflows/cosi-schema-validation.yaml"
 requires: [python, network]
 sources: ["tests/cosi/metadata_samples/**"]
