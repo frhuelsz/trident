@@ -762,6 +762,40 @@ mod tests {
     }
 
     #[test]
+    fn baremetal_recipe_args_keep_format_and_cosi_filename() {
+        for operation in [Operation::Customize, Operation::Convert] {
+            let mut cell = sample_cell(
+                operation,
+                BaseSource::Path {
+                    path: "/base.raw".into(),
+                    arch: None,
+                },
+            );
+            cell.output.format = OutputFormat::BaremetalImage;
+            cell.output.cosi_compression_level = None;
+            cell.slug = CellSlug("metal_amd64_baremetal-image".to_owned());
+            let context = sample_context();
+
+            let args = build_ic_args(&cell, &context).unwrap();
+
+            assert!(
+                args.windows(2)
+                    .any(|pair| pair == [FLAG_OUTPUT_IMAGE_FORMAT, "baremetal-image"]),
+                "got {args:?}"
+            );
+            assert!(
+                args.windows(2).any(|pair| {
+                    pair == [
+                        FLAG_OUTPUT_IMAGE_FILE,
+                        "/host/out/metal_amd64_baremetal-image.cosi",
+                    ]
+                }),
+                "got {args:?}"
+            );
+        }
+    }
+
+    #[test]
     fn appends_extra_params_after_managed_flags() {
         let mut cell = sample_cell(
             Operation::Customize,
