@@ -93,4 +93,7 @@ catalog and say so in your report.
   (`friction`), not a reason to block.
 - **Catalog upkeep (analyst).** Add areas or rules for reported `unmapped` paths, fix rules that
   picked the wrong suites, update durations, and remove what no longer exists. Run `check` and
-  keep it passing; commit catalog changes with the rest of `.factory/`.
+  keep it passing; commit catalog changes with the rest of `.factory/`. Judge "no longer exists"
+  against the repository's default branch, not only the job's base: if the job's base is older
+  than the catalog, `check` can report paths or packages that the default branch still has.
+  Record that as drift in the retrospective instead of editing the catalog.
