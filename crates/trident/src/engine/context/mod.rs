@@ -512,29 +512,31 @@ mod tests {
     };
 
     fn context_params_with_esp() -> EngineContextParams {
-        let mut spec = HostConfiguration::default();
-        spec.storage = Storage {
-            disks: vec![Disk {
-                id: "os".to_owned(),
-                device: PathBuf::from("/dev/sda"),
-                partitions: vec![Partition {
-                    id: "esp".to_owned(),
-                    size: 4096.into(),
-                    partition_type: PartitionType::Esp,
-                    uuid: None,
-                    label: None,
+        let spec = HostConfiguration {
+            storage: Storage {
+                disks: vec![Disk {
+                    id: "os".to_owned(),
+                    device: PathBuf::from("/dev/sda"),
+                    partitions: vec![Partition {
+                        id: "esp".to_owned(),
+                        size: 4096.into(),
+                        partition_type: PartitionType::Esp,
+                        uuid: None,
+                        label: None,
+                    }],
+                    ..Default::default()
+                }],
+                filesystems: vec![FileSystem {
+                    mount_point: Some(MountPoint {
+                        path: PathBuf::from(trident_api::constants::DEFAULT_ESP_MOUNT_POINT_PATH),
+                        options: MountOptions::empty(),
+                    }),
+                    device_id: Some("esp".to_owned()),
+                    source: FileSystemSource::Image,
+                    is_esp: true,
                 }],
                 ..Default::default()
-            }],
-            filesystems: vec![FileSystem {
-                mount_point: Some(MountPoint {
-                    path: PathBuf::from(trident_api::constants::DEFAULT_ESP_MOUNT_POINT_PATH),
-                    options: MountOptions::empty(),
-                }),
-                device_id: Some("esp".to_owned()),
-                source: FileSystemSource::Image,
-                is_esp: true,
-            }],
+            },
             ..Default::default()
         };
         EngineContextParams {
