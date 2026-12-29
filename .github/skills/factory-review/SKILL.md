@@ -57,6 +57,11 @@ Assume a new test is weak until shown otherwise:
 - Are the inputs representative of the spec's edge cases (empty, malformed, boundary values,
   errors)?
 - Is it deterministic (no timing, ordering or environment dependence)?
+- Does it run the code? A test that reads source text (for example, checks that one call appears
+  before another in the file) is not behavioural evidence. Ask for a seam that lets a real test
+  drive the behaviour, such as injecting the probed value or the file root. If no reasonable
+  seam exists, the source check may stay, but the validation must say that the behaviour itself
+  was not exercised.
 
 **Mutation probe.** For each important behaviour, make a small deliberate break in the
 implementation (invert a condition, drop a branch, return early), run only the relevant tests, and
