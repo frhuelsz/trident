@@ -87,9 +87,13 @@ this protocol; everything else applies unchanged.
   (for example one started by assigning the issue) have no way to comment at all; record that once
   in `status.md` and continue. A help request then goes in the final pull request description,
   under a first line that says the factory needs help.
-- **Final pull request description.** Where the progress-reporting tool sets the pull request
-  description, the supervisor's last report must carry the complete description (see "Pull
-  request description"), validation section included. Nothing updates it after the session ends.
+- **Final pull request description.** In a Copilot cloud agent session the supervisor runs under
+  the session's main agent, which writes the final pull request description itself when the
+  session ends; progress reports only update it in between. So the supervisor does both: its last
+  progress report carries the complete description (see "Pull request description"), validation
+  section included, in the repository's pull request template rather than as a checklist, and
+  its final report ends with that same description in a section headed
+  `Pull request description (use verbatim)`, so the main agent can publish it unchanged.
 - **Clean working tree at the end.** A runtime may commit whatever is left in the working tree
   when the session ends, under a generic message. Before the final report the supervisor runs
   `git status`: every remaining change is either committed under the rules above, with the
@@ -254,7 +258,9 @@ The description is the record of the change. Before publishing it, the superviso
 
 - links the job's issue (`Fixes #<n>` when the change resolves it);
 - follows the repository's pull request template and rules;
-- explains, when the spec chose between alternatives the request offered, which one and why;
+- explains, when the spec chose between alternatives the request offered, which one and why, and
+  states every assumption that resolved an ambiguity in the request (a reviewer must be able to
+  see an interpretation the factory chose without reading its working files);
 - has a validation section in the format below, always: a documentation-only change still lists
   every check that was run with its result, and every check that was not run with the reason;
 - keeps product changes and factory configuration changes apart: the analyst's work goes only in
