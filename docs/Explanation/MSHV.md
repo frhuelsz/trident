@@ -163,6 +163,13 @@ slot's actual MSHV boot components. Converting between MSHV and ordinary boot
 layouts is not supported. Manual rollback and fallback use the selected
 slot's files, not a recorded configuration flag.
 
+For file-based A/B updates on an ACL host using MSHV, validation also checks
+the host kernel's OverlayFS index setting. If indexing is enabled, the update
+is rejected before retained-slot inspection or staging. Boot with
+`overlay.index=off` and retry. This check does not apply to clean installs,
+runtime updates, non-ACL hosts, or non-MSHV bootloaders; streamed deployments
+skip file-based validation.
+
 ### Hypervisor Identity
 
 Boot validation checks managed-slot boot-chain consistency when `/dev/mshv`
