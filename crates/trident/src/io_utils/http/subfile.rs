@@ -153,6 +153,10 @@ impl HttpSubFile {
 
     /// Returns the length of the subfile in bytes.
     pub fn size(&self) -> u64 {
+        if self.start > self.end {
+            return 0;
+        }
+
         // Add 1 because the range is inclusive.
         self.end - self.start + 1
     }
@@ -417,6 +421,26 @@ mod tests {
 
     static PARTIAL_CONTENT: usize = StatusCode::PARTIAL_CONTENT.as_u16() as usize;
     static OK: usize = StatusCode::OK.as_u16() as usize;
+
+    #[test]
+    fn test_subfile_size() {
+        let url = Url::parse("http://127.0.0.1:0/subfile.bin").unwrap();
+
+        assert_eq!(HttpSubFile::new(url.clone(), 10, 5).size(), 0);
+        assert_eq!(HttpSubFile::new(url.clone(), 2, 6).size(), 5);
+        assert_eq!(HttpSubFile::new(url, 6, 6).size(), 1);
+    }
+
+    #[test]
+    fn test_empty_subfile_reads_return_eof_without_request() {
+        let mut subfile =
+            HttpSubFile::new(Url::parse("http://127.0.0.1:0/subfile.bin").unwrap(), 10, 5)
+                .with_timeout(Duration::from_millis(200));
+        let mut buf = [0_u8; 16];
+
+        assert_eq!(subfile.read(&mut buf).unwrap(), 0);
+        assert_eq!(subfile.read(&mut buf).unwrap(), 0);
+    }
 
     #[test]
     fn test_subfile_single_request_full_read() {
