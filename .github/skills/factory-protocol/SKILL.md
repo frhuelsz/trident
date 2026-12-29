@@ -351,10 +351,9 @@ task, it records it as a forwarded finding naming that task; that is progress, n
   rework loop, task or scope extension: finish the step in progress, then either deliver (if
   everything delivered is reviewed and integrated) or pause (see "Pausing at the session limit").
   One exception: re-running integration verification on work that is already committed and
-  reviewed is not new work, and may start until `final_verification_until` (default 0.85) if its
-  expected duration (the measured duration of the same verification at baseline or earlier in
-  the job, times 1.5) ends it before 0.95 of the limit. If it fails, start no rework: pause with
-  the failure in the checkpoint. Record the decision and the estimate in `status.md`.
+  reviewed is not new work, and may start until `final_verification_until` (default 0.85). If it
+  fails, start no rework: pause with the failure in the checkpoint. Note in `status.md` whenever
+  this allowance is used.
 
 ## Pausing at the session limit
 
