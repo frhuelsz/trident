@@ -10,10 +10,10 @@ run: |
   make artifacts/id_rsa artifacts/id_rsa.pub
   .factory/tests/prepare-recipe-inputs.sh azl3 amd64 --rcp
   # Per-suite output directory, so other suites' images cannot be picked up.
-  out="$PWD/target/factory-e2e/direct-streaming"; sudo rm -rf "$out"; mkdir -p "$out"
+  out="$PWD/target/factory-e2e/direct-streaming"; rm -rf "$out"; mkdir -p "$out"
   bin/tailor --manifest tests/images/tailor/tailor.yaml bases download baremetal
-  sudo bin/tailor --manifest tests/images/tailor/tailor.yaml build trident-streaming-installer -s arch=amd64,distro=azl3 --output-dir "$out"
-  sudo bin/tailor --manifest tests/images/tailor/tailor.yaml build azurelinux-direct-streaming-testimage -s arch=amd64,distro=azl3 --output-dir "$out"
+  bin/tailor --manifest tests/images/tailor/tailor.yaml build --force trident-streaming-installer -s arch=amd64,distro=azl3 --output-dir "$out"
+  bin/tailor --manifest tests/images/tailor/tailor.yaml build --force azurelinux-direct-streaming-testimage -s arch=amd64,distro=azl3 --output-dir "$out"
   ./tools/virt-deploy create --mem 12 --disks 32,32
   ./bin/storm-trident helper direct-streaming -a --netlaunch-config-file ./tools/vm-netlaunch.yaml --cosi-file "$out/azurelinux-direct-streaming-testimage_amd64_azl3_baremetal-image.cosi" --cosi-metadata-sha384 $(./scripts/cosi-sha384.py "$out/azurelinux-direct-streaming-testimage_amd64_azl3_baremetal-image.cosi") --iso-file "$out/trident-streaming-installer_amd64_azl3_iso.iso" --port 4000 --timeout-in-seconds 2400
 pipeline: ".pipelines/templates/stages/direct-streaming/netlaunch-testing.yml"

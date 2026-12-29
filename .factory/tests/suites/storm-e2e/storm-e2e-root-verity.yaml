@@ -11,11 +11,11 @@ description: >-
   dm-verity protected root filesystem, A/B update of a verity image.
 run: |
   images=$(.factory/tests/prepare-storm-e2e.sh host)
-  sudo bin/tailor --manifest tests/images/tailor/tailor.yaml build trident-testimage -s arch=amd64,distro=azl3,runtime=host,scenario=base,variant=root-verity --output-dir "$images" --clones 2
+  bin/tailor --manifest tests/images/tailor/tailor.yaml build --force trident-testimage -s arch=amd64,distro=azl3,runtime=host,scenario=base,variant=root-verity --output-dir "$images" --clones 2
   # Storm keeps existing derived update aliases (v3 and later), so drop any from earlier runs.
-  sudo rm -f "$images"/verity_v*.cosi
-  sudo mv "$images/trident-testimage_amd64_base_host_root-verity_azl3_cosi_clone0.cosi" "$images/verity.cosi"
-  sudo mv "$images/trident-testimage_amd64_base_host_root-verity_azl3_cosi_clone1.cosi" "$images/verity_v2.cosi"
+  rm -f "$images"/verity_v*.cosi
+  mv "$images/trident-testimage_amd64_base_host_root-verity_azl3_cosi_clone0.cosi" "$images/verity.cosi"
+  mv "$images/trident-testimage_amd64_base_host_root-verity_azl3_cosi_clone1.cosi" "$images/verity_v2.cosi"
   bin/storm-trident run root-verity_vm-host -- --iso artifacts/trident-installer_amd64_base_host_azl3_iso.iso --test-image-dir "$images"
 pipeline: ".pipelines/templates/stages/testing_e2e/test_execution_template.yml: Testing"
 requires: [rust, go, docker, root, kvm, libvirt, vm-image, network]

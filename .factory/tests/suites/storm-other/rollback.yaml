@@ -11,10 +11,10 @@ run: |
   .factory/tests/prepare-recipe-inputs.sh azl3 amd64
   # Rollback requires exactly one test image and one COSI under its artifacts directory (searched
   # recursively), so it gets its own. The path must be absolute: it becomes a Docker bind source.
-  art="$PWD/target/factory-e2e/rollback/artifacts"; sudo rm -rf "$art" target/rollback-images; mkdir -p "$art"
+  art="$PWD/target/factory-e2e/rollback/artifacts"; rm -rf "$art" target/rollback-images; mkdir -p "$art"
   (cd "$art" && "$OLDPWD/bin/storm-trident" script build-extension-images --build-sysexts --num-clones 3)
-  bin/tailor --manifest tests/images/tailor/tailor.yaml build vm -s arch=amd64,distro=azl3,variant=usr-verity,scenario=base --output-dir target/rollback-images
-  bin/tailor --manifest tests/images/tailor/tailor.yaml build vm -s arch=amd64,distro=azl3,variant=usr-verity,scenario=update --output-dir target/rollback-images
+  bin/tailor --manifest tests/images/tailor/tailor.yaml build --force vm -s arch=amd64,distro=azl3,variant=usr-verity,scenario=base --output-dir target/rollback-images
+  bin/tailor --manifest tests/images/tailor/tailor.yaml build --force vm -s arch=amd64,distro=azl3,variant=usr-verity,scenario=update --output-dir target/rollback-images
   cp target/rollback-images/vm_amd64_usr-verity_base_azl3_qcow2.qcow2 "$art/trident-vm-usr-verity-testimage.qcow2"
   cp target/rollback-images/vm_amd64_usr-verity_update_azl3_cosi.cosi "$art/trident-vm-usr-verity-testimage.cosi"
   ./bin/storm-trident run rollback -w --verbose --artifacts-dir "$art" --output-path ./target/rollback-output --platform qemu --ssh-private-key-path ./artifacts/id_rsa --uki

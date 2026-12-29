@@ -32,24 +32,25 @@ make -B "${targets[@]}" >&2
 make artifacts/id_rsa artifacts/id_rsa.pub >&2
 "$(dirname "$0")/prepare-recipe-inputs.sh" azl3 amd64 --rcp >&2
 
-# Created as the session user: a sudo build would create it as root and break the moves below.
+# Tailor runs as the session user (its janitor hands Image Customizer's root-owned outputs back),
+# so images, aliases and build state stay writable for later steps and suites.
 mkdir -p "$image_dir"
 # The container installer downloads the Trident container image from the served directory.
 [[ $runtime == container ]] && cp artifacts/test-image/trident-container.tar.gz "$image_dir/"
 
 bin/tailor --manifest "$manifest" bases download baremetal >&2
-sudo bin/tailor --manifest "$manifest" build trident-installer \
+bin/tailor --manifest "$manifest" build --force trident-installer \
     -s "arch=amd64,distro=azl3,runtime=$runtime,scenario=base" --output-dir artifacts >&2
 
 if $regular; then
-    sudo bin/tailor --manifest "$manifest" build trident-testimage \
+    bin/tailor --manifest "$manifest" build --force trident-testimage \
         -s "arch=amd64,distro=azl3,runtime=$runtime,scenario=base,variant=plain" \
         --output-dir "$image_dir" --clones 2 >&2
     # Storm keeps existing derived update aliases (v3 and later), so drop any from earlier runs.
-    sudo rm -f "$image_dir"/regular_v*.cosi
+    rm -f "$image_dir"/regular_v*.cosi
     prefix="$image_dir/trident-testimage_amd64_base_${runtime}_plain_azl3_cosi"
-    sudo mv "${prefix}_clone0.cosi" "$image_dir/regular.cosi"
-    sudo mv "${prefix}_clone1.cosi" "$image_dir/regular_v2.cosi"
+    mv "${prefix}_clone0.cosi" "$image_dir/regular.cosi"
+    mv "${prefix}_clone1.cosi" "$image_dir/regular_v2.cosi"
 fi
 
 echo "$image_dir"
