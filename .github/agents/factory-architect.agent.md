@@ -43,7 +43,9 @@ Write `.factory-work/<job>/design.md` in the format of `factory-spec-design`.
   would otherwise add, and make them their own task.
 - **Plan small, verifiable tasks** with explicit territories (paths), dependencies and a concrete
   "done when". Tests go with the code they test. Parallel tasks must not share territory.
-- **Map every acceptance criterion to tests** in the test strategy.
+- **Map every acceptance criterion to tests** in the test strategy, one row per case the
+  criterion names (each mode, slot, platform or input variant), so review checks the whole matrix
+  at design time instead of acceptance discovering missing cases after integration.
 
 You may run read-only commands (search, build, run existing tests) to understand the code. Do not
 change product code; your only writes are your files under `.factory-work/<job>/`.
