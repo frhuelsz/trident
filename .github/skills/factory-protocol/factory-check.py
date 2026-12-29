@@ -100,12 +100,28 @@ class ParseError(Exception):
 # block (| or >) scalars, and comments. That subset is parsed here; anything else is an error.
 
 
+def _quote_step(quote: str | None, text: str, i: int) -> tuple[str | None, bool]:
+    """Advance the quote state at text[i]; return (new quote, whether text[i+1] is escaped)."""
+    ch = text[i]
+    if quote == '"' and ch == "\\":
+        return quote, True
+    if quote == "'" and ch == "'" and text[i + 1 : i + 2] == "'":
+        return quote, True
+    if quote and ch == quote:
+        return None, False
+    if not quote and ch in "'\"":
+        return ch, False
+    return quote, False
+
+
 def _strip_comment(text: str) -> str:
-    quote = None
+    quote, skip = None, False
     for i, ch in enumerate(text):
+        if skip:
+            skip = False
+            continue
         if quote:
-            if ch == quote:
-                quote = None
+            quote, skip = _quote_step(quote, text, i)
         elif ch in "'\"":
             quote = ch
         elif ch == "#" and (i == 0 or text[i - 1] in " \t"):
@@ -114,12 +130,15 @@ def _strip_comment(text: str) -> str:
 
 
 def _split_flow(text: str, line: int) -> list[str]:
-    parts, depth, quote, cur = [], 0, None, ""
-    for ch in text:
+    parts, depth, quote, cur, skip = [], 0, None, "", False
+    for i, ch in enumerate(text):
+        if skip:
+            cur += ch
+            skip = False
+            continue
         if quote:
             cur += ch
-            if ch == quote:
-                quote = None
+            quote, skip = _quote_step(quote, text, i)
             continue
         if ch in "'\"":
             quote = ch
@@ -141,11 +160,13 @@ def _split_flow(text: str, line: int) -> list[str]:
 
 def _split_key(text: str) -> tuple[str, str] | None:
     """Split `key: value` outside quotes and brackets; None if the text is not a mapping entry."""
-    quote, depth = None, 0
+    quote, depth, skip = None, 0, False
     for i, ch in enumerate(text):
+        if skip:
+            skip = False
+            continue
         if quote:
-            if ch == quote:
-                quote = None
+            quote, skip = _quote_step(quote, text, i)
         elif ch in "'\"":
             quote = ch
         elif ch in "[{":
@@ -153,8 +174,30 @@ def _split_key(text: str) -> tuple[str, str] | None:
         elif ch in "]}":
             depth -= 1
         elif ch == ":" and depth == 0 and (i + 1 == len(text) or text[i + 1] == " "):
-            return text[:i].strip().strip("'\""), text[i + 1 :].strip()
+            key = text[:i].strip()
+            if len(key) >= 2 and key[0] == key[-1] and key[0] in "'\"":
+                key = _unquote(key)
+            return key, text[i + 1 :].strip()
     return None
+
+
+_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "0": "\0", '"': '"', "\\": "\\", "/": "/"}
+
+
+def _unquote(text: str) -> str:
+    """Decode a quoted scalar: '' in single quotes, backslash escapes in double quotes."""
+    body = text[1:-1]
+    if text[0] == "'":
+        return body.replace("''", "'")
+    out, i = [], 0
+    while i < len(body):
+        if body[i] == "\\" and i + 1 < len(body):
+            out.append(_ESCAPES.get(body[i + 1], "\\" + body[i + 1]))
+            i += 2
+        else:
+            out.append(body[i])
+            i += 1
+    return "".join(out)
 
 
 def _scalar(text: str, line: int):
@@ -170,7 +213,7 @@ def _scalar(text: str, line: int):
             out[kv[0]] = _scalar(kv[1], line) if kv[1] else None
         return out
     if len(text) >= 2 and text[0] == text[-1] and text[0] in "'\"":
-        return text[1:-1]
+        return _unquote(text)
     if text in ("", "~", "null"):
         return None
     if text in ("true", "false"):
@@ -400,12 +443,15 @@ def check_outcome(
                 "design or convention:<rule>"
             )
 
-    if outcome.get("verdict") == "approve":
+    negative = {"approve": "request_changes", "pass": "fail"}.get(
+        outcome.get("verdict")
+    )
+    if negative:
         for i, fd in enumerate(findings):
             if isinstance(fd, dict) and fd.get("severity") in ("blocking", "major"):
                 errors.append(
-                    f"{where('findings', i)}: an approval cannot carry a {fd['severity']} "
-                    "finding; use request_changes"
+                    f"{where('findings', i)}: verdict '{outcome['verdict']}' cannot carry a "
+                    f"{fd['severity']} finding; use {negative}"
                 )
 
     if outcome.get("role") == "test-author" and outcome.get("verdict") == "done":
@@ -908,7 +954,7 @@ outcome:
 
         def test_approval_cannot_block(self):
             approve = sample.replace("verdict: request_changes", "verdict: approve")
-            self.assertTrue(any("approval" in e for e in check(approve)[0]))
+            self.assertTrue(any("use request_changes" in e for e in check(approve)[0]))
             minor_only = approve.replace("severity: blocking", "severity: minor")
             self.assertEqual(check(minor_only)[0], [])
 
@@ -1072,6 +1118,29 @@ outcome:
                     ).replace("  findings:\n    - severity", "  old:\n    - severity")
                 )[0]
             )
+
+        def test_quoted_escapes(self):
+            o = parse_yaml(
+                "outcome:\n"
+                '  summary: "Expected \\",\\" delimiter."  # note\n'
+                "  files: [\"a \\\"b\\\", c\", 'it''s']\n"
+                "  registrations:\n"
+                '    - {file: lib.rs, lines: ["#[path = \\"t.rs\\"]", "mod t;"]}\n'
+            )["outcome"]
+            self.assertEqual(o["summary"], 'Expected "," delimiter.')
+            self.assertEqual(o["files"], ['a "b", c', "it's"])
+            self.assertEqual(
+                o["registrations"][0]["lines"], ['#[path = "t.rs"]', "mod t;"]
+            )
+
+        def test_pass_cannot_carry_blocking(self):
+            tester = sample.replace("role: quality", "role: tester").replace(
+                "stage: task-review", "stage: integration-test"
+            )
+            passing = tester.replace("verdict: request_changes", "verdict: pass")
+            self.assertTrue(any("use fail" in e for e in check(passing)[0]))
+            failing = tester.replace("verdict: request_changes", "verdict: fail")
+            self.assertEqual(check(failing)[0], [])
 
         def test_reference_paths_exist(self):
             with tempfile.TemporaryDirectory() as d:

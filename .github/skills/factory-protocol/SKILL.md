@@ -601,7 +601,8 @@ reader ignores fields it does not know, and `factory-check` only warns about the
 `regression` (existing behaviour that worked on the base revision), `introduced` (a new defect in
 new code that no criterion covers), `design` (a departure from `design.md` or the repository's
 architecture) or `convention:<rule>` (a repository standard, naming the rule). A finding that
-breaks none of these is minor.
+breaks none of these is minor. An `approve` or `pass` verdict never carries a blocking or major
+finding; such an outcome must be `request_changes` or `fail`.
 
 ## Mechanical checks
 
