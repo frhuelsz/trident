@@ -34,7 +34,11 @@ final_verification_until: 0.85  # re-verifying committed, reviewed work may stil
 need images, hardware or the end-to-end environments cannot run in the factory; record the
 acceptance criteria that depend on them as `unverified (environment)` with what a human must run.
 On a standard hosted runner with a cold build cache, `validate.sh all` takes about 11 minutes;
-give it a timeout of at least 25 minutes and the integration run at least twice the baseline.
+give the baseline run a timeout of at least 25 minutes. Set the integration timeout to at least
+the larger of 25 minutes or twice the measured baseline duration.
+Time the required first baseline run (for example, `time timeout 1800 scripts/cloud-agent/validate.sh all`)
+and record its duration. Do not rerun a successful full validation solely to obtain a duration;
+use the first run's timing when setting the integration timeout.
 The `all` group runs format, Rust, Go, then Tailor and stops on the first failure (`set -e`).
 If it fails, run each validation group it did not reach separately so all groups are covered.
 Within Rust, `make test` also stops at the first failing command. If the workspace tests fail,
