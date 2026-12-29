@@ -20,6 +20,14 @@ Maintained by `factory-analyst`.
 | Full source validation (integration test) | `scripts/cloud-agent/validate.sh all` |
 | Validation groups | `scripts/cloud-agent/validate.sh format`, `rust`, `go` or `tailor` |
 
+Tailor is a separate workspace. For its dependency scheduling task loop, run from
+`tools/tailor`: `cargo +1.98.1 test -p tailor-core` and
+`cargo +1.98.1 test -p tailor --test dependencies --test skip --test signing`.
+`tools/tailor/crates/tailor/tests/dependencies.rs` tests dry-run scheduling. Give transitive and
+producer-owned prerequisites unique paths from the root so direct edges cannot mask broken
+propagation; retain a shared edge to test deduplication. Signed dry-runs also print `# pass`
+headings, so count image invocation headings rather than every `#` heading.
+
 `validate.sh` runs source-only validation that does not need virtual machine images. Tests that
 need images, hardware or the end-to-end environments cannot run in the factory; record the
 acceptance criteria that depend on them as `unverified (environment)` with what a human must run.
