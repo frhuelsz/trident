@@ -419,6 +419,18 @@ impl<T: Transport> Client<T> {
         self.interpret_check(response)
     }
 
+    /// Checks protocol reachability without requesting an update or emitting
+    /// any event or ping.
+    ///
+    /// This sends the base app identity element and validates that the response
+    /// contains exactly one app with the requested app ID. App-level status is
+    /// deliberately not interpreted.
+    pub(crate) fn check_reachable(&self, current_version: &Version) -> Result<(), NebraskaError> {
+        let response = self.send(self.app(current_version))?;
+        self.app_response(&response)?;
+        Ok(())
+    }
+
     /// Reports a [`ProgressEvent`] for an in-flight update.
     ///
     /// Only valid after a successful [`check_for_update`](Client::check_for_update)
