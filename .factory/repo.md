@@ -31,6 +31,18 @@ Within Rust, `make test` also stops at the first failing command. If the workspa
 run the unreached client check separately:
 `cargo test --locked -p trident-client --all-features --no-fail-fast`.
 
+`validate.sh` prints check names but not their wall times. If individual timings are needed,
+remeasure `make check`, `make validate-api-schema` and `make test` separately with `time -p`.
+Label these as separate, potentially warm-cache runs, not timings of the original full run;
+they do not replace full validation or its total elapsed time.
+
+For Host Status recovery changes, `validate_boot` in `crates/trident/src/engine/rollback.rs`
+can transition either rejected A/B state to `Provisioned` and still return an error. The
+inline tests in `crates/trident/src/lib.rs` reopen a disk-backed datastore during and after
+the operation; cover that transition, success, recovery without an original error, and
+ordinary-operation failure. Focused checks are `cargo test -p trident --lib recovery_`
+and `cargo test -p trident --lib ordinary_operation_`.
+
 Baseline observations to recheck, not assumed current failures:
 - Storage tests in `crates/trident/src/subsystems/storage/mod.rs` use a fixture disk path
   that may not exist on a runner. Missing it caused two tests to fail at base `8f3b28e`;
