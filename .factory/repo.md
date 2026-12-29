@@ -31,6 +31,14 @@ final_verification_until: 0.85  # re-verifying committed, reviewed work may stil
 | Targeted Tailor tests (task loop) | `cd tools/tailor && cargo +1.98.1 test --locked -p <crate> [--test <target>] [<name>]` |
 | Tailor lint (task loop) | `cd tools/tailor && cargo +1.98.1 fmt --all --check && cargo +1.98.1 clippy --workspace --all-targets --locked -- -D warnings` |
 
+Cargo test filters match test names, not necessarily the function under test. Check the reported
+test count and names: a successful command that selects zero relevant tests is not verification.
+For ACL verity addon activation, `cargo test --locked -p trident test_activate_verity_addon_`
+selects the inline tests in `crates/trident/src/engine/boot/uki.rs`. ESP staging invokes that
+activation from `crates/trident/src/subsystems/esp.rs`. The tests use literal slot filenames
+independently of the production constants and check that a missing template leaves existing
+staged addons unchanged; preserve those independent assertions when changing this path.
+
 `validate.sh` runs source-only validation that does not need virtual machine images. Tests that
 need images, hardware or the end-to-end environments cannot run in the factory; record the
 acceptance criteria that depend on them as `unverified (environment)` with what a human must run.
@@ -50,11 +58,15 @@ Baseline observations to recheck, not assumed current failures:
   in `tools/storm/e2e/scenario/uefi_fallback.go` differed from
   `tests/e2e_tests/helpers/uefi_fallback_validation_script.txt`. This was a source/test
   failure, not an environment limitation; recheck it on each baseline.
+- At base `9928fac`, Go 1.25.14 vet rejected the `%w` directive in `logrus.Errorf` at
+  `tools/storm/servicing/tests/update.go:252`. The same diagnostic occurred after the change;
+  compare the actual baseline and integration output before classifying it as pre-existing.
 Do not skip these tests; compare baseline and change results.
 
 Tailor (`tools/tailor/`) is a separate Cargo workspace with its own pinned toolchain
 (`tools/tailor/rust-toolchain.toml`); root-workspace Cargo commands and `make check` do not cover
-it. A coder or reviewer changing Tailor runs the Tailor lint row above, not only its tests:
+it. If the directory is absent, `validate.sh tailor` reports it not applicable. A coder or
+reviewer changing Tailor runs the Tailor lint row above, not only its tests:
 `validate.sh tailor` fails on any fmt or clippy finding. Its CLI integration tests live in
 `tools/tailor/crates/tailor/tests/` and its dry-runs need no container daemon. The workspace
 reports four ignored live-network tests; a pass does not mean they ran. When probing mutations in
