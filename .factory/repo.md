@@ -24,6 +24,7 @@ final_verification_until: 0.85  # re-verifying committed, reviewed work may stil
 | Purpose | Command |
 |---|---|
 | Targeted Rust tests (task loop) | `cargo test -p <crate> <module or test name>` |
+| Targeted API tests (task loop) | `cargo test -p trident_api --features documentation [<module or test name>]` |
 | Rust lint (task loop) | `cargo clippy --locked -p <crate> -- -D warnings && cargo clippy --locked -p <crate> --all-features --tests -- -D warnings`. Run both: some lints, such as `items_after_test_module`, fire only with `--tests`. |
 | Rust lint (whole workspace) | `make check` |
 | Full source validation (integration test) | `scripts/cloud-agent/validate.sh all` |
@@ -42,14 +43,20 @@ Within Rust, `make test` also stops at the first failing command. If the workspa
 run the unreached client check separately:
 `cargo test --locked -p trident-client --all-features --no-fail-fast`.
 
+The validation script does not report individual group durations. Time the full `all` run;
+if separate group timings are needed, time each group separately and label those measurements
+with their cache state. Do not treat warm-cache reruns as durations from the full baseline.
+
+For standalone `trident_api` tests, enable `documentation`: existing tests use documentation
+derives and JSON support gated by features (see `crates/trident_api/Cargo.toml` and
+`crates/trident_api/src/config/host/storage/storage_graph/types.rs`). A plain
+`cargo test -p trident_api` failed on those imports, while the documentation-feature target passed.
+This targeted command supplements, not replaces, workspace validation.
+
 Baseline observations to recheck, not assumed current failures:
 - Storage tests in `crates/trident/src/subsystems/storage/mod.rs` use a fixture disk path
   that may not exist on a runner. Missing it caused two tests to fail at base `8f3b28e`;
   compare the actual error and environment before classifying a failure.
-- At the same base, `TestUefiFallbackScriptMatchesLegacy` failed because the embedded script
-  in `tools/storm/e2e/scenario/uefi_fallback.go` differed from
-  `tests/e2e_tests/helpers/uefi_fallback_validation_script.txt`. This was a source/test
-  failure, not an environment limitation; recheck it on each baseline.
 Do not skip these tests; compare baseline and change results.
 
 Tailor (`tools/tailor/`) is a separate Cargo workspace with its own pinned toolchain
@@ -68,4 +75,5 @@ mutated artifacts after the copy was removed.
 - Documentation under `docs/` is part of the contract; when behaviour changes, update the
   documentation in the same change.
 - Do not modify generated API schema or documentation files by hand; regenerate them with
-  `make build-api-schema` and check them with `make validate-api-schema`.
+  `make build-api-schema` and check them with `make validate-api-schema`. When inspecting schema
+  enum values, account for schemars emitting values in separate `oneOf` variants.
