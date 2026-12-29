@@ -8,6 +8,15 @@ use std::{
 use anyhow::{ensure, Context, Error};
 use nix::sys::statvfs;
 
+use osutils::bootloaders::GRUB_NOPREFIX_EFI;
+use trident_api::constants::GRUB2_CONFIG_FILENAME;
+
+#[derive(Clone, Copy)]
+enum ValidationPolicy {
+    Strict,
+    ExistingFallback,
+}
+
 // Required top-level x64 boot files; secondary payloads vary between images.
 pub(crate) const FILES: &[&str] = &[
     "bootx64.efi",
@@ -40,7 +49,12 @@ pub(crate) fn has_slot_mshv_bundle(bundle: &Path) -> Result<bool, Error> {
 
 /// Validates entries and discovers files without requiring completeness or following symlinks.
 /// System32 subdirectories are ignored; `.new` and `.old` suffixes are reserved for staging.
-fn validate_tree(root: &Path, directory: &Path, temporary: bool) -> Result<Vec<String>, Error> {
+fn validate_tree(
+    root: &Path,
+    directory: &Path,
+    temporary: bool,
+    policy: ValidationPolicy,
+) -> Result<Vec<String>, Error> {
     ensure!(
         fs::symlink_metadata(directory)?.is_dir(),
         "Invalid payload directory"
@@ -67,7 +81,7 @@ fn validate_tree(root: &Path, directory: &Path, temporary: bool) -> Result<Vec<S
                 "Unexpected payload directory: {}",
                 relative.display()
             );
-            files.extend(validate_tree(root, &path, temporary)?);
+            files.extend(validate_tree(root, &path, temporary, policy)?);
         } else {
             ensure!(
                 kind.is_file(),
@@ -75,7 +89,7 @@ fn validate_tree(root: &Path, directory: &Path, temporary: bool) -> Result<Vec<S
                 path.display()
             );
             ensure!(
-                secondary
+                (secondary
                     && (temporary
                         || !relative_name.rsplit_once('.').is_some_and(|(_, suffix)| {
                             suffix.eq_ignore_ascii_case("new") || suffix.eq_ignore_ascii_case("old")
@@ -85,7 +99,19 @@ fn validate_tree(root: &Path, directory: &Path, temporary: bool) -> Result<Vec<S
                             || temporary
                                 && (relative_name.eq_ignore_ascii_case(&format!("{name}.new"))
                                     || relative_name.eq_ignore_ascii_case(&format!("{name}.old")))
-                    }),
+                    })
+                    || matches!(policy, ValidationPolicy::ExistingFallback)
+                        && !secondary
+                        && [GRUB2_CONFIG_FILENAME, GRUB_NOPREFIX_EFI]
+                            .iter()
+                            .any(|name| {
+                                relative_name.eq_ignore_ascii_case(name)
+                                    || temporary
+                                        && (relative_name
+                                            .eq_ignore_ascii_case(&format!("{name}.new"))
+                                            || relative_name
+                                                .eq_ignore_ascii_case(&format!("{name}.old")))
+                            })),
                 "Unexpected payload file: {}",
                 relative.display()
             );
@@ -97,7 +123,7 @@ fn validate_tree(root: &Path, directory: &Path, temporary: bool) -> Result<Vec<S
 
 /// Discovers a complete bundle, relying on FAT's case-insensitive lookups.
 fn bundle_files(root: &Path) -> Result<Vec<String>, Error> {
-    let mut files = validate_tree(root, root, false)?;
+    let mut files = validate_tree(root, root, false, ValidationPolicy::Strict)?;
     for name in FILES {
         ensure!(
             fs::symlink_metadata(root.join(name))
@@ -149,7 +175,7 @@ fn bundle_allocation(root: &Path, cluster: u64) -> Result<u64, Error> {
     }
     let mut directories = BTreeSet::from([PathBuf::new()]);
     let mut total = 0;
-    for name in validate_tree(root, root, true)? {
+    for name in validate_tree(root, root, true, ValidationPolicy::Strict)? {
         total += allocation(&root.join(&name), cluster)?;
         directories.extend(Path::new(&name).ancestors().skip(1).map(Path::to_path_buf));
     }
@@ -190,7 +216,7 @@ pub(crate) fn preflight_bootstrap(from: &Path, esp: &Path) -> Result<(), Error> 
 pub(crate) fn copy_bundle(from: &Path, to: &Path) -> Result<(), Error> {
     let files = bundle_files(from)?;
     fs::create_dir_all(to)?;
-    validate_tree(to, to, false)?;
+    validate_tree(to, to, false, ValidationPolicy::Strict)?;
     for name in &files {
         let destination = to.join(name);
         fs::create_dir_all(destination.parent().context("Missing payload parent")?)?;
@@ -206,7 +232,7 @@ pub(crate) fn replace_bundle(from: &Path, to: &Path) -> Result<(), Error> {
     let files = bundle_files(from)?;
     let existing = match fs::symlink_metadata(to) {
         Ok(_) => {
-            let existing = validate_tree(to, to, true)?;
+            let existing = validate_tree(to, to, true, ValidationPolicy::ExistingFallback)?;
             ensure!(
                 fs::canonicalize(from)? != fs::canonicalize(to)?,
                 "Source and fallback directories must differ"
@@ -271,8 +297,13 @@ pub(crate) fn replace_bundle(from: &Path, to: &Path) -> Result<(), Error> {
 mod tests {
     use super::*;
 
-    use std::{fs::File, os::unix::fs as unix_fs};
+    use std::{
+        collections::BTreeMap,
+        fs::File,
+        os::unix::fs::{self as unix_fs, MetadataExt},
+    };
 
+    use nix::{sys::stat::Mode, unistd::mkfifo};
     use tempfile::TempDir;
 
     use trident_api::{
@@ -436,14 +467,14 @@ mod tests {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, b"payload").unwrap();
         }
-        validate_tree(temp.path(), temp.path(), false).unwrap();
+        validate_tree(temp.path(), temp.path(), false, ValidationPolicy::Strict).unwrap();
         let pending = temp.path().join("SECOND.EFI.NEW");
         fs::write(&pending, b"pending").unwrap();
-        assert!(validate_tree(temp.path(), temp.path(), false).is_err());
-        validate_tree(temp.path(), temp.path(), true).unwrap();
+        assert!(validate_tree(temp.path(), temp.path(), false, ValidationPolicy::Strict,).is_err());
+        validate_tree(temp.path(), temp.path(), true, ValidationPolicy::Strict).unwrap();
         fs::remove_file(pending).unwrap();
         fs::write(temp.path().join("IDENTITY.JSON"), b"unexpected").unwrap();
-        assert!(validate_tree(temp.path(), temp.path(), true).is_err());
+        assert!(validate_tree(temp.path(), temp.path(), true, ValidationPolicy::Strict,).is_err());
     }
 
     /// Invalid sources fail before destination creation.
@@ -478,6 +509,238 @@ mod tests {
         unix_fs::symlink(outside.join("dll"), source.join("lxhvloader.dll")).unwrap();
         assert!(copy_bundle(&source, &target).is_err());
         assert!(fs::read_dir(&outside).unwrap().next().is_none());
+    }
+
+    fn snapshot_regular_files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+        let mut snapshot = BTreeMap::new();
+        for entry in fs::read_dir(root).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            let metadata = fs::symlink_metadata(&path).unwrap();
+            if metadata.is_file() {
+                snapshot.insert(
+                    path.strip_prefix(root).unwrap().to_path_buf(),
+                    fs::read(&path).unwrap(),
+                );
+            }
+        }
+        snapshot
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum EntrySnapshot {
+        Regular(Vec<u8>),
+        Directory,
+        Symlink(PathBuf),
+        Special(u32),
+    }
+
+    fn snapshot_complete(root: &Path) -> BTreeMap<PathBuf, EntrySnapshot> {
+        fn snapshot_directory(
+            root: &Path,
+            directory: &Path,
+            snapshot: &mut BTreeMap<PathBuf, EntrySnapshot>,
+        ) {
+            for entry in fs::read_dir(directory).unwrap() {
+                let entry = entry.unwrap();
+                let path = entry.path();
+                let relative = path.strip_prefix(root).unwrap().to_path_buf();
+                let metadata = fs::symlink_metadata(&path).unwrap();
+                let kind = metadata.file_type();
+                if kind.is_symlink() {
+                    snapshot.insert(
+                        relative,
+                        EntrySnapshot::Symlink(fs::read_link(&path).unwrap()),
+                    );
+                } else if kind.is_dir() {
+                    snapshot.insert(relative.clone(), EntrySnapshot::Directory);
+                    snapshot_directory(root, &path, snapshot);
+                } else if kind.is_file() {
+                    snapshot.insert(relative, EntrySnapshot::Regular(fs::read(&path).unwrap()));
+                } else {
+                    let mode = fs::symlink_metadata(&path).unwrap().mode();
+                    snapshot.insert(relative, EntrySnapshot::Special(mode & 0o170000));
+                }
+            }
+        }
+
+        let mut snapshot = BTreeMap::new();
+        snapshot_directory(root, root, &mut snapshot);
+        snapshot
+    }
+
+    fn mixed_case(value: &str) -> String {
+        value
+            .chars()
+            .enumerate()
+            .map(|(index, character)| {
+                if index % 2 == 0 {
+                    character.to_ascii_uppercase()
+                } else {
+                    character.to_ascii_lowercase()
+                }
+            })
+            .collect()
+    }
+
+    /// Ordinary GRUB fallback remnants are retired only during existing-fallback replacement.
+    #[test]
+    fn clean_install_modes_retire_grub_remnants_and_preserve_other_slots() {
+        for mode in [UefiFallbackMode::Conservative, UefiFallbackMode::Optimistic] {
+            let temp = TempDir::new().unwrap();
+            let efi = temp.path().join("EFI");
+            let source = efi.join("AZLA");
+            let other = efi.join("AZL2A");
+            let fallback = efi.join("BOOT");
+            bundle(&source, b"mshv-source");
+            bundle(&fallback, b"old-mshv");
+            bundle(&other, b"other-slot");
+            fs::write(other.join("other.bin"), b"\0\xffunchanged").unwrap();
+
+            let noprefix_mixed = mixed_case(GRUB_NOPREFIX_EFI);
+            for name in [
+                mixed_case(GRUB2_CONFIG_FILENAME),
+                format!("{}.NEW", mixed_case(GRUB2_CONFIG_FILENAME)),
+                format!("{}.Old", mixed_case(GRUB2_CONFIG_FILENAME)),
+                noprefix_mixed.clone(),
+                format!("{noprefix_mixed}.NEW"),
+                format!("{}.Old", noprefix_mixed.to_ascii_lowercase()),
+            ] {
+                fs::write(fallback.join(name), b"ordinary-grub").unwrap();
+            }
+            let other_snapshot = snapshot_regular_files(&other);
+
+            let mut ctx = EngineContext {
+                servicing_type: ServicingType::CleanInstall,
+                install_index: 0,
+                esp_mount_path: ".".into(),
+                ..Default::default()
+            };
+            ctx.spec.os.uefi_fallback = mode;
+
+            esp::set_uefi_fallback_contents(&ctx, ServicingState::CleanInstallStaged, temp.path())
+                .unwrap();
+            esp::set_uefi_fallback_contents(&ctx, ServicingState::CleanInstallStaged, temp.path())
+                .unwrap();
+
+            validate_bundle(&fallback).unwrap();
+            for name in FILES {
+                assert_eq!(fs::read(fallback.join(name)).unwrap(), b"mshv-source");
+            }
+            assert_eq!(snapshot_regular_files(&other), other_snapshot);
+            for name in [
+                mixed_case(GRUB2_CONFIG_FILENAME),
+                format!("{}.NEW", mixed_case(GRUB2_CONFIG_FILENAME)),
+                format!("{}.Old", mixed_case(GRUB2_CONFIG_FILENAME)),
+                noprefix_mixed.clone(),
+                format!("{noprefix_mixed}.NEW"),
+                format!("{}.Old", noprefix_mixed.to_ascii_lowercase()),
+            ] {
+                assert!(!fallback.join(name).exists());
+            }
+        }
+    }
+
+    /// Ordinary GRUB names and remnants remain invalid in source, copy, and replacement paths.
+    #[test]
+    fn rejects_grub_names_strictly_across_source_slot_and_replacement() {
+        let ordinary_names = [GRUB2_CONFIG_FILENAME, GRUB_NOPREFIX_EFI];
+        for base in ordinary_names {
+            for name in [
+                base.to_string(),
+                format!("{base}.new"),
+                format!("{base}.old"),
+            ] {
+                let temp = TempDir::new().unwrap();
+                let source = temp.path().join("source");
+                let target = temp.path().join("target");
+                bundle(&source, b"mshv");
+                fs::write(source.join(&name), b"ordinary").unwrap();
+
+                assert!(validate_bundle(&source).is_err());
+                assert!(copy_bundle(&source, &target).is_err());
+                assert!(!target.exists());
+
+                fs::remove_file(source.join(&name)).unwrap();
+                let fallback = temp.path().join("fallback");
+                bundle(&fallback, b"old");
+                fs::write(source.join(&name), b"ordinary").unwrap();
+                let fallback_before = snapshot_regular_files(&fallback);
+                assert!(replace_bundle(&source, &fallback).is_err());
+                assert_eq!(snapshot_regular_files(&fallback), fallback_before);
+            }
+        }
+    }
+
+    /// Existing copy destinations keep the strict MSHV policy.
+    #[test]
+    fn copy_rejects_grub_names_in_existing_slot_destination() {
+        for base in [GRUB2_CONFIG_FILENAME, GRUB_NOPREFIX_EFI] {
+            for name in [
+                mixed_case(base),
+                format!("{}.NEW", mixed_case(base)),
+                format!("{}.Old", mixed_case(base)),
+            ] {
+                let temp = TempDir::new().unwrap();
+                let source = temp.path().join("source");
+                let target = temp.path().join("target");
+                bundle(&source, b"mshv");
+                bundle(&target, b"retained");
+                fs::write(target.join(&name), b"ordinary").unwrap();
+                let before = snapshot_complete(&target);
+
+                assert!(copy_bundle(&source, &target).is_err());
+                assert_eq!(snapshot_complete(&target), before);
+            }
+        }
+    }
+
+    /// Unknown and special destination entries abort replacement before any destination change.
+    #[test]
+    fn rejects_unknown_and_non_regular_fallback_entries_before_mutation() {
+        let temp = TempDir::new().unwrap();
+        let source = temp.path().join("source");
+        bundle(&source, b"new");
+        let fallback = temp.path().join("fallback");
+        bundle(&fallback, b"old");
+        fs::write(fallback.join("unknown.bin"), b"unknown").unwrap();
+        let before = snapshot_complete(&fallback);
+        assert!(replace_bundle(&source, &fallback).is_err());
+        assert_eq!(snapshot_complete(&fallback), before);
+
+        fs::remove_file(fallback.join("unknown.bin")).unwrap();
+        let outside = temp.path().join("outside");
+        fs::write(&outside, b"sentinel").unwrap();
+        unix_fs::symlink(&outside, fallback.join("grub.cfg")).unwrap();
+        let before = snapshot_complete(&fallback);
+        assert!(replace_bundle(&source, &fallback).is_err());
+        assert_eq!(snapshot_complete(&fallback), before);
+        assert_eq!(fs::read(&outside).unwrap(), b"sentinel");
+        assert!(fs::symlink_metadata(fallback.join("grub.cfg"))
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        fs::remove_file(fallback.join("grub.cfg")).unwrap();
+
+        mkfifo(&fallback.join("grub.cfg"), Mode::S_IRUSR | Mode::S_IWUSR).unwrap();
+        let before = snapshot_complete(&fallback);
+        assert!(replace_bundle(&source, &fallback).is_err());
+        assert_eq!(snapshot_complete(&fallback), before);
+        assert_eq!(
+            fs::symlink_metadata(fallback.join("grub.cfg"))
+                .unwrap()
+                .mode()
+                & 0o170000,
+            0o010000,
+            "grub.cfg FIFO type must remain a FIFO"
+        );
+        fs::remove_file(fallback.join("grub.cfg")).unwrap();
+
+        fs::create_dir(fallback.join("grub.cfg")).unwrap();
+        fs::write(fallback.join("grub.cfg/child.bin"), b"directory-child").unwrap();
+        let before = snapshot_complete(&fallback);
+        assert!(replace_bundle(&source, &fallback).is_err());
+        assert_eq!(snapshot_complete(&fallback), before);
     }
 
     /// Retrying publication replaces stale files and removes backups.
