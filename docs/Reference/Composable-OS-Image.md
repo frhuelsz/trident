@@ -240,6 +240,11 @@ The metadata file MUST contain a JSON object with the following fields:
 If the object contains other fields, readers MUST ignore them. A writer SHOULD
 NOT add any other fields to the object.
 
+**Trident-specific validation exception:** For COSI 1.1 and later, Trident
+accepts omission of `osPackages` only when the parsed `osRelease`
+`VARIANT_ID` value is exactly `azurecontainerlinux`. This exception does not
+change the general COSI requirement or COSI 1.0 behavior.
+
 ##### `Filesystem` Object
 
 This object carries information about a filesystem and the partition it comes
@@ -363,7 +368,11 @@ The `osArch` field is case-insensitive.
 ##### `OsPackage` Object
 
 The `osPackages` field in the root object MUST contain an array of `OsPackage`
-objects. Each object represents a package installed in the OS.
+objects. Each object represents a package installed in the OS. When present in
+COSI 1.1 or later, all package entries MUST include `release` and `arch`,
+including entries for ACL images. Trident's separate validation exception
+permits omission of the entire field for COSI 1.1 and later only when the
+parsed `osRelease` `VARIANT_ID` value is exactly `azurecontainerlinux`.
 
 | Field     | Type   | Added in | Required        | Description                           |
 | --------- | ------ | -------- | --------------- | ------------------------------------- |
@@ -636,6 +645,11 @@ making them invalid JSON. They are provided for illustration purposes only.
 - Root field `osPackages` is now required.
 - Field `sha384` in `ImageFile` object is now required.
 - Fields `release` and `arch` in `OsPackage` object are now required.
+
+For COSI 1.1 and later, Trident has a separate validation exception permitting
+omission of `osPackages` only when the parsed `osRelease` `VARIANT_ID` value is
+exactly `azurecontainerlinux`; the historical COSI 1.1 requirement above is
+unchanged.
 
 ### Revision 1.0
 

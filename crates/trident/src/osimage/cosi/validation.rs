@@ -2,6 +2,8 @@ use std::collections::{HashMap, HashSet};
 
 use log::warn;
 
+use osutils::osrelease::AZURE_CONTAINER_LINUX_VARIANT_ID;
+
 use super::{
     error::{CosiMetadataError, CosiMetadataErrorKind},
     metadata::{
@@ -81,23 +83,27 @@ impl CosiMetadata {
                 _ => {}
             }
 
-            // Ensure osPackages are present and all required info is provided.
-            let Some(os_packages) = &self.os_packages else {
+            // Trident permits omitting osPackages only for the ACL variant.
+            if self.os_packages.is_none()
+                && self.os_release.variant_id.as_deref() != Some(AZURE_CONTAINER_LINUX_VARIANT_ID)
+            {
                 return mk_err(CosiMetadataErrorKind::V1_1OsPackagesRequired);
-            };
+            }
 
-            // Ensure both release and arch are provided.
-            for os_package in os_packages {
-                if os_package.release.is_none() {
-                    return mk_err(CosiMetadataErrorKind::V1_1OsPackageMissingRelease(
-                        os_package.name.clone(),
-                    ));
-                }
+            if let Some(os_packages) = &self.os_packages {
+                // Ensure both release and arch are provided.
+                for os_package in os_packages {
+                    if os_package.release.is_none() {
+                        return mk_err(CosiMetadataErrorKind::V1_1OsPackageMissingRelease(
+                            os_package.name.clone(),
+                        ));
+                    }
 
-                if os_package.arch.is_none() {
-                    return mk_err(CosiMetadataErrorKind::V1_1OsPackageMissingArch(
-                        os_package.name.clone(),
-                    ));
+                    if os_package.arch.is_none() {
+                        return mk_err(CosiMetadataErrorKind::V1_1OsPackageMissingArch(
+                            os_package.name.clone(),
+                        ));
+                    }
                 }
             }
         }
@@ -426,8 +432,45 @@ mod tests {
             CosiMetadataErrorKind::V1_1OsPackagesRequired,
         );
 
+        // A non-equal variant that contains the ACL value is not exempt.
+        let mut similar_non_acl_variant = base.clone();
+        similar_non_acl_variant["osRelease"] = json!("VARIANT_ID=otherazurecontainerlinux\n");
+        similar_non_acl_variant
+            .as_object_mut()
+            .unwrap()
+            .remove("osPackages");
+        assert_validate_err_kind(
+            similar_non_acl_variant,
+            CosiMetadataErrorKind::V1_1OsPackagesRequired,
+        );
+
+        // Trident permits omitted osPackages when VARIANT_ID identifies ACL,
+        // regardless of the distro ID.
+        let mut acl_without_id = base.clone();
+        acl_without_id["osRelease"] = json!("VARIANT_ID=azurecontainerlinux\n");
+        acl_without_id.as_object_mut().unwrap().remove("osPackages");
+        parse_and_validate(acl_without_id).unwrap();
+
+        let mut acl_with_azurelinux_id = base.clone();
+        acl_with_azurelinux_id["osRelease"] =
+            json!("ID=azurelinux\nVERSION_ID=3.0\nVARIANT_ID=azurecontainerlinux\n");
+        acl_with_azurelinux_id
+            .as_object_mut()
+            .unwrap()
+            .remove("osPackages");
+        parse_and_validate(acl_with_azurelinux_id).unwrap();
+
+        let mut acl_with_other_id = base.clone();
+        acl_with_other_id["osRelease"] = json!("ID=other-linux\nVARIANT_ID=azurecontainerlinux\n");
+        acl_with_other_id
+            .as_object_mut()
+            .unwrap()
+            .remove("osPackages");
+        parse_and_validate(acl_with_other_id).unwrap();
+
         // v1.1 requires per-package release.
         let mut missing_release = base.clone();
+        missing_release["osRelease"] = json!("VARIANT_ID=azurecontainerlinux\n");
         missing_release["osPackages"][0]
             .as_object_mut()
             .unwrap()
@@ -439,6 +482,7 @@ mod tests {
 
         // v1.1 requires per-package arch.
         let mut missing_arch = base.clone();
+        missing_arch["osRelease"] = json!("VARIANT_ID=azurecontainerlinux\n");
         missing_arch["osPackages"][0]
             .as_object_mut()
             .unwrap()
@@ -567,6 +611,23 @@ mod tests {
         // Sanity: base should validate.
         let metadata = parse_and_validate(base.clone()).unwrap();
         assert_eq!(metadata.version, KnownMetadataVersion::V1_2);
+
+        // Trident permits omitted osPackages for ACL in v1.2 as well.
+        let mut acl_without_os_packages = base.clone();
+        acl_without_os_packages["osRelease"] = json!("VARIANT_ID=azurecontainerlinux\n");
+        acl_without_os_packages
+            .as_object_mut()
+            .unwrap()
+            .remove("osPackages");
+        parse_and_validate(acl_without_os_packages).unwrap();
+
+        // Non-ACL v1.2 metadata still requires osPackages.
+        let mut no_os_packages = base.clone();
+        no_os_packages.as_object_mut().unwrap().remove("osPackages");
+        assert_validate_err_kind(
+            no_os_packages,
+            CosiMetadataErrorKind::V1_1OsPackagesRequired,
+        );
 
         // v1.2 requires compression info.
         let mut no_compression = base.clone();
