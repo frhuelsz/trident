@@ -30,16 +30,27 @@ const SYSTEMD_SYSEXT: &str = "systemd-sysext";
 /// SystemD service for merging confexts.
 const SYSTEMD_CONFEXT: &str = "systemd-confext";
 
-/// Returns whether the given OS configuration requires the os-modifier binary to be present.
-fn os_config_requires_os_modifier(ctx: &EngineContext) -> bool {
+/// Returns whether the given OS configuration requires changes to be made to the OS.
+fn os_changes_required(ctx: &EngineContext) -> bool {
     let os_config = &ctx.spec.os;
-    !os_config.users.is_empty()
-        || os_config.hostname.is_some()
-        || !os_config.modules.is_empty()
-        || !os_config.services.enable.is_empty()
-        || !os_config.services.disable.is_empty()
-        || !os_config.kernel_command_line.extra_command_line.is_empty()
-        || should_carry_over_hostname(ctx)
+    match ctx.servicing_type {
+        ServicingType::CleanInstall | ServicingType::AbUpdate => {
+            !os_config.users.is_empty()
+                || os_config.hostname.is_some()
+                || !os_config.modules.is_empty()
+                || !os_config.services.enable.is_empty()
+                || !os_config.services.disable.is_empty()
+                || !os_config.kernel_command_line.extra_command_line.is_empty()
+                || should_carry_over_hostname(ctx)
+                || !os_config.sysexts.is_empty()
+                || !os_config.confexts.is_empty()
+        }
+        ServicingType::RuntimeUpdate => {
+            (!os_config.sysexts.is_empty() && ctx.spec_old.os.sysexts.is_empty())
+                || (!os_config.confexts.is_empty() && ctx.spec_old.os.confexts.is_empty())
+        }
+        _ => false,
+    }
 }
 
 /// Returns whether the given MOS configuration requires the os-modifier binary to be present.
@@ -103,7 +114,7 @@ impl Subsystem for OsConfigSubsystem {
 
     fn validate_host_config(&self, ctx: &EngineContext) -> Result<(), TridentError> {
         // If the os-modifier binary is required but not present, return an error.
-        if os_config_requires_os_modifier(ctx) && !Path::new(OS_MODIFIER_BINARY_PATH).exists() {
+        if os_changes_required(ctx) && !Path::new(OS_MODIFIER_BINARY_PATH).exists() {
             return Err(TridentError::new(
                 ExecutionEnvironmentMisconfigurationError::FindOSModifierBinary {
                     binary_path: OS_MODIFIER_BINARY_PATH.to_string(),
@@ -142,30 +153,47 @@ impl Subsystem for OsConfigSubsystem {
 
     #[tracing::instrument(name = "osconfig_configuration", skip_all)]
     fn configure(&mut self, ctx: &EngineContext) -> Result<(), TridentError> {
-        if ctx.servicing_type != ServicingType::CleanInstall
-            && ctx.servicing_type != ServicingType::AbUpdate
-        {
-            debug!(
-                "Skipping step 'Configure' for subsystem '{}' during servicing type '{:?}'",
-                self.name(),
-                ctx.servicing_type
-            );
-            return Ok(());
+        configure_os_modifier_with(ctx, self.prev_hostname.as_deref(), |config, path| {
+            config
+                .call_os_modifier(path)
+                .structured(ServicingError::RunOsModifier)
+        })
+    }
+}
+
+/// Configures OS changes and invokes OS Modifier through the supplied runner.
+///
+/// Keeping the runner private allows unit tests to observe the same decision,
+/// configuration, and executable path used by production without executing the binary.
+fn configure_os_modifier_with(
+    ctx: &EngineContext,
+    prev_hostname: Option<&str>,
+    run_os_modifier: impl FnOnce(&OSModifierConfig, &Path) -> Result<(), TridentError>,
+) -> Result<(), TridentError> {
+    if !os_changes_required(ctx) {
+        debug!(
+            "Skipping step 'Configure' for subsystem 'os-config' during servicing type '{:?}'",
+            ctx.servicing_type
+        );
+        return Ok(());
+    }
+
+    if ctx.is_uki()? && ctx.storage_graph.root_fs_is_verity() {
+        error!("Skipping OS configuration changes requested in Host Configuration because UKI root-verity is in use.");
+        return Ok(());
+    }
+
+    let mut os_modifier_config = OSModifierConfig::default();
+    if ctx.servicing_type == ServicingType::RuntimeUpdate {
+        let mut services = trident_api::config::Services::default();
+        if !ctx.spec.os.sysexts.is_empty() {
+            services.enable.push(SYSTEMD_SYSEXT.to_string());
         }
-
-        if !os_config_requires_os_modifier(ctx) {
-            debug!(
-                "Skipping step 'Configure' for subsystem '{}' as OS modifier is not required",
-                self.name()
-            );
-            return Ok(());
-        } else if ctx.is_uki()? && ctx.storage_graph.root_fs_is_verity() {
-            error!("Skipping OS configuration changes requested in Host Configuration because UKI root-verity is in use.");
-            return Ok(());
+        if !ctx.spec.os.confexts.is_empty() {
+            services.enable.push(SYSTEMD_CONFEXT.to_string());
         }
-
-        let mut os_modifier_config = OSModifierConfig::default();
-
+        os_modifier_config.services = Some(services);
+    } else {
         if !ctx.spec.os.users.is_empty() {
             debug!("Setting up users");
             os_modifier_config.users =
@@ -179,7 +207,7 @@ impl Subsystem for OsConfigSubsystem {
             // If no hostname is provided during A/B Update, carry forward the existing machine
             // hostname into the new root
             debug!("Carrying over hostname");
-            os_modifier_config.hostname = self.prev_hostname.clone();
+            os_modifier_config.hostname = prev_hostname.map(str::to_string);
         }
 
         if !ctx.spec.os.modules.is_empty() {
@@ -232,13 +260,14 @@ impl Subsystem for OsConfigSubsystem {
             debug!("Updating SELinux config");
             os_modifier_config.selinux = Some(ctx.spec.os.selinux.clone());
         }
-
-        os_modifier_config
-            .call_os_modifier(Path::new(OS_MODIFIER_NEWROOT_PATH))
-            .structured(ServicingError::RunOsModifier)?;
-
-        Ok(())
     }
+
+    let os_modifier_path = if ctx.servicing_type == ServicingType::RuntimeUpdate {
+        Path::new(OS_MODIFIER_BINARY_PATH)
+    } else {
+        Path::new(OS_MODIFIER_NEWROOT_PATH)
+    };
+    run_os_modifier(&os_modifier_config, os_modifier_path)
 }
 
 #[derive(Default, Debug)]
@@ -324,83 +353,402 @@ impl Subsystem for MosConfigSubsystem {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
+    use osutils::osmodifier::OSModifierConfig;
     use trident_api::{
         config::{
-            HostConfiguration, KernelCommandLine, ManagementOs, Module, Os, Password, Selinux,
-            Services, UefiFallbackMode, User,
+            HostConfiguration, KernelCommandLine, ManagementOs, Module, Password, Services, User,
         },
         status::ServicingType,
     };
 
-    use crate::engine::EngineContext;
+    use crate::{engine::EngineContext, OS_MODIFIER_BINARY_PATH, OS_MODIFIER_NEWROOT_PATH};
+
+    use super::{configure_os_modifier_with, os_changes_required};
+
+    fn extension() -> trident_api::config::Extension {
+        serde_yaml::from_str(
+            "url: https://example.com/extension.raw\nsha384: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n",
+        )
+        .unwrap()
+    }
+
+    fn context(servicing_type: ServicingType) -> EngineContext {
+        EngineContext {
+            servicing_type,
+            is_uki: Some(false),
+            ..Default::default()
+        }
+    }
+
+    #[derive(Debug)]
+    struct Invocation {
+        path: PathBuf,
+        users: bool,
+        hostname: Option<String>,
+        modules: bool,
+        services: Option<Services>,
+        kernel_command_line: bool,
+        selinux: bool,
+    }
+
+    fn run_recorded(ctx: &EngineContext, prev_hostname: Option<&str>) -> Vec<Invocation> {
+        let mut invocations = Vec::new();
+        configure_os_modifier_with(ctx, prev_hostname, |config: &OSModifierConfig, path| {
+            invocations.push(Invocation {
+                path: path.to_path_buf(),
+                users: !config.users.is_empty(),
+                hostname: config.hostname.clone(),
+                modules: !config.modules.is_empty(),
+                services: config.services.clone(),
+                kernel_command_line: config.kernel_command_line.is_some(),
+                selinux: config.selinux.is_some(),
+            });
+            Ok(())
+        })
+        .unwrap();
+        invocations
+    }
+
+    fn assert_services(ctx: &EngineContext, expected_enable: &[&str], expected_disable: &[&str]) {
+        let invocations = run_recorded(ctx, None);
+        assert_eq!(invocations.len(), 1);
+        let invocation = &invocations[0];
+        let expected_path = if ctx.servicing_type == ServicingType::RuntimeUpdate {
+            OS_MODIFIER_BINARY_PATH
+        } else {
+            OS_MODIFIER_NEWROOT_PATH
+        };
+        assert_eq!(invocation.path, PathBuf::from(expected_path));
+        assert_eq!(
+            invocation.services,
+            Some(Services {
+                enable: expected_enable.iter().map(|s| (*s).to_string()).collect(),
+                disable: expected_disable.iter().map(|s| (*s).to_string()).collect(),
+            })
+        );
+    }
 
     #[test]
-    fn test_os_config_requires_os_modifier() {
-        use super::os_config_requires_os_modifier;
-
-        // Manually create an empty EngineContext struct. This is the same as
-        // EngineContext::default(), but this way it will break if the struct
-        // changes in the future, forcing us to update this test.
-        let mk_ctx = || EngineContext {
-            spec: HostConfiguration {
-                os: Os {
-                    netplan: None,
-                    selinux: Selinux::default(),
-                    users: vec![],
-                    additional_files: vec![],
-                    hostname: None,
-                    modules: vec![],
-                    services: Services::default(),
-                    kernel_command_line: KernelCommandLine::default(),
-                    sysexts: vec![],
-                    confexts: vec![],
-                    uefi_fallback: UefiFallbackMode::default(),
-                },
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let mut ctx = mk_ctx();
-        assert!(!os_config_requires_os_modifier(&ctx));
-
+    fn test_os_changes_required_by_servicing_type() {
+        let mut ctx = context(ServicingType::CleanInstall);
+        assert!(!os_changes_required(&ctx));
         ctx.spec.os.users.push(User {
             name: "test".to_string(),
             password: Password::Locked,
             ..Default::default()
         });
-        assert!(os_config_requires_os_modifier(&ctx));
+        assert!(os_changes_required(&ctx));
 
-        ctx = mk_ctx();
+        let mut ctx = context(ServicingType::CleanInstall);
         ctx.spec.os.hostname = Some("test".to_string());
-        assert!(os_config_requires_os_modifier(&ctx));
+        assert!(os_changes_required(&ctx));
 
-        ctx = mk_ctx();
+        let mut ctx = context(ServicingType::CleanInstall);
         ctx.spec.os.modules.push(Module {
             name: "test".to_string(),
             ..Default::default()
         });
-        assert!(os_config_requires_os_modifier(&ctx));
+        assert!(os_changes_required(&ctx));
 
-        ctx = mk_ctx();
-        ctx.spec.os.services = Services {
-            enable: vec!["enabled-test".to_string()],
-            disable: vec!["disabled-test".to_string()],
-        };
-        assert!(os_config_requires_os_modifier(&ctx));
+        let mut ctx = context(ServicingType::CleanInstall);
+        ctx.spec.os.services.enable.push("enabled-test".to_string());
+        assert!(os_changes_required(&ctx));
 
-        ctx = mk_ctx();
+        let mut ctx = context(ServicingType::CleanInstall);
+        ctx.spec
+            .os
+            .services
+            .disable
+            .push("disabled-test".to_string());
+        assert!(os_changes_required(&ctx));
+
+        let mut ctx = context(ServicingType::CleanInstall);
         ctx.spec.os.kernel_command_line = KernelCommandLine {
             extra_command_line: vec!["test".to_string()],
         };
-        assert!(os_config_requires_os_modifier(&ctx));
+        assert!(os_changes_required(&ctx));
 
-        ctx = mk_ctx();
-        ctx.servicing_type = ServicingType::AbUpdate;
-        assert!(os_config_requires_os_modifier(&ctx));
+        let mut ctx = context(ServicingType::CleanInstall);
+        ctx.spec.os.sysexts.push(extension());
+        assert!(os_changes_required(&ctx));
+        let mut ctx = context(ServicingType::CleanInstall);
+        ctx.spec.os.confexts.push(extension());
+        assert!(os_changes_required(&ctx));
+
+        let mut ctx = context(ServicingType::AbUpdate);
         ctx.spec.internal_params = serde_yaml::from_str("disableHostnameCarryOver: true").unwrap();
-        assert!(!os_config_requires_os_modifier(&ctx));
+        assert!(!os_changes_required(&ctx));
 
-        // TODO(15251): Add case for sysexts and confexts
+        // Check every legacy A/B trigger without the default hostname carry-over masking it.
+        let mut ctx = context(ServicingType::AbUpdate);
+        ctx.spec.internal_params = serde_yaml::from_str("disableHostnameCarryOver: true").unwrap();
+        ctx.spec.os.users.push(User {
+            name: "test".to_string(),
+            password: Password::Locked,
+            ..Default::default()
+        });
+        assert!(os_changes_required(&ctx));
+
+        let mut ctx = context(ServicingType::AbUpdate);
+        ctx.spec.internal_params = serde_yaml::from_str("disableHostnameCarryOver: true").unwrap();
+        ctx.spec.os.hostname = Some("test".to_string());
+        assert!(os_changes_required(&ctx));
+
+        let mut ctx = context(ServicingType::AbUpdate);
+        ctx.spec.internal_params = serde_yaml::from_str("disableHostnameCarryOver: true").unwrap();
+        ctx.spec.os.modules.push(Module {
+            name: "test".to_string(),
+            ..Default::default()
+        });
+        assert!(os_changes_required(&ctx));
+
+        let mut ctx = context(ServicingType::AbUpdate);
+        ctx.spec.internal_params = serde_yaml::from_str("disableHostnameCarryOver: true").unwrap();
+        ctx.spec.os.services.enable.push("enabled-test".to_string());
+        assert!(os_changes_required(&ctx));
+
+        let mut ctx = context(ServicingType::AbUpdate);
+        ctx.spec.internal_params = serde_yaml::from_str("disableHostnameCarryOver: true").unwrap();
+        ctx.spec
+            .os
+            .services
+            .disable
+            .push("disabled-test".to_string());
+        assert!(os_changes_required(&ctx));
+
+        let mut ctx = context(ServicingType::AbUpdate);
+        ctx.spec.internal_params = serde_yaml::from_str("disableHostnameCarryOver: true").unwrap();
+        ctx.spec.os.kernel_command_line = KernelCommandLine {
+            extra_command_line: vec!["test".to_string()],
+        };
+        assert!(os_changes_required(&ctx));
+
+        let mut ctx = context(ServicingType::AbUpdate);
+        assert!(os_changes_required(&ctx));
+        ctx.spec.internal_params = serde_yaml::from_str("disableHostnameCarryOver: true").unwrap();
+        assert!(!os_changes_required(&ctx));
+
+        let mut ctx = context(ServicingType::AbUpdate);
+        ctx.spec.internal_params = serde_yaml::from_str("disableHostnameCarryOver: true").unwrap();
+        ctx.spec.os.sysexts.push(extension());
+        assert!(os_changes_required(&ctx));
+        let mut ctx = context(ServicingType::AbUpdate);
+        ctx.spec.internal_params = serde_yaml::from_str("disableHostnameCarryOver: true").unwrap();
+        ctx.spec.os.confexts.push(extension());
+        assert!(os_changes_required(&ctx));
+
+        let mut ctx = context(ServicingType::RuntimeUpdate);
+        ctx.spec.os.sysexts.push(extension());
+        assert!(os_changes_required(&ctx));
+        let mut ctx = context(ServicingType::RuntimeUpdate);
+        ctx.spec.os.confexts.push(extension());
+        assert!(os_changes_required(&ctx));
+
+        let mut ctx = context(ServicingType::RuntimeUpdate);
+        ctx.spec.os.sysexts.push(extension());
+        ctx.spec_old.os.sysexts.push(extension());
+        assert!(!os_changes_required(&ctx));
+        let mut ctx = context(ServicingType::RuntimeUpdate);
+        ctx.spec_old.os.sysexts.push(extension());
+        assert!(!os_changes_required(&ctx));
+
+        let mut ctx = context(ServicingType::RuntimeUpdate);
+        ctx.spec.os.confexts.push(extension());
+        ctx.spec_old.os.confexts.push(extension());
+        assert!(!os_changes_required(&ctx));
+        let mut ctx = context(ServicingType::RuntimeUpdate);
+        ctx.spec_old.os.confexts.push(extension());
+        assert!(!os_changes_required(&ctx));
+
+        let mut ctx = context(ServicingType::RuntimeUpdate);
+        ctx.spec.os.hostname = Some("ignored".to_string());
+        ctx.spec.os.modules.push(Module::default());
+        ctx.spec.os.services.enable.push("ignored".to_string());
+        ctx.spec
+            .os
+            .kernel_command_line
+            .extra_command_line
+            .push("ignored".to_string());
+        assert!(!os_changes_required(&ctx));
+
+        let mut ctx = context(ServicingType::NoActiveServicing);
+        ctx.spec.os.sysexts.push(extension());
+        ctx.spec.os.confexts.push(extension());
+        assert!(!os_changes_required(&ctx));
+        assert!(run_recorded(&ctx, None).is_empty());
+    }
+
+    #[test]
+    fn test_extension_services_are_configured_per_servicing_type() {
+        for servicing_type in [ServicingType::CleanInstall, ServicingType::AbUpdate] {
+            let mut sysext_ctx = context(servicing_type);
+            sysext_ctx.spec.os.sysexts.push(extension());
+            if servicing_type == ServicingType::AbUpdate {
+                sysext_ctx.spec.internal_params =
+                    serde_yaml::from_str("disableHostnameCarryOver: true").unwrap();
+            }
+            assert_services(&sysext_ctx, &["systemd-sysext"], &[]);
+
+            let mut confext_ctx = context(servicing_type);
+            confext_ctx.spec.os.confexts.push(extension());
+            if servicing_type == ServicingType::AbUpdate {
+                confext_ctx.spec.internal_params =
+                    serde_yaml::from_str("disableHostnameCarryOver: true").unwrap();
+            }
+            assert_services(&confext_ctx, &["systemd-confext"], &[]);
+        }
+
+        let mut both_ctx = context(ServicingType::AbUpdate);
+        both_ctx.spec.internal_params =
+            serde_yaml::from_str("disableHostnameCarryOver: true").unwrap();
+        both_ctx.spec.os.sysexts.push(extension());
+        both_ctx.spec.os.confexts.push(extension());
+        assert_services(&both_ctx, &["systemd-sysext", "systemd-confext"], &[]);
+    }
+
+    #[test]
+    fn test_runtime_update_invocations_only_enable_configured_extensions() {
+        let mut sysext_ctx = context(ServicingType::RuntimeUpdate);
+        sysext_ctx.spec.os.sysexts.push(extension());
+        sysext_ctx.spec.os.hostname = Some("ignored".to_string());
+        sysext_ctx
+            .spec
+            .os
+            .services
+            .disable
+            .push("ignored".to_string());
+        let calls = run_recorded(&sysext_ctx, None);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].path, PathBuf::from("/usr/bin/osmodifier"));
+        assert_eq!(
+            calls[0].services.as_ref().unwrap().enable,
+            ["systemd-sysext"]
+        );
+        assert!(calls[0].services.as_ref().unwrap().disable.is_empty());
+        assert!(calls[0].hostname.is_none());
+        assert!(!calls[0].users && !calls[0].modules);
+        assert!(!calls[0].kernel_command_line && !calls[0].selinux);
+
+        let mut confext_ctx = context(ServicingType::RuntimeUpdate);
+        confext_ctx.spec.os.confexts.push(extension());
+        assert_services(&confext_ctx, &["systemd-confext"], &[]);
+
+        let mut both_ctx = context(ServicingType::RuntimeUpdate);
+        both_ctx.spec.os.sysexts.push(extension());
+        both_ctx.spec.os.confexts.push(extension());
+        assert_services(&both_ctx, &["systemd-sysext", "systemd-confext"], &[]);
+
+        // One new kind admits the runtime operation; enables cover both new non-empty lists.
+        let mut cross_kind_ctx = context(ServicingType::RuntimeUpdate);
+        cross_kind_ctx.spec.os.sysexts.push(extension());
+        cross_kind_ctx.spec.os.confexts.push(extension());
+        cross_kind_ctx.spec_old.os.confexts.push(extension());
+        assert!(os_changes_required(&cross_kind_ctx));
+        assert_services(&cross_kind_ctx, &["systemd-sysext", "systemd-confext"], &[]);
+    }
+
+    #[test]
+    fn test_runtime_update_skips_os_modifier_for_unchanged_removed_or_empty_extensions() {
+        let cases = [
+            (vec![extension()], vec![extension()], vec![], vec![]),
+            (vec![extension()], vec![], vec![], vec![]),
+            (vec![], vec![], vec![extension()], vec![extension()]),
+            (vec![], vec![], vec![extension()], vec![]),
+            (vec![extension()], vec![], vec![extension()], vec![]),
+            (vec![], vec![], vec![], vec![]),
+        ];
+        for (old_sysexts, new_sysexts, old_confexts, new_confexts) in cases {
+            let mut ctx = context(ServicingType::RuntimeUpdate);
+            ctx.spec_old.os.sysexts = old_sysexts;
+            ctx.spec.os.sysexts = new_sysexts;
+            ctx.spec_old.os.confexts = old_confexts;
+            ctx.spec.os.confexts = new_confexts;
+            assert!(!os_changes_required(&ctx));
+            assert!(run_recorded(&ctx, None).is_empty());
+        }
+    }
+
+    #[test]
+    fn test_legacy_install_and_ab_update_configuration_is_preserved() {
+        let mut clean_ctx = context(ServicingType::CleanInstall);
+        clean_ctx.spec.os.hostname = Some("clean-host".to_string());
+        clean_ctx.spec.os.modules.push(Module {
+            name: "test-module".to_string(),
+            ..Default::default()
+        });
+        clean_ctx.spec.os.services = Services {
+            enable: vec!["enabled-test".to_string()],
+            disable: vec!["disabled-test".to_string()],
+        };
+        clean_ctx.spec.os.kernel_command_line = KernelCommandLine {
+            extra_command_line: vec!["test-kernel-arg".to_string()],
+        };
+        let clean_calls = run_recorded(&clean_ctx, None);
+        assert_eq!(clean_calls.len(), 1);
+        assert_eq!(clean_calls[0].path, PathBuf::from("/tmp/osmodifier"));
+        assert!(!clean_calls[0].users);
+        assert_eq!(clean_calls[0].hostname.as_deref(), Some("clean-host"));
+        assert!(clean_calls[0].modules);
+        assert_eq!(
+            clean_calls[0].services,
+            Some(Services {
+                enable: vec!["enabled-test".to_string()],
+                disable: vec!["disabled-test".to_string()],
+            })
+        );
+        assert!(clean_calls[0].kernel_command_line);
+
+        let mut ab_ctx = context(ServicingType::AbUpdate);
+        ab_ctx.spec.os.modules.push(Module {
+            name: "test-module".to_string(),
+            ..Default::default()
+        });
+        ab_ctx
+            .spec
+            .os
+            .services
+            .enable
+            .push("enabled-test".to_string());
+        ab_ctx.spec.os.kernel_command_line = KernelCommandLine {
+            extra_command_line: vec!["test-kernel-arg".to_string()],
+        };
+        let ab_calls = run_recorded(&ab_ctx, Some("carried-host"));
+        assert_eq!(ab_calls.len(), 1);
+        assert_eq!(ab_calls[0].path, PathBuf::from("/tmp/osmodifier"));
+        assert!(!ab_calls[0].users);
+        assert_eq!(ab_calls[0].hostname.as_deref(), Some("carried-host"));
+        assert!(ab_calls[0].modules);
+        assert_eq!(
+            ab_calls[0].services.as_ref().unwrap().enable,
+            ["enabled-test"]
+        );
+        assert!(ab_calls[0].kernel_command_line);
+    }
+
+    #[test]
+    fn test_uki_root_verity_skips_all_os_modifier_invocations() {
+        let config: HostConfiguration = serde_yaml::from_str(include_str!(
+            "../../../../../tests/e2e_tests/trident_configurations/root-verity/trident-config.yaml"
+        ))
+        .unwrap();
+        let storage_graph = config.storage.build_graph().unwrap();
+        assert!(storage_graph.root_fs_is_verity());
+
+        for servicing_type in [
+            ServicingType::CleanInstall,
+            ServicingType::AbUpdate,
+            ServicingType::RuntimeUpdate,
+        ] {
+            let mut ctx = context(servicing_type);
+            ctx.spec.os.sysexts.push(extension());
+            ctx.spec.storage = config.storage.clone();
+            ctx.storage_graph = storage_graph.clone();
+            ctx.is_uki = Some(true);
+            assert!(os_changes_required(&ctx));
+            assert!(run_recorded(&ctx, None).is_empty());
+        }
     }
 
     #[test]
@@ -456,7 +804,7 @@ mod functional_test {
             is_uki: Some(false),
             ..Default::default()
         };
-        assert!(os_config_requires_os_modifier(&ctx));
+        assert!(os_changes_required(&ctx));
 
         fs::write(OS_MODIFIER_NEWROOT_PATH, b"").unwrap();
         let _mount = MountBuilder::default()
@@ -497,7 +845,7 @@ mod functional_test {
             is_uki: Some(false),
             ..Default::default()
         };
-        assert!(os_config_requires_os_modifier(&ctx));
+        assert!(os_changes_required(&ctx));
 
         fs::write(OS_MODIFIER_NEWROOT_PATH, b"").unwrap();
         let _mount = MountBuilder::default()
