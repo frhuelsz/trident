@@ -50,6 +50,12 @@ Do not skip these tests; compare baseline and change results.
 
 ## Rules
 
+- The `.factory-work/` entry in `.gitignore` is joined to the preceding line and does not
+  currently ignore job files. At intake, check a nested path with
+  `git check-ignore -v --no-index .factory-work/ignore-probe` and check for tracked job files
+  with `git ls-files -- .factory-work/`. If the ignore check fails, use the local
+  `.git/info/exclude` fallback in `factory-protocol`; recheck in each checkout. Never stage
+  job files.
 - Follow the "Pull request descriptions" section of `.github/copilot-instructions.md` for the
   final pull request.
 - Documentation under `docs/` is part of the contract; when behaviour changes, update the
