@@ -38,8 +38,16 @@ give it a timeout of at least 25 minutes and the integration run at least twice 
 The `all` group runs format, Rust, Go, then Tailor and stops on the first failure (`set -e`).
 If it fails, run each validation group it did not reach separately so all groups are covered.
 Within Rust, `make test` also stops at the first failing command. If the workspace tests fail,
-run the unreached client check separately:
+run the client check separately only if `trident-client` is in the current Cargo workspace:
 `cargo test --locked -p trident-client --all-features --no-fail-fast`.
+Likewise, run Tailor validation only when `tools/tailor/` exists. If either component is absent,
+record its checks as unavailable, not passed; retrying the command cannot restore missing source.
+The strict ready gate still requires supervisor resolution or a corrected validation plan for
+unreached checks.
+
+In this checkout, `scripts/cloud-agent/setup.sh` stops at `make install-protoc`, which has no
+target in the Makefile. Do not repeatedly rerun the unchanged setup script; ensure `protoc` and
+its protobuf development includes are available before running validation.
 
 Baseline observations to recheck, not assumed current failures:
 - Storage tests in `crates/trident/src/subsystems/storage/mod.rs` use a fixture disk path
