@@ -24,6 +24,7 @@ final_verification_until: 0.85  # re-verifying committed, reviewed work may stil
 | Purpose | Command |
 |---|---|
 | Targeted Rust tests (task loop) | `cargo test -p <crate> <module or test name>` |
+| `trident_api` tests | `cargo test --locked -p trident_api --all-features` |
 | Rust lint | `make check` |
 | Full source validation (integration test) | `scripts/cloud-agent/validate.sh all` |
 | Validation groups | `scripts/cloud-agent/validate.sh format`, `rust`, `go` or `tailor` |
@@ -33,6 +34,8 @@ final_verification_until: 0.85  # re-verifying committed, reviewed work may stil
 `validate.sh` runs source-only validation that does not need virtual machine images. Tests that
 need images, hardware or the end-to-end environments cannot run in the factory; record the
 acceptance criteria that depend on them as `unverified (environment)` with what a human must run.
+In the current revision, plain `cargo test --locked -p trident_api` fails because some tests use
+feature-gated dependencies.
 On a standard hosted runner with a cold build cache, `validate.sh all` takes about 11 minutes;
 give it a timeout of at least 25 minutes and the integration run at least twice the baseline.
 The `all` group runs format, Rust, Go, then Tailor and stops on the first failure (`set -e`).
@@ -40,6 +43,11 @@ If it fails, run each validation group it did not reach separately so all groups
 Within Rust, `make test` also stops at the first failing command. If the workspace tests fail,
 run the unreached client check separately:
 `cargo test --locked -p trident-client --all-features --no-fail-fast`.
+
+The setup script invokes `make install-protoc`, but the current `Makefile` has no such target.
+Check the target exists before relying on `scripts/cloud-agent/setup.sh`; otherwise setup stops
+at that invocation. Do not treat this as a test failure if the required tools are already
+available, but record any unavailable prerequisite and run independent validation groups.
 
 Baseline observations to recheck, not assumed current failures:
 - Storage tests in `crates/trident/src/subsystems/storage/mod.rs` use a fixture disk path
@@ -51,14 +59,17 @@ Baseline observations to recheck, not assumed current failures:
   failure, not an environment limitation; recheck it on each baseline.
 Do not skip these tests; compare baseline and change results.
 
-Tailor (`tools/tailor/`) is a separate Cargo workspace with its own pinned toolchain
-(`tools/tailor/rust-toolchain.toml`); root-workspace Cargo commands and `make check` do not cover
-it. A coder or reviewer changing Tailor runs the Tailor lint row above, not only its tests:
-`validate.sh tailor` fails on any fmt or clippy finding. Its CLI integration tests live in
+Tailor is a separate Cargo workspace when `tools/tailor/` is present, with its own pinned
+toolchain (`tools/tailor/rust-toolchain.toml`); check for that directory before using the Tailor
+task-loop commands. Root-workspace Cargo commands and `make check` do not cover it. When present,
+a coder or reviewer changing Tailor runs the Tailor lint row above, not only its tests:
+`validate.sh tailor` includes fmt and clippy. Its CLI integration tests live in
 `tools/tailor/crates/tailor/tests/` and its dry-runs need no container daemon. The workspace
 reports four ignored live-network tests; a pass does not mean they ran. When probing mutations in
 a copy of the workspace, also give the copy its own `CARGO_TARGET_DIR`: a shared target kept
-mutated artifacts after the copy was removed.
+mutated artifacts after the copy was removed. If `tools/tailor/` is absent from a revision, Tailor
+checks are not applicable; do not invoke workspace-specific commands. `validate.sh all` still
+attempts the Tailor group after the earlier groups succeed.
 
 ## Rules
 
