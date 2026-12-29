@@ -35,6 +35,11 @@ need images, hardware or the end-to-end environments cannot run in the factory; 
 acceptance criteria that depend on them as `unverified (environment)` with what a human must run.
 On a standard hosted runner with a cold build cache, `validate.sh all` takes about 11 minutes;
 give it a timeout of at least 25 minutes and the integration run at least twice the baseline.
+The script prints step names but not individual step wall times. For a measured total, run
+`/usr/bin/time -p timeout 1800 scripts/cloud-agent/validate.sh all`, increasing the timeout
+if needed to satisfy the baseline rule; report unmeasured step times as unavailable.
+Concurrent Cargo checks can wait on artifact locks, so account for overlap when interpreting
+timings.
 The `all` group runs format, Rust, Go, then Tailor and stops on the first failure (`set -e`).
 If it fails, run each validation group it did not reach separately so all groups are covered.
 Within Rust, `make test` also stops at the first failing command. If the workspace tests fail,
