@@ -34,6 +34,10 @@ on them as a library API.
   new optional fields may be added. A field that is renamed or given
   incompatible semantics comes with a `schemaVersion` bump and a documented
   migration path.
+- `slug` is a reserved name and cannot be used for a matrix axis or parameter.
+  The `${slug}` interpolation is available in `config:` string values (including
+  through parameter references), not in `base:`. It expands to the stable cell
+  slug, whose identity includes the resolved architecture and output format.
 - [Work orders](docs/reference/work-order.md) have their own `schemaVersion`;
   it remains `1` independently of the Tailor release version.
 

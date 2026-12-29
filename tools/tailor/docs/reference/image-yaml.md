@@ -30,8 +30,13 @@ Image Customizer schema *inside* `config:`; use IC for that check.
 ## Interpolation and local inputs
 
 `params` values may be strings, numbers, or booleans. `${axis}` and `${param}` expand in **string
-values** of `config:` (not mapping keys); parameters may reference other parameters. Unknown names,
-unterminated expressions, and parameter cycles are errors. For example:
+values** of `config:` (not mapping keys); parameters may reference other parameters. `${slug}` is
+also available there, directly or through parameter chains, and expands to the cell's full stable
+slug, including its axis values, resolved architecture, and output format. `slug` is reserved: it
+cannot be declared as a matrix axis or parameter. `${slug}` is unavailable in `base:`, whether
+written directly or reached through a parameter. Text `${slug}` supplied only by an axis value
+remains literal text rather than a slug reference. Unknown names, unterminated expressions, and
+parameter cycles are errors. For example:
 
 ```yaml
 matrix:
@@ -41,6 +46,8 @@ params:
 config:
   os:
     hostname: "${hostLabel}"
+    additionalFiles:
+      - source: "../../artifacts/${slug}.spdx.json"
 ```
 
 `base.oci.platform: "linux/${arch}"` also expands per cell. Relative `base.path`,
