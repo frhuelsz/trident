@@ -247,7 +247,7 @@ mod tests {
         // No implicit fallback the other direction either: a <labels>
         // element being present does not help when the configured source
         // is Hash.
-        let package = package_file(None, &[("cosi.metadata.sha384", BASE64_DIGEST)]);
+        let package = package_file(None, &[("cosi.metadata.sha384", HEX_DIGEST)]);
         let err = resolve_cosi_sha384(&package, CosiSha384Source::Hash).unwrap_err();
         assert!(matches!(
             err,
