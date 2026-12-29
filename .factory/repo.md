@@ -44,12 +44,22 @@ run the unreached client check separately:
 Baseline observations to recheck, not assumed current failures:
 - Storage tests in `crates/trident/src/subsystems/storage/mod.rs` use a fixture disk path
   that may not exist on a runner. Missing it caused two tests to fail at base `8f3b28e`;
-  compare the actual error and environment before classifying a failure.
-- At the same base, `TestUefiFallbackScriptMatchesLegacy` failed because the embedded script
-  in `tools/storm/e2e/scenario/uefi_fallback.go` differed from
+  the failures did not reproduce at base `9726c91`. Compare the actual error and environment
+  before classifying a failure.
+- At bases `8f3b28e` and `9726c91`, `TestUefiFallbackScriptMatchesLegacy` failed because the
+  embedded script in `tools/storm/e2e/scenario/uefi_fallback.go` differed from
   `tests/e2e_tests/helpers/uefi_fallback_validation_script.txt`. This was a source/test
   failure, not an environment limitation; recheck it on each baseline.
 Do not skip these tests; compare baseline and change results.
+
+For COSI metadata changes, the serde model and focused tests live in
+`crates/trident/src/osimage/cosi/metadata.rs`; the format reference is
+`docs/Reference/Composable-OS-Image.md`. Adding a `CosiMetadata` field also requires updating
+test struct literals in `crates/trident/src/osimage/cosi/mod.rs` and
+`crates/trident/src/osimage/cosi/derived_hc.rs`; search for all literals.
+Run `cargo test -p trident test_cosi_extensions --no-fail-fast` for the extension tests and
+`cargo test -p trident` for the crate. When a criterion covers both extension kinds, assert
+the requested fields for each record, not just one.
 
 Tailor (`tools/tailor/`) is a separate Cargo workspace with its own pinned toolchain
 (`tools/tailor/rust-toolchain.toml`); root-workspace Cargo commands and `make check` do not cover
