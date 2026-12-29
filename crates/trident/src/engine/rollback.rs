@@ -955,6 +955,7 @@ mod tests {
         for verity_usr in [false, true] {
             let mut ctx = acl_context(verity_usr);
             ctx.host_os_release.variant_id = None;
+            ctx.host_os_release.version_id = Some("3.0".to_owned());
             assert_eq!(
                 get_expected_device_path(&ctx).unwrap(),
                 PathBuf::from("/dev/shared-root")
