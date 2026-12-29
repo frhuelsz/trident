@@ -24,6 +24,13 @@ fn dependency_image(root: &Path, name: &str, body: &str) {
     fs::write(dir.join("base.img"), []).unwrap();
 }
 
+fn scheduled_cells(output: &str) -> Vec<&str> {
+    output
+        .lines()
+        .filter_map(|line| line.strip_prefix("# "))
+        .collect()
+}
+
 fn workspace_with_depends_on() -> TempDir {
     let tmp = TempDir::new().unwrap();
     tailor_in(tmp.path())
@@ -173,12 +180,8 @@ fn named_build_schedules_transitive_depends_on_cells_before_consumer() {
     let output = String::from_utf8_lossy(&output);
 
     assert!(output.contains("5 cell(s) (dry-run)"), "{output}");
-    let scheduled: Vec<&str> = output
-        .lines()
-        .filter_map(|line| line.strip_prefix("# "))
-        .collect();
     assert_eq!(
-        scheduled,
+        scheduled_cells(&output),
         [
             "foundation_amd64_cosi",
             "prepare_amd64_cosi",
@@ -209,9 +212,16 @@ fn consumer_filter_does_not_invalidate_an_explicit_depends_on_target() {
         .stdout
         .clone();
     let output = String::from_utf8_lossy(&output);
-    assert!(output.contains("4 cell(s) (dry-run)"), "{output}");
-    assert!(output.contains("# foundation_amd64_cosi"), "{output}");
-    assert!(output.contains("# consumer_lite_amd64_cosi"), "{output}");
+    assert_eq!(
+        scheduled_cells(&output),
+        [
+            "foundation_amd64_cosi",
+            "prepare_amd64_cosi",
+            "prepare_arm64_cosi",
+            "consumer_lite_amd64_cosi",
+        ],
+        "{output}"
+    );
 
     let output = tailor_in(ws.path())
         .args([
@@ -230,10 +240,16 @@ fn consumer_filter_does_not_invalidate_an_explicit_depends_on_target() {
         .get_output()
         .stdout
         .clone();
-    assert!(
-        String::from_utf8_lossy(&output).contains("4 cell(s) (dry-run)"),
-        "{}",
-        String::from_utf8_lossy(&output)
+    let output = String::from_utf8_lossy(&output);
+    assert_eq!(
+        scheduled_cells(&output),
+        [
+            "foundation_amd64_cosi",
+            "prepare_amd64_cosi",
+            "prepare_arm64_cosi",
+            "consumer_lite_amd64_cosi",
+        ],
+        "{output}"
     );
 
     tailor_in(ws.path())

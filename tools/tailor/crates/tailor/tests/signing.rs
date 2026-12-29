@@ -24,6 +24,18 @@ fn tailor() -> Command {
     cmd
 }
 
+fn dry_run_cell<'a>(output: &'a str, slug: &str) -> &'a str {
+    let start = output
+        .find(&format!("# {slug}"))
+        .unwrap_or_else(|| panic!("missing dry-run section for {slug}:\n{output}"));
+    let section = &output[start..];
+    let next_cell = section.match_indices("\n# ").find_map(|(index, _)| {
+        let line = section[index + 1..].lines().next().unwrap_or_default();
+        (!line.starts_with("# pass ")).then_some(index)
+    });
+    &section[..next_cell.unwrap_or(section.len())]
+}
+
 fn workspace_with_signed_prerequisite() -> TempDir {
     let tmp = TempDir::new().unwrap();
     let mut init = Command::cargo_bin("tailor").unwrap();
@@ -159,12 +171,24 @@ fn dry_run_includes_signing_for_a_signed_depends_on_prerequisite() {
     let output = String::from_utf8_lossy(&output);
 
     assert!(output.contains("2 cell(s) (dry-run)"), "{output}");
-    assert!(output.contains("# ok-default_amd64_cosi"), "{output}");
+    let signed = dry_run_cell(&output, "ok-default_amd64_cosi");
+    let unsigned = dry_run_cell(&output, "consumer_lite_amd64_cosi");
     assert!(
         output.contains("signing profile `test-ca` ready"),
         "{output}"
     );
-    assert!(output.contains("--output-image-format raw"), "{output}");
-    assert!(output.contains("inject-files"), "{output}");
-    assert!(output.contains("# consumer_lite_amd64_cosi"), "{output}");
+    assert!(
+        signed.contains("signed 3-pass")
+            && signed.contains("--output-image-format raw")
+            && signed.contains("pass 2/3: host-side sign")
+            && signed.contains("pass 3/3: inject-files"),
+        "signed prerequisite should render all signed passes:\n{signed}"
+    );
+    assert!(
+        !unsigned.contains("signed 3-pass")
+            && !unsigned.contains("--output-image-format raw")
+            && !unsigned.contains("pass 2/3: host-side sign")
+            && !unsigned.contains("pass 3/3: inject-files"),
+        "unsigned consumer must retain its ordinary build path:\n{unsigned}"
+    );
 }
