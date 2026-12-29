@@ -37,9 +37,9 @@ On a standard hosted runner with a cold build cache, `validate.sh all` takes abo
 give it a timeout of at least 25 minutes and the integration run at least twice the baseline.
 The `all` group runs format, Rust, Go, then Tailor and stops on the first failure (`set -e`).
 If it fails, run each validation group it did not reach separately so all groups are covered.
-Within Rust, `make test` also stops at the first failing command. If the workspace tests fail,
-run the unreached client check separately:
-`cargo test --locked -p trident-client --all-features --no-fail-fast`.
+Within Rust, `make test` runs `cargo test --all --no-fail-fast`. If it fails, inspect the
+failure and run any relevant, unreached validation groups separately; do not assume there is a
+separate client package or invent a Cargo package check that is not in this workspace.
 
 Baseline observations to recheck, not assumed current failures:
 - Storage tests in `crates/trident/src/subsystems/storage/mod.rs` use a fixture disk path
@@ -50,6 +50,14 @@ Baseline observations to recheck, not assumed current failures:
   `tests/e2e_tests/helpers/uefi_fallback_validation_script.txt`. This was a source/test
   failure, not an environment limitation; recheck it on each baseline.
 Do not skip these tests; compare baseline and change results.
+
+When changing a serialized field's encoding, search the whole repository for its key and
+classify every fixture, including tests that select a different source or exercise a missing
+value. Keep valid fixture values in the documented format and distinguish intentionally invalid
+inputs. For `cosi.metadata.sha384`, valid label fixtures are hex in
+`crates/trident-acl-agent/src/core/cosi_sha384.rs` and
+`crates/trident-acl-agent/src/core/nebraska/client.rs`; base64 remains appropriate for the
+legacy `hash` attribute.
 
 Tailor (`tools/tailor/`) is a separate Cargo workspace with its own pinned toolchain
 (`tools/tailor/rust-toolchain.toml`); root-workspace Cargo commands and `make check` do not cover
