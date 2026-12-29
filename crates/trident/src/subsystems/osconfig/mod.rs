@@ -1,13 +1,13 @@
-use std::{fs, path::Path};
+use std::{fs, os::unix::fs::MetadataExt, path::Path};
 
 use anyhow::Context;
 use log::{debug, error, info, warn};
 
 use osmodifier::{OSModifierConfig, OsModifierContext};
-use osutils::path;
+use osutils::{files, path};
 use trident_api::{
     config::{ManagementOs, Services, SshMode},
-    constants::internal_params::DISABLE_HOSTNAME_CARRY_OVER,
+    constants::internal_params::{DISABLE_HOSTNAME_CARRY_OVER, DISABLE_MACHINE_ID_CARRY_OVER},
     error::{ReportError, ServicingError, TridentError},
     is_default,
     status::ServicingType,
@@ -83,6 +83,41 @@ fn should_carry_over_hostname(ctx: &EngineContext) -> bool {
         && ctx.servicing_type == ServicingType::AbUpdate
 }
 
+/// Returns whether the machine ID should be carried over during an A/B update.
+fn should_carry_over_machine_id(ctx: &EngineContext) -> bool {
+    if ctx.host_os_release.get_distro().is_acl() {
+        return false;
+    }
+
+    !ctx.spec
+        .internal_params
+        .get_flag(DISABLE_MACHINE_ID_CARRY_OVER)
+        && ctx.servicing_type == ServicingType::AbUpdate
+}
+
+/// Safely copies the machine ID, preserving symlinks and applying source permissions.
+fn copy_machine_id(source: &Path, destination: &Path) -> Result<(), TridentError> {
+    let content = fs::read(source).structured(ServicingError::CopyMachineId)?;
+    let source_metadata = fs::metadata(source).structured(ServicingError::CopyMachineId)?;
+
+    if let Ok(destination_metadata) = fs::metadata(destination) {
+        if source_metadata.dev() == destination_metadata.dev()
+            && source_metadata.ino() == destination_metadata.ino()
+        {
+            return Ok(());
+        }
+    }
+
+    let resolved_destination =
+        files::resolve_destination_path(destination).structured(ServicingError::CopyMachineId)?;
+    files::atomic_write_file_with_permissions(
+        &resolved_destination,
+        &content,
+        source_metadata.permissions(),
+    )
+    .structured(ServicingError::CopyMachineId)
+}
+
 /// Returns whether a Runtime Update is sufficient or if an A/B Update is required.
 fn runtime_update_sufficient(ctx: &EngineContext) -> bool {
     let old_os = &ctx.spec_old.os;
@@ -136,11 +171,12 @@ impl Subsystem for OsConfigSubsystem {
         }
 
         if ctx.servicing_type == ServicingType::AbUpdate {
-            // Copy the current machine-id to the target root mount point to
-            // preserve machine identity across servicing.
-            let dest_machine_id_path = path::join_relative(mount_path, MACHINE_ID_PATH);
-            fs::copy(MACHINE_ID_PATH, dest_machine_id_path)
-                .structured(ServicingError::CopyMachineId)?;
+            if should_carry_over_machine_id(ctx) {
+                // Copy the current machine-id to the target root mount point to
+                // preserve machine identity across servicing.
+                let dest_machine_id_path = path::join_relative(mount_path, MACHINE_ID_PATH);
+                copy_machine_id(Path::new(MACHINE_ID_PATH), &dest_machine_id_path)?;
+            }
 
             // Save the current hostname to carry forward into the updated volume.
             if should_carry_over_hostname(ctx) {
@@ -371,15 +407,20 @@ impl Subsystem for MosConfigSubsystem {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::{
+        fs,
+        os::unix::fs::{symlink, PermissionsExt},
+        path::{Path, PathBuf},
+    };
 
     use osutils::osrelease::OsRelease;
+    use tempfile::tempdir;
     use trident_api::{
         config::{
             Extension, HostConfiguration, KernelCommandLine, ManagementOs, Module, Os, Password,
             Selinux, Services, UefiFallbackMode, User,
         },
-        constants::internal_params::DISABLE_HOSTNAME_CARRY_OVER,
+        constants::internal_params::{DISABLE_HOSTNAME_CARRY_OVER, DISABLE_MACHINE_ID_CARRY_OVER},
         primitives::hash::Sha384Hash,
         status::ServicingType,
     };
@@ -683,6 +724,170 @@ mod tests {
             !should_carry_over_hostname(&ctx),
             "Empty AbUpdate context with internal_flag.DISABLE_HOSTNAME_CARRY_OVER should not carry over hostname"
         );
+    }
+
+    #[test]
+    fn test_should_carry_over_machine_id() {
+        use super::should_carry_over_machine_id;
+
+        let mut ctx = EngineContext::default();
+        assert!(
+            !should_carry_over_machine_id(&ctx),
+            "default context should not carry over machine ID"
+        );
+
+        ctx.servicing_type = ServicingType::AbUpdate;
+        assert!(
+            should_carry_over_machine_id(&ctx),
+            "A/B update should carry over machine ID"
+        );
+
+        let mut acl_os_release = OsRelease::EMPTY;
+        acl_os_release.id = Some("azurelinux".to_string());
+        acl_os_release.variant_id = Some("azurecontainerlinux".to_string());
+        ctx.host_os_release = acl_os_release;
+        assert!(
+            !should_carry_over_machine_id(&ctx),
+            "ACL A/B update should not carry over machine ID"
+        );
+
+        ctx.host_os_release = OsRelease::EMPTY;
+        ctx.spec
+            .internal_params
+            .set_flag(DISABLE_MACHINE_ID_CARRY_OVER);
+        assert!(
+            !should_carry_over_machine_id(&ctx),
+            "disabled carry-over should not copy the machine ID"
+        );
+    }
+
+    #[test]
+    fn test_acl_ab_update_provision_with_missing_mount_succeeds() {
+        use super::{OsConfigSubsystem, Subsystem};
+
+        let mut acl_os_release = OsRelease::EMPTY;
+        acl_os_release.id = Some("azurelinux".to_string());
+        acl_os_release.variant_id = Some("azurecontainerlinux".to_string());
+        let ctx = EngineContext {
+            servicing_type: ServicingType::AbUpdate,
+            host_os_release: acl_os_release,
+            ..Default::default()
+        };
+
+        let mut subsystem = OsConfigSubsystem::default();
+        subsystem
+            .provision(&ctx, Path::new("/nonexistent/mount"))
+            .expect("ACL A/B provisioning should skip machine-ID copy");
+    }
+
+    #[test]
+    fn test_copy_machine_id_hard_link_is_unchanged() {
+        use super::copy_machine_id;
+
+        let tmp = tempdir().unwrap();
+        let source = tmp.path().join("machine-id");
+        let destination = tmp.path().join("destination");
+        fs::write(&source, b"original-machine-id").unwrap();
+        fs::hard_link(&source, &destination).unwrap();
+
+        copy_machine_id(&source, &destination).unwrap();
+
+        assert_eq!(fs::read(&source).unwrap(), b"original-machine-id");
+        assert_eq!(fs::read(&destination).unwrap(), b"original-machine-id");
+    }
+
+    #[test]
+    fn test_copy_machine_id_applies_source_permissions_and_binary_bytes() {
+        use super::copy_machine_id;
+
+        let tmp = tempdir().unwrap();
+        let source = tmp.path().join("source");
+        let destination = tmp.path().join("destination");
+        fs::write(&source, [0xff, 0x00, 0xfe, 0x80]).unwrap();
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o444)).unwrap();
+        fs::write(&destination, b"old").unwrap();
+        fs::set_permissions(&destination, fs::Permissions::from_mode(0o600)).unwrap();
+
+        copy_machine_id(&source, &destination).unwrap();
+
+        assert_eq!(fs::read(&destination).unwrap(), [0xff, 0x00, 0xfe, 0x80]);
+        assert_eq!(
+            fs::metadata(&destination).unwrap().permissions().mode() & 0o777,
+            0o444
+        );
+        assert_eq!(fs::read(&source).unwrap(), [0xff, 0x00, 0xfe, 0x80]);
+    }
+
+    #[test]
+    fn test_copy_machine_id_preserves_source_special_mode_bits() {
+        use super::copy_machine_id;
+
+        let tmp = tempdir().unwrap();
+        let source = tmp.path().join("source");
+        let destination = tmp.path().join("destination");
+        fs::write(&source, b"machine-id").unwrap();
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o7755)).unwrap();
+        fs::write(&destination, b"old").unwrap();
+
+        copy_machine_id(&source, &destination).unwrap();
+
+        assert_eq!(
+            fs::metadata(&destination).unwrap().permissions().mode() & 0o7777,
+            0o7755
+        );
+    }
+
+    #[test]
+    fn test_copy_machine_id_preserves_relative_and_chained_symlinks() {
+        use super::copy_machine_id;
+
+        let tmp = tempdir().unwrap();
+        let source = tmp.path().join("source");
+        let target = tmp.path().join("target");
+        let direct = tmp.path().join("direct-link");
+        let first = tmp.path().join("first-link");
+        fs::write(&source, b"machine-id").unwrap();
+        fs::write(&target, b"old").unwrap();
+        symlink(Path::new("target"), &direct).unwrap();
+        symlink(Path::new("direct-link"), &first).unwrap();
+
+        copy_machine_id(&source, &direct).unwrap();
+        assert!(direct.is_symlink());
+        assert_eq!(fs::read(&target).unwrap(), b"machine-id");
+
+        copy_machine_id(&source, &first).unwrap();
+        assert!(first.is_symlink());
+        assert_eq!(fs::read(&target).unwrap(), b"machine-id");
+    }
+
+    #[test]
+    fn test_copy_machine_id_creates_dangling_symlink_target() {
+        use super::copy_machine_id;
+
+        let tmp = tempdir().unwrap();
+        let source = tmp.path().join("source");
+        let target = tmp.path().join("target");
+        let link = tmp.path().join("link");
+        fs::write(&source, b"machine-id").unwrap();
+        symlink(Path::new("target"), &link).unwrap();
+
+        copy_machine_id(&source, &link).unwrap();
+
+        assert!(link.is_symlink());
+        assert_eq!(fs::read_link(&link).unwrap(), PathBuf::from("target"));
+        assert_eq!(fs::read(&target).unwrap(), b"machine-id");
+    }
+
+    #[test]
+    fn test_copy_machine_id_maps_failures_to_copy_machine_id() {
+        use super::copy_machine_id;
+
+        let tmp = tempdir().unwrap();
+        let missing_source = tmp.path().join("missing");
+        let destination = tmp.path().join("destination");
+
+        let error = copy_machine_id(&missing_source, &destination).unwrap_err();
+        assert_eq!(error.subkind(), Some("copy-machine-id"));
     }
 
     /// Verify that OsConfigSubsystem::provision returns Ok immediately when
