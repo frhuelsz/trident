@@ -65,35 +65,56 @@ pub enum CosiSha384Error {
     #[error("package has no COSI metadata SHA-384 for source {0:?}")]
     Missing(CosiSha384Source),
 
-    /// The selected source's value is not valid base64, or doesn't fit in
-    /// [`SHA384_LEN_BYTES`].
+    /// The selected Hash source's value is not valid base64, or doesn't fit
+    /// in [`SHA384_LEN_BYTES`].
     #[error(
         "COSI metadata SHA-384 is not valid base64, or does not fit in {SHA384_LEN_BYTES} bytes (SHA-384): {0}"
     )]
     InvalidBase64(base64::DecodeSliceError),
 
-    /// The selected source's value decodes to the wrong number of bytes for
-    /// a SHA-384 digest.
+    /// The selected Hash source's value decodes to the wrong number of bytes
+    /// for a SHA-384 digest.
     #[error("COSI metadata SHA-384 decodes to {0} bytes, expected {SHA384_LEN_BYTES} (SHA-384)")]
     WrongLength(usize),
+
+    /// The selected Labels source's value is not exactly 96 hexadecimal
+    /// digits.
+    #[error("COSI metadata SHA-384 label is not valid 96-digit hex: {0}")]
+    InvalidHex(hex::FromHexError),
 }
 
 /// Resolves `package`'s COSI metadata SHA-384, per `source`, into the
 /// hex-encoded form Trident's gRPC `image.sha384` Host Configuration field
 /// expects.
 ///
-/// This is a straight re-encode (base64 -> raw bytes -> hex), not a real
-/// hash-family conversion: our Nebraska deployment already stores a SHA-384
-/// digest in the selected source, just base64-encoded instead of hex.
+/// The Labels source stores the digest as 96 hexadecimal digits and returns
+/// that value unchanged. The legacy Hash source stores it as base64 and is
+/// re-encoded as lowercase hex.
 pub fn resolve_cosi_sha384(
     package: &PackageFile,
     source: CosiSha384Source,
 ) -> Result<String, CosiSha384Error> {
-    let raw = match source {
-        CosiSha384Source::Labels => package.label(COSI_SHA384_LABEL_KEY),
-        CosiSha384Source::Hash => package.hash.as_ref().map(|h| h.sha1.as_str()),
+    if source == CosiSha384Source::Labels {
+        let label = package
+            .label(COSI_SHA384_LABEL_KEY)
+            .ok_or(CosiSha384Error::Missing(source))?;
+
+        // Check before decoding so arbitrary, oversized label values cannot
+        // trigger an allocation proportional to their length.
+        if label.len() != SHA384_LEN_BYTES * 2 {
+            return Err(CosiSha384Error::InvalidHex(
+                hex::FromHexError::InvalidStringLength,
+            ));
+        }
+        hex::decode(label).map_err(CosiSha384Error::InvalidHex)?;
+        return Ok(label.to_string());
     }
-    .ok_or(CosiSha384Error::Missing(source))?;
+
+    let raw = package
+        .hash
+        .as_ref()
+        .map(|h| h.sha1.as_str())
+        .ok_or(CosiSha384Error::Missing(source))?;
 
     // Decode straight into a fixed-size stack buffer instead of
     // `Engine::decode`'s allocating `Vec<u8>` output: a malicious or buggy
@@ -114,12 +135,12 @@ pub fn resolve_cosi_sha384(
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     use std::collections::BTreeMap;
 
+    use crate::core::{nebraska::PackageHash, trident::host_configuration_from_image};
     use url::Url;
-
-    use super::*;
-    use crate::core::nebraska::PackageHash;
 
     // Digest generated with:
     //   echo -n "trident-cosi-metadata-round-trip-test" | openssl dgst -sha384 -binary | openssl base64 -A
@@ -146,12 +167,58 @@ mod tests {
     }
 
     #[test]
-    fn resolves_from_label_with_labels_source() {
-        let package = package_file(Some("LEGACY"), &[("cosi.metadata.sha384", BASE64_DIGEST)]);
-        assert_eq!(
-            resolve_cosi_sha384(&package, CosiSha384Source::Labels).unwrap(),
-            HEX_DIGEST
-        );
+    fn resolves_and_preserves_hex_label_casing() {
+        let uppercase_digest = HEX_DIGEST.to_ascii_uppercase();
+        let mixed_case_digest = "aB".repeat(48);
+
+        for digest in [HEX_DIGEST, &uppercase_digest, &mixed_case_digest] {
+            let package = package_file(Some("LEGACY"), &[("cosi.metadata.sha384", digest)]);
+            assert_eq!(
+                resolve_cosi_sha384(&package, CosiSha384Source::Labels).unwrap(),
+                digest
+            );
+        }
+    }
+
+    #[test]
+    fn host_configuration_preserves_resolved_label() {
+        let uppercase_digest = HEX_DIGEST.to_ascii_uppercase();
+        let mixed_case_digest = "aB".repeat(48);
+
+        for digest in [HEX_DIGEST, &uppercase_digest, &mixed_case_digest] {
+            let package = package_file(None, &[("cosi.metadata.sha384", digest)]);
+            let resolved = resolve_cosi_sha384(&package, CosiSha384Source::default()).unwrap();
+            let host_configuration = host_configuration_from_image(&package.url, Some(&resolved));
+            let parsed: serde_yaml::Value =
+                serde_yaml::from_str(&host_configuration.config).unwrap();
+
+            assert_eq!(
+                parsed["image"]["sha384"].as_str().unwrap(),
+                digest,
+                "Host Configuration changed label {digest:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_hex_labels_without_falling_back_to_hash() {
+        let invalid_labels = [
+            String::new(),
+            BASE64_DIGEST.to_string(),
+            "ab".repeat(47),
+            "ab".repeat(49),
+            "a".repeat(95),
+            "g".repeat(96),
+        ];
+
+        for label in invalid_labels {
+            let package = package_file(Some(BASE64_DIGEST), &[("cosi.metadata.sha384", &label)]);
+            let err = resolve_cosi_sha384(&package, CosiSha384Source::Labels).unwrap_err();
+            assert!(
+                matches!(err, CosiSha384Error::InvalidHex(_)),
+                "label {label:?} returned {err:?}"
+            );
+        }
     }
 
     #[test]
