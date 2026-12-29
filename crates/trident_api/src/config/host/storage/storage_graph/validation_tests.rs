@@ -19,9 +19,9 @@ use super::{
 
 use crate::{
     config::{
-        AbVolumePair, AdoptedPartition, Disk, EncryptedVolume, FileSystem, FileSystemSource,
-        MountOptions, MountPoint, NewFileSystemType, Partition, PartitionSize, PartitionTableType,
-        PartitionType, RaidLevel, SoftwareRaidArray,
+        AbVolumePair, AdoptedPartition, Disk, DiskSelector, EncryptedVolume, FileSystem,
+        FileSystemSource, MountOptions, MountPoint, NewFileSystemType, Partition, PartitionSize,
+        PartitionTableType, PartitionType, RaidLevel, SoftwareRaidArray, Storage,
     },
     constants::{DEFAULT_ESP_MOUNT_POINT_PATH, ROOT_MOUNT_POINT_PATH},
     storage_graph::{rules::expected_partition_type, types::BlkDevKind},
@@ -111,6 +111,67 @@ fn test_basic_graph() {
         let removed = graph.inner.remove_node(index);
         assert_eq!(removed.unwrap(), nodes.pop().unwrap());
     }
+}
+
+#[test]
+fn test_two_selector_disks_build_graph() {
+    let storage = Storage {
+        disks: vec![
+            Disk {
+                id: "disk1".into(),
+                selector: Some(DiskSelector::default()),
+                partition_table_type: PartitionTableType::Gpt,
+                partitions: vec![Partition {
+                    id: "partition1".into(),
+                    size: PartitionSize::Fixed(4096.into()),
+                    partition_type: PartitionType::LinuxGeneric,
+                    uuid: None,
+                    label: None,
+                }],
+                ..Default::default()
+            },
+            Disk {
+                id: "disk2".into(),
+                selector: Some(DiskSelector::default()),
+                partition_table_type: PartitionTableType::Gpt,
+                partitions: vec![Partition {
+                    id: "partition2".into(),
+                    size: PartitionSize::Fixed(4096.into()),
+                    partition_type: PartitionType::LinuxGeneric,
+                    uuid: None,
+                    label: None,
+                }],
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+
+    storage.build_graph().unwrap();
+}
+
+#[test]
+fn test_fixed_disk_relative_device_still_fails_basic_check() {
+    let mut builder = StorageGraphBuilder::default();
+    builder.add_node(
+        (&Disk {
+            id: "disk".into(),
+            device: "not/absolute".into(),
+            partition_table_type: PartitionTableType::Gpt,
+            ..Default::default()
+        })
+            .into(),
+    );
+
+    let error = builder.build().unwrap_err();
+    assert!(matches!(
+        error,
+        StorageGraphBuildError::BasicCheckFailed {
+            node_id,
+            kind: BlkDevKind::Disk,
+            body,
+        } if node_id == "disk" && body == "Path 'not/absolute' must be absolute"
+    ));
 }
 
 #[test]
