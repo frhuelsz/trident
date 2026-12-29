@@ -1467,11 +1467,11 @@ async fn convert(args: &ConvertArgs, engine: &EngineOverride) -> Result<(), AppE
 /// directory/`pxe` forms, so every convert format has a real extension.
 fn format_extension(format: OutputFormat) -> &'static str {
     match format {
-        OutputFormat::Cosi => "cosi",
+        OutputFormat::Cosi | OutputFormat::BaremetalImage => "cosi",
         OutputFormat::Vhd | OutputFormat::VhdFixed => "vhd",
         OutputFormat::Vhdx => "vhdx",
         OutputFormat::Qcow2 => "qcow2",
-        OutputFormat::Raw | OutputFormat::BaremetalImage => "raw",
+        OutputFormat::Raw => "raw",
         OutputFormat::Iso => "iso",
         OutputFormat::PxeTar => "tar.gz",
         OutputFormat::PxeDir => "",
