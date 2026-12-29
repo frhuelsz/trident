@@ -909,21 +909,48 @@ mod tests {
             },
         ];
         ctx.partition_paths = btreemap! {
-            "root".to_owned() => PathBuf::from("/dev/root-not-usr"),
-            "usr-a".to_owned() => PathBuf::from(formatcp!("{TEST_DISK_DEVICE_PATH}2")),
-            "usr-b".to_owned() => PathBuf::from(formatcp!("{TEST_DISK_DEVICE_PATH}3")),
+            "root".to_owned() => PathBuf::from("/dev/shared-root"),
+            "usr-a".to_owned() => PathBuf::from("/dev/usr-a"),
+            "usr-b".to_owned() => PathBuf::from("/dev/usr-b"),
         };
 
         assert_eq!(
             get_expected_device_path(&ctx).unwrap(),
-            PathBuf::from(formatcp!("{TEST_DISK_DEVICE_PATH}2"))
+            PathBuf::from("/dev/usr-a")
         );
 
-        ctx.servicing_type = ServicingType::AbUpdate;
-        ctx.ab_active_volume = Some(AbVolumeSelection::VolumeA);
+        for servicing_type in [ServicingType::AbUpdate, ServicingType::ManualRollbackAb] {
+            for (active, expected, mismatched) in [
+                (AbVolumeSelection::VolumeA, "/dev/usr-b", "/dev/usr-a"),
+                (AbVolumeSelection::VolumeB, "/dev/usr-a", "/dev/usr-b"),
+            ] {
+                ctx.servicing_type = servicing_type;
+                ctx.ab_active_volume = Some(active);
+                let expected_path = get_expected_device_path(&ctx).unwrap();
+                assert_eq!(expected_path, PathBuf::from(expected));
+                assert!(!compare_device_paths(PathBuf::from(mismatched), expected_path).unwrap());
+            }
+        }
+
+        // Azure Linux 3 uses the shared root even with an A/B /usr configured.
+        ctx.host_os_release = OsRelease {
+            id: Some("azurelinux".to_owned()),
+            version_id: Some("3.0".to_owned()),
+            ..Default::default()
+        };
         assert_eq!(
             get_expected_device_path(&ctx).unwrap(),
-            PathBuf::from(formatcp!("{TEST_DISK_DEVICE_PATH}3"))
+            PathBuf::from("/dev/shared-root")
+        );
+
+        // ACL also supports a /usr partition that is not part of an A/B pair.
+        ctx.host_os_release.variant_id = Some("azurecontainerlinux".to_owned());
+        ctx.spec.storage.filesystems[1].device_id = Some("usr-single".to_owned());
+        ctx.partition_paths
+            .insert("usr-single".to_owned(), PathBuf::from("/dev/usr-single"));
+        assert_eq!(
+            get_expected_device_path(&ctx).unwrap(),
+            PathBuf::from("/dev/usr-single")
         );
 
         ctx.spec.storage.filesystems.retain(|filesystem| {
@@ -1190,18 +1217,36 @@ mod tests {
             ..Default::default()
         };
         ctx.storage_graph = ctx.spec.storage.build_graph().unwrap();
+        ctx.partition_paths
+            .insert("root-data-a".to_owned(), PathBuf::from("/dev/usr-data-a"));
+        ctx.partition_paths
+            .insert("root-data-b".to_owned(), PathBuf::from("/dev/usr-data-b"));
         ctx.servicing_type = ServicingType::CleanInstall;
         ctx.ab_active_volume = None;
         assert_eq!(
             get_expected_device_path(&ctx).unwrap(),
-            PathBuf::from(formatcp!("{TEST_DISK_DEVICE_PATH}2"))
+            PathBuf::from("/dev/usr-data-a")
         );
-        ctx.servicing_type = ServicingType::AbUpdate;
-        ctx.ab_active_volume = Some(AbVolumeSelection::VolumeA);
-        assert_eq!(
-            get_expected_device_path(&ctx).unwrap(),
-            PathBuf::from(formatcp!("{TEST_DISK_DEVICE_PATH}3"))
-        );
+        for servicing_type in [ServicingType::AbUpdate, ServicingType::ManualRollbackAb] {
+            for (active, expected, mismatched) in [
+                (
+                    AbVolumeSelection::VolumeA,
+                    "/dev/usr-data-b",
+                    "/dev/usr-data-a",
+                ),
+                (
+                    AbVolumeSelection::VolumeB,
+                    "/dev/usr-data-a",
+                    "/dev/usr-data-b",
+                ),
+            ] {
+                ctx.servicing_type = servicing_type;
+                ctx.ab_active_volume = Some(active);
+                let expected_path = get_expected_device_path(&ctx).unwrap();
+                assert_eq!(expected_path, PathBuf::from(expected));
+                assert!(!compare_device_paths(PathBuf::from(mismatched), expected_path).unwrap());
+            }
+        }
 
         assert_eq!(
             get_current_boot_filesystem_device_path(
@@ -1211,11 +1256,11 @@ mod tests {
                 |ctx, device_id| {
                     assert_eq!(device_id, "usr");
                     assert_eq!(ctx.get_verity_config(device_id).unwrap().name, "usr");
-                    Ok(PathBuf::from(formatcp!("{TEST_DISK_DEVICE_PATH}3")))
+                    Ok(PathBuf::from("/dev/usr-data-b"))
                 },
             )
             .unwrap(),
-            PathBuf::from(formatcp!("{TEST_DISK_DEVICE_PATH}3"))
+            PathBuf::from("/dev/usr-data-b")
         );
     }
 }
