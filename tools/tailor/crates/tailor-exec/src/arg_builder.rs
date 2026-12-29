@@ -124,7 +124,9 @@ pub fn build_ic_args(cell: &Cell, context: &ExecutionContext) -> Result<Vec<Stri
         }
     }
 
-    if let Some(cache_dir) = &context.runtime.image_cache_dir {
+    if operation == Operation::Customize
+        && let Some(cache_dir) = &context.runtime.image_cache_dir
+    {
         args.extend(flag_value(
             FLAG_IMAGE_CACHE_DIR,
             path_translate::to_container_path(cache_dir, &context.runtime.host_root),
@@ -813,7 +815,7 @@ mod tests {
     }
 
     #[test]
-    fn builds_convert_args_without_config_or_rpm_sources() {
+    fn builds_convert_args_without_customize_only_flags() {
         let cell = sample_cell(
             Operation::Convert,
             BaseSource::Path {
@@ -821,16 +823,108 @@ mod tests {
                 arch: None,
             },
         );
-        let context = sample_context();
+        let mut context = sample_context();
+        context.runtime.image_cache_dir = Some(PathBuf::from("/cache/images"));
 
         let args = build_ic_args(&cell, &context).unwrap();
 
-        assert!(!args.iter().any(|arg| arg == FLAG_CONFIG_FILE));
-        assert!(!args.iter().any(|arg| arg == FLAG_RPM_SOURCE));
-        assert_eq!(args[0], SUBCOMMAND_CONVERT);
-        assert!(
-            args.windows(2)
-                .any(|pair| pair == [FLAG_IMAGE_FILE, "/host/base.vhdx"])
+        assert_eq!(
+            args,
+            [
+                "convert",
+                "--log-format",
+                "json",
+                "--log-color",
+                "never",
+                "--log-level",
+                "debug",
+                "--build-dir",
+                "/tmp",
+                "--image-file",
+                "/host/base.vhdx",
+                "--output-image-format",
+                "cosi",
+                "--output-image-file",
+                "/host/out/sample_cosi.cosi",
+                "--cosi-compression-level",
+                "7",
+            ]
+        );
+    }
+
+    #[test]
+    fn defaults_to_customize_and_keeps_image_cache_arg() {
+        let mut cell = sample_cell(
+            Operation::Customize,
+            BaseSource::Path {
+                path: "/base.raw".into(),
+                arch: None,
+            },
+        );
+        Arc::get_mut(&mut cell.target).unwrap().definition.operation = None;
+        let explicit_customize = sample_cell(
+            Operation::Customize,
+            BaseSource::Path {
+                path: "/base.raw".into(),
+                arch: None,
+            },
+        );
+        let context = sample_context();
+
+        assert_eq!(
+            build_ic_args(&cell, &context).unwrap(),
+            build_ic_args(&explicit_customize, &context).unwrap()
+        );
+    }
+
+    #[test]
+    fn signed_customize_keeps_image_cache_arg_before_extra_params() {
+        let mut cell = sample_cell(
+            Operation::Customize,
+            BaseSource::Path {
+                path: "/base.raw".into(),
+                arch: None,
+            },
+        );
+        cell.extra_params = vec![ExtraParam {
+            param: "--experimental-flag".to_owned(),
+            value: Some("on".to_owned()),
+        }];
+        let context = sample_context();
+
+        let args = build_signed_customize_args(
+            &cell,
+            &context,
+            Path::new("/out/sample_cosi.intermediate.raw"),
+        )
+        .unwrap();
+
+        assert_eq!(
+            args,
+            [
+                "customize",
+                "--config-file",
+                "/host/images/.tailor-render.sample_cosi.ic.yaml",
+                "--log-format",
+                "json",
+                "--log-color",
+                "never",
+                "--log-level",
+                "debug",
+                "--build-dir",
+                "/tmp",
+                "--image-file",
+                "/host/base.raw",
+                "--output-image-format",
+                "raw",
+                "--output-image-file",
+                "/host/out/sample_cosi.intermediate.raw",
+                "--rpm-source",
+                "/host/rpms/one",
+                "--image-cache-dir",
+                "/host/cache",
+                "--experimental-flag=on",
+            ]
         );
     }
 
