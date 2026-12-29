@@ -345,56 +345,6 @@ pub fn host_configuration_from_image(url: &Url, hash: Option<&str>) -> HostConfi
     }
 }
 
-#[cfg(test)]
-mod host_configuration_tests {
-    use super::*;
-
-    use std::collections::BTreeMap;
-
-    use crate::core::cosi_sha384::{resolve_cosi_sha384, CosiSha384Source};
-    use crate::core::nebraska::PackageFile;
-
-    #[test]
-    fn host_configuration_preserves_resolved_label_case() {
-        let url = Url::parse("https://updates.example.com/os.cosi").unwrap();
-        let lowercase =
-            "f1ed407a796610fce7ee7a41bf9bb16d48b638ed9fac2893e76b0381bc3f44cd3bed0833891ca1ef0088cb661c1ef471";
-        let uppercase = lowercase.to_uppercase();
-        let mixed = lowercase
-            .chars()
-            .enumerate()
-            .map(|(i, c)| {
-                if i % 2 == 0 {
-                    c.to_ascii_uppercase()
-                } else {
-                    c
-                }
-            })
-            .collect::<String>();
-
-        for original_label in [lowercase.to_string(), uppercase, mixed] {
-            let package = PackageFile {
-                name: "os.cosi".to_string(),
-                url: url.clone(),
-                hash: None,
-                size: Some(10),
-                required: true,
-                labels: BTreeMap::from([(
-                    "cosi.metadata.sha384".to_string(),
-                    original_label.clone(),
-                )]),
-            };
-            let resolved = resolve_cosi_sha384(&package, CosiSha384Source::Labels).unwrap();
-            let config = host_configuration_from_image(&url, Some(&resolved));
-            let parsed: serde_yaml::Value = serde_yaml::from_str(&config.config).unwrap();
-            assert_eq!(
-                parsed["image"]["sha384"].as_str(),
-                Some(original_label.as_str())
-            );
-        }
-    }
-}
-
 async fn run_with_timeout<T>(
     operation: &'static str,
     timeout: Duration,
@@ -464,4 +414,54 @@ async fn consume_servicing_stream(
     }
 
     Err(TridentClientError::MissingCompletion { operation })
+}
+
+#[cfg(test)]
+mod host_configuration_tests {
+    use super::*;
+
+    use std::collections::BTreeMap;
+
+    use crate::core::cosi_sha384::{resolve_cosi_sha384, CosiSha384Source};
+    use crate::core::nebraska::PackageFile;
+
+    #[test]
+    fn host_configuration_preserves_resolved_label_case() {
+        let url = Url::parse("https://updates.example.com/os.cosi").unwrap();
+        let lowercase =
+            "f1ed407a796610fce7ee7a41bf9bb16d48b638ed9fac2893e76b0381bc3f44cd3bed0833891ca1ef0088cb661c1ef471";
+        let uppercase = lowercase.to_uppercase();
+        let mixed = lowercase
+            .chars()
+            .enumerate()
+            .map(|(i, c)| {
+                if i % 2 == 0 {
+                    c.to_ascii_uppercase()
+                } else {
+                    c
+                }
+            })
+            .collect::<String>();
+
+        for original_label in [lowercase.to_string(), uppercase, mixed] {
+            let package = PackageFile {
+                name: "os.cosi".to_string(),
+                url: url.clone(),
+                hash: None,
+                size: Some(10),
+                required: true,
+                labels: BTreeMap::from([(
+                    "cosi.metadata.sha384".to_string(),
+                    original_label.clone(),
+                )]),
+            };
+            let resolved = resolve_cosi_sha384(&package, CosiSha384Source::Labels).unwrap();
+            let config = host_configuration_from_image(&url, Some(&resolved));
+            let parsed: serde_yaml::Value = serde_yaml::from_str(&config.config).unwrap();
+            assert_eq!(
+                parsed["image"]["sha384"].as_str(),
+                Some(original_label.as_str())
+            );
+        }
+    }
 }
