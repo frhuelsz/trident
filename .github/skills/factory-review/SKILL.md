@@ -20,6 +20,12 @@ description: Review and test-adequacy rubric for the software factory. Used by f
 Follow the repository's own review guidance on what not to comment on. Do not ask for changes
 that are matters of taste.
 
+Treat the approved spec, acceptance criteria and recorded supervisor decisions as the contract.
+Do not turn assumptions into new blocking requirements or request side effects beyond that
+contract. If the requirements appear ambiguous, describe the competing readings and ask the
+supervisor to resolve them instead of prescribing behavior that changes existing behavior or
+exceeds scope.
+
 ## Severity and verdicts
 
 | Severity | Meaning | Blocks approval |
