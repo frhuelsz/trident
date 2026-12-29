@@ -7,6 +7,11 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
+### Added
+
+- `tailor explain <slug>` now accepts a cell slug and explains only that cell, including its merged
+  config with `--with-config`.
+
 ### Changed
 
 - `tailor lock`, `tailor update`, and `tailor build --locked` are now gated behind

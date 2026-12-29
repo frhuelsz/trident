@@ -109,6 +109,123 @@ fn build_rejects_an_unknown_positional_with_a_clear_error() {
         ));
 }
 
+#[test]
+fn explain_accepts_a_cell_slug_and_prints_only_its_merge_order() {
+    let output = in_dir("matrix")
+        .args(["explain", "gizmo_pro_arm64_edge_raw"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(
+        stdout
+            .lines()
+            .filter(|line| line.starts_with("cell  "))
+            .count(),
+        1
+    );
+    assert!(
+        stdout.contains("cell  gizmo_pro_arm64_edge_raw   (arch=arm64, channel=edge, edition=pro)")
+    );
+    assert!(stdout.contains("by-arch/arm64.yaml"));
+    assert!(!stdout.contains("gizmo_lite_"));
+}
+
+#[test]
+fn explain_cell_slug_respects_select_cell_and_with_config() {
+    let slug = "gizmo_pro_arm64_edge_raw";
+    let output = in_dir("matrix")
+        .args([
+            "explain",
+            slug,
+            "--with-config",
+            "-s",
+            "arch=arm64",
+            "--cell",
+            slug,
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(
+        stdout
+            .lines()
+            .filter(|line| line.starts_with("cell  "))
+            .count(),
+        1
+    );
+    assert!(stdout.contains(&format!(
+        "cell  {slug}   (arch=arm64, channel=edge, edition=pro)"
+    )));
+    assert!(stdout.contains("merge order (top = base, bottom wins):"));
+    assert!(stdout.contains("merged config:"));
+    assert!(stdout.contains("gizmo-core"));
+
+    // An image-name invocation retains its existing --cell and --with-config behavior.
+    let image_output = in_dir("matrix")
+        .args(["explain", "gizmo", "--cell", slug, "--with-config"])
+        .output()
+        .unwrap();
+    assert!(image_output.status.success());
+
+    let image_stdout = String::from_utf8(image_output.stdout).unwrap();
+    let headers: Vec<_> = image_stdout
+        .lines()
+        .filter(|line| line.starts_with("cell  "))
+        .collect();
+    assert_eq!(headers.len(), 1);
+    assert!(headers[0].starts_with(&format!("cell  {slug}   (")));
+    assert!(image_stdout.contains("merged config:"));
+}
+
+#[test]
+fn explain_cell_slug_rejects_disjoint_selection_without_showing_a_sibling() {
+    let output = in_dir("matrix")
+        .args([
+            "explain",
+            "gizmo_pro_arm64_edge_raw",
+            "-s",
+            "arch=arm64",
+            "--cell",
+            "gizmo_lite_amd64_stable_cosi",
+        ])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("no cells match the selection"));
+
+    in_dir("matrix")
+        .args(["explain", "gizmo_pro_arm64_edge_raw", "-s", "arch=amd64"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("no cells match the selection"));
+}
+
+#[test]
+fn explain_unknown_positional_matches_build_diagnostic() {
+    let build = in_dir("matrix")
+        .args(["build", "--dry-run", "not-a-real-slug"])
+        .output()
+        .unwrap();
+    let explain = in_dir("matrix")
+        .args(["explain", "not-a-real-slug"])
+        .output()
+        .unwrap();
+    let build_stderr = String::from_utf8_lossy(&build.stderr);
+    let explain_stderr = String::from_utf8_lossy(&explain.stderr);
+    let expected =
+        "no matching image or cell slug: `not-a-real-slug` (run `tailor slugs` to list cells)";
+    assert!(!build.status.success());
+    assert!(!explain.status.success());
+    assert!(build_stderr.contains(expected));
+    assert!(explain_stderr.contains(expected));
+    assert_eq!(build_stderr, explain_stderr);
+}
+
 // ───────────────────────────── standalone: built-in default toolchain ─────────────────────────────
 #[test]
 fn standalone_image_builds_without_a_manifest() {

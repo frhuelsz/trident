@@ -152,7 +152,10 @@ pub(crate) async fn dispatch(cli: Cli) -> Result<(), AppError> {
             image,
             select,
             with_config,
-        } => explain(&workspace, &image, &selector(&select, &[])?, with_config),
+        } => {
+            let selection = selector(&select, &[])?;
+            explain(&workspace, &image, &select, &selection, with_config)
+        }
         Command::Matrix(args) => matrix(
             &workspace,
             &args.images,
@@ -520,14 +523,45 @@ fn stale_exports(
 fn explain(
     workspace: &Workspace,
     name: &str,
+    select_args: &crate::cli::SelectArgs,
     selector: &Selector,
     with_config: bool,
 ) -> Result<(), AppError> {
-    let targets = build_targets(workspace, std::slice::from_ref(&name.to_owned()))?;
-    let target = targets
-        .first()
-        .ok_or_else(|| AppError::Message(format!("unknown image `{name}`")))?;
-    let cells = cells_selected(target, selector)?;
+    let cells = if workspace
+        .images
+        .iter()
+        .any(|image| image.definition.name == name)
+    {
+        let targets = build_targets(workspace, std::slice::from_ref(&name.to_owned()))?;
+        let target = targets
+            .first()
+            .ok_or_else(|| AppError::Message(format!("unknown image `{name}`")))?;
+        cells_selected(target, selector)?
+    } else {
+        let all_members = all_member_targets(workspace)?;
+        let (image_names, positional_slugs) =
+            classify_build_positionals(std::slice::from_ref(&name.to_owned()), &all_members)?;
+        let target = build_targets(workspace, &image_names)?
+            .into_iter()
+            .next()
+            .ok_or_else(|| AppError::Message(format!("unknown image `{name}`")))?;
+        let slug = positional_slugs
+            .first()
+            .ok_or_else(|| AppError::Message(format!("unknown image `{name}`")))?;
+
+        // The positional slug is a hard limit; explicit --cell values must intersect it, not
+        // become alternatives that could select a sibling cell.
+        let positional_selector =
+            Selector::parse(&select_args.select, std::slice::from_ref(slug), &[])?;
+        let cells = cells_selected(&target, &positional_selector)?;
+        if !select_args.cell.is_empty() && !select_args.cell.iter().any(|cell| cell == slug) {
+            return Err(CoreError::NoCellsSelected {
+                image: target.name().to_owned(),
+            }
+            .into());
+        }
+        cells
+    };
 
     // One merge plan per axis-cell (outputs don't change fragment selection), in first-seen order.
     let mut seen: BTreeSet<BTreeMap<String, String>> = BTreeSet::new();
