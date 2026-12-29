@@ -1,13 +1,13 @@
 use std::{fs, path::Path};
 
-use anyhow::Context;
+use anyhow::{bail, Context};
 use log::{debug, error, info, warn};
 
 use osmodifier::{OSModifierConfig, OsModifierContext};
 use osutils::path;
 use trident_api::{
     config::{ManagementOs, Services, SshMode},
-    constants::internal_params::DISABLE_HOSTNAME_CARRY_OVER,
+    constants::internal_params::{DISABLE_HOSTNAME_CARRY_OVER, DISABLE_MACHINE_ID_CARRY_OVER},
     error::{ReportError, ServicingError, TridentError},
     is_default,
     status::ServicingType,
@@ -83,6 +83,75 @@ fn should_carry_over_hostname(ctx: &EngineContext) -> bool {
         && ctx.servicing_type == ServicingType::AbUpdate
 }
 
+/// Returns whether the current machine ID should be carried into an A/B
+/// update's target root.
+fn should_carry_over_machine_id(ctx: &EngineContext) -> bool {
+    !ctx.host_os_release.get_distro().is_acl()
+        && !ctx
+            .spec
+            .internal_params
+            .get_flag(DISABLE_MACHINE_ID_CARRY_OVER)
+        && ctx.servicing_type == ServicingType::AbUpdate
+}
+
+/// Copies the source machine ID to the destination using an atomic replacement.
+fn copy_machine_id(source: &Path, destination: &Path) -> Result<(), TridentError> {
+    copy_machine_id_with_writer(source, destination, |path, contents, permissions| {
+        osutils::files::atomic_write_bytes(path, contents, Some(permissions))
+    })
+}
+
+fn copy_machine_id_with_writer(
+    source: &Path,
+    destination: &Path,
+    writer: impl FnOnce(&Path, &[u8], &fs::Permissions) -> anyhow::Result<()>,
+) -> Result<(), TridentError> {
+    let copy = || -> anyhow::Result<()> {
+        let contents = fs::read(source)
+            .with_context(|| format!("Failed to read machine ID from '{}'", source.display()))?;
+        let source_metadata = fs::metadata(source)
+            .with_context(|| format!("Failed to read source metadata '{}'", source.display()))?;
+        if !source_metadata.is_file() {
+            bail!(
+                "Machine ID source '{}' is not a regular file",
+                source.display()
+            );
+        }
+
+        let destination = path::resolve_symlink_chain(destination)?;
+        writer(&destination, &contents, &source_metadata.permissions())?;
+        Ok(())
+    };
+
+    copy().structured(ServicingError::CopyMachineId)
+}
+
+fn provision_os_config(
+    subsystem: &mut OsConfigSubsystem,
+    ctx: &EngineContext,
+    mount_path: &Path,
+    machine_id_source: &Path,
+    hostname_source: &Path,
+) -> Result<(), TridentError> {
+    if should_carry_over_machine_id(ctx) {
+        let destination = path::join_relative(mount_path, MACHINE_ID_PATH);
+        copy_machine_id(machine_id_source, &destination)?;
+    }
+
+    if ctx.servicing_type == ServicingType::AbUpdate && should_carry_over_hostname(ctx) {
+        subsystem.prev_hostname = Some(
+            fs::read_to_string(hostname_source)
+                .structured(ServicingError::ReadHostname {
+                    path: hostname_source.display().to_string(),
+                })?
+                .trim()
+                .to_string(),
+        );
+    }
+
+    Ok(())
+}
+
 /// Returns whether a Runtime Update is sufficient or if an A/B Update is required.
 fn runtime_update_sufficient(ctx: &EngineContext) -> bool {
     let old_os = &ctx.spec_old.os;
@@ -135,27 +204,13 @@ impl Subsystem for OsConfigSubsystem {
             return Ok(());
         }
 
-        if ctx.servicing_type == ServicingType::AbUpdate {
-            // Copy the current machine-id to the target root mount point to
-            // preserve machine identity across servicing.
-            let dest_machine_id_path = path::join_relative(mount_path, MACHINE_ID_PATH);
-            fs::copy(MACHINE_ID_PATH, dest_machine_id_path)
-                .structured(ServicingError::CopyMachineId)?;
-
-            // Save the current hostname to carry forward into the updated volume.
-            if should_carry_over_hostname(ctx) {
-                self.prev_hostname = Some(
-                    fs::read_to_string(HOSTNAME_PATH)
-                        .structured(ServicingError::ReadHostname {
-                            path: HOSTNAME_PATH.into(),
-                        })?
-                        .trim()
-                        .to_string(),
-                );
-            }
-        }
-
-        Ok(())
+        provision_os_config(
+            self,
+            ctx,
+            mount_path,
+            Path::new(MACHINE_ID_PATH),
+            Path::new(HOSTNAME_PATH),
+        )
     }
 
     #[tracing::instrument(name = "osconfig_configuration", skip_all)]
@@ -371,21 +426,41 @@ impl Subsystem for MosConfigSubsystem {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use super::*;
+
+    use std::{
+        fs,
+        os::unix::fs::{symlink, MetadataExt, PermissionsExt},
+        path::{Path, PathBuf},
+    };
 
     use osutils::osrelease::OsRelease;
+    use tempfile::tempdir;
     use trident_api::{
         config::{
             Extension, HostConfiguration, KernelCommandLine, ManagementOs, Module, Os, Password,
             Selinux, Services, UefiFallbackMode, User,
         },
-        constants::internal_params::DISABLE_HOSTNAME_CARRY_OVER,
+        constants::internal_params::{DISABLE_HOSTNAME_CARRY_OVER, DISABLE_MACHINE_ID_CARRY_OVER},
+        error::TridentError,
         primitives::hash::Sha384Hash,
         status::ServicingType,
     };
     use url::Url;
 
     use crate::engine::EngineContext;
+
+    fn acl_os_release() -> OsRelease {
+        let mut os_release = OsRelease::EMPTY;
+        os_release.id = Some("azurelinux".to_string());
+        os_release.variant_id = Some("azurecontainerlinux".to_string());
+        os_release
+    }
+
+    fn assert_copy_machine_id_error(result: Result<(), TridentError>) {
+        let error = result.expect_err("copy should fail");
+        assert_eq!(error.subkind(), Some("copy-machine-id"));
+    }
 
     #[test]
     fn test_os_changes_required_reboot() {
@@ -685,13 +760,345 @@ mod tests {
         );
     }
 
+    #[test]
+    fn test_should_carry_over_machine_id_policy() {
+        let mut ctx = EngineContext::default();
+        assert!(!should_carry_over_machine_id(&ctx));
+
+        ctx.servicing_type = ServicingType::AbUpdate;
+        assert!(should_carry_over_machine_id(&ctx));
+
+        ctx.host_os_release = acl_os_release();
+        assert!(!should_carry_over_machine_id(&ctx));
+
+        ctx.host_os_release = OsRelease::EMPTY;
+        ctx.spec
+            .internal_params
+            .set_flag(DISABLE_MACHINE_ID_CARRY_OVER);
+        assert!(!should_carry_over_machine_id(&ctx));
+    }
+
+    #[test]
+    fn test_copy_machine_id_replaces_hard_link_alias_safely() {
+        let tmp = tempdir().unwrap();
+        let source = tmp.path().join("source");
+        let destination = tmp.path().join("destination");
+        fs::write(&source, b"machine-id").unwrap();
+        fs::hard_link(&source, &destination).unwrap();
+
+        copy_machine_id(&source, &destination).unwrap();
+
+        assert_eq!(fs::read(&source).unwrap(), b"machine-id");
+        assert_eq!(fs::read(&destination).unwrap(), b"machine-id");
+        assert_ne!(
+            fs::metadata(&source).unwrap().ino(),
+            fs::metadata(&destination).unwrap().ino()
+        );
+    }
+
+    #[test]
+    fn test_copy_machine_id_uses_source_permissions() {
+        let tmp = tempdir().unwrap();
+        let source = tmp.path().join("source");
+        let destination = tmp.path().join("destination");
+        fs::write(&source, b"machine-id").unwrap();
+        fs::write(&destination, b"old-id").unwrap();
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o444)).unwrap();
+        fs::set_permissions(&destination, fs::Permissions::from_mode(0o600)).unwrap();
+
+        copy_machine_id(&source, &destination).unwrap();
+
+        assert_eq!(fs::read(&destination).unwrap(), b"machine-id");
+        assert_eq!(
+            fs::metadata(&destination).unwrap().permissions().mode() & 0o777,
+            0o444
+        );
+    }
+
+    #[test]
+    fn test_copy_machine_id_keeps_symlink_chains_and_updates_final_target() {
+        let tmp = tempdir().unwrap();
+        let source = tmp.path().join("source");
+        let target = tmp.path().join("target");
+        let second_link = tmp.path().join("second-link");
+        let first_link = tmp.path().join("first-link");
+        fs::write(&source, b"new-id").unwrap();
+        fs::write(&target, b"old-id").unwrap();
+        symlink("target", &second_link).unwrap();
+        symlink(&second_link, &first_link).unwrap();
+        let target_before = fs::symlink_metadata(&target).unwrap().ino();
+
+        copy_machine_id(&source, &first_link).unwrap();
+
+        assert_eq!(fs::read(&target).unwrap(), b"new-id");
+        assert_eq!(fs::read_link(&first_link).unwrap(), second_link);
+        assert_eq!(fs::read_link(&second_link).unwrap(), Path::new("target"));
+        assert_ne!(fs::metadata(&target).unwrap().ino(), target_before);
+    }
+
+    #[test]
+    fn test_copy_machine_id_resolves_cross_directory_links_from_each_link_parent() {
+        let tmp = tempdir().unwrap();
+        let source = tmp.path().join("source");
+        let links = tmp.path().join("links");
+        let middle = tmp.path().join("middle");
+        let final_dir = middle.join("targets");
+        let decoy_dir = links.join("targets");
+        fs::create_dir_all(&final_dir).unwrap();
+        fs::create_dir_all(&decoy_dir).unwrap();
+        fs::write(&source, b"new-id").unwrap();
+
+        let final_target = final_dir.join("machine-id");
+        let decoy = decoy_dir.join("machine-id");
+        fs::write(&final_target, b"old-final").unwrap();
+        fs::write(&decoy, b"old-decoy").unwrap();
+
+        let absolute_chain = links.join("absolute-chain");
+        let middle_link = middle.join("relative-link");
+        symlink(&middle_link, &absolute_chain).unwrap();
+        symlink("targets/machine-id", &middle_link).unwrap();
+
+        copy_machine_id(&source, &absolute_chain).unwrap();
+
+        assert_eq!(fs::read(&final_target).unwrap(), b"new-id");
+        assert_eq!(fs::read(&decoy).unwrap(), b"old-decoy");
+        assert_eq!(fs::read_link(&absolute_chain).unwrap(), middle_link);
+        assert_eq!(
+            fs::read_link(middle_link).unwrap(),
+            Path::new("targets/machine-id")
+        );
+
+        let dangling_start = links.join("dangling-chain");
+        let dangling_middle = middle.join("dangling-link");
+        symlink(&dangling_middle, &dangling_start).unwrap();
+        symlink("targets/new-machine-id", &dangling_middle).unwrap();
+
+        copy_machine_id(&source, &dangling_start).unwrap();
+
+        assert_eq!(
+            fs::read(final_dir.join("new-machine-id")).unwrap(),
+            b"new-id"
+        );
+        assert_eq!(fs::read(&decoy).unwrap(), b"old-decoy");
+        assert_eq!(fs::read_link(dangling_start).unwrap(), dangling_middle);
+        assert_eq!(
+            fs::read_link(dangling_middle).unwrap(),
+            Path::new("targets/new-machine-id")
+        );
+    }
+
+    #[test]
+    fn test_copy_machine_id_creates_dangling_chained_symlink_target() {
+        let tmp = tempdir().unwrap();
+        let source = tmp.path().join("source");
+        let first = tmp.path().join("first");
+        let second = tmp.path().join("second");
+        fs::write(&source, b"new-id").unwrap();
+        symlink("second", &first).unwrap();
+        symlink("created-id", &second).unwrap();
+
+        copy_machine_id(&source, &first).unwrap();
+
+        assert_eq!(fs::read(tmp.path().join("created-id")).unwrap(), b"new-id");
+        assert_eq!(fs::read_link(first).unwrap(), Path::new("second"));
+        assert_eq!(fs::read_link(second).unwrap(), Path::new("created-id"));
+    }
+
+    #[test]
+    fn test_copy_machine_id_creates_dangling_relative_symlink_target() {
+        let tmp = tempdir().unwrap();
+        let source = tmp.path().join("source");
+        let link_parent = tmp.path().join("links");
+        fs::create_dir(&link_parent).unwrap();
+        fs::write(&source, b"new-id").unwrap();
+        let dangling = link_parent.join("dangling");
+        symlink("../created-id", &dangling).unwrap();
+
+        copy_machine_id(&source, &dangling).unwrap();
+
+        assert_eq!(fs::read(tmp.path().join("created-id")).unwrap(), b"new-id");
+        assert_eq!(fs::read_link(dangling).unwrap(), Path::new("../created-id"));
+    }
+
+    #[test]
+    fn test_copy_machine_id_handles_symlinked_parent_before_dotdot() {
+        use osutils::path::join_relative;
+
+        let tmp = tempdir().unwrap();
+        let source = tmp.path().join("source");
+        let nested = tmp.path().join("elsewhere/nested");
+        fs::create_dir_all(&nested).unwrap();
+        let jump = tmp.path().join("jump");
+        symlink(&nested, &jump).unwrap();
+        let kernel_target = tmp.path().join("elsewhere/target");
+        let lexical_target = tmp.path().join("target");
+        fs::write(&source, b"new-id").unwrap();
+        fs::write(&kernel_target, b"old-kernel").unwrap();
+        fs::write(&lexical_target, b"old-lexical").unwrap();
+
+        copy_machine_id(&source, &join_relative(tmp.path(), "jump/../target")).unwrap();
+
+        assert_eq!(fs::read(kernel_target).unwrap(), b"new-id");
+        assert_eq!(fs::read(lexical_target).unwrap(), b"old-lexical");
+    }
+
+    #[test]
+    fn test_copy_machine_id_supports_exact_source_path_and_reports_failures() {
+        let tmp = tempdir().unwrap();
+        let source = tmp.path().join("source");
+        fs::write(&source, b"machine-id").unwrap();
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o444)).unwrap();
+
+        copy_machine_id(&source, &source).unwrap();
+        assert_eq!(fs::read(&source).unwrap(), b"machine-id");
+        assert_eq!(
+            fs::metadata(&source).unwrap().permissions().mode() & 0o777,
+            0o444
+        );
+
+        assert_copy_machine_id_error(copy_machine_id(
+            &tmp.path().join("missing-source"),
+            &tmp.path().join("destination"),
+        ));
+        assert_copy_machine_id_error(copy_machine_id(
+            &source,
+            &tmp.path().join("missing-parent/destination"),
+        ));
+    }
+
+    #[test]
+    fn test_copy_machine_id_maps_atomic_writer_failure_without_corrupting_destination() {
+        let tmp = tempdir().unwrap();
+        let source = tmp.path().join("source");
+        let destination = tmp.path().join("destination");
+        fs::write(&source, b"new-id").unwrap();
+        fs::write(&destination, b"original-id").unwrap();
+
+        let result = copy_machine_id_with_writer(
+            &source,
+            &destination,
+            |resolved_path, contents, _permissions| {
+                assert_eq!(resolved_path, destination);
+                assert_eq!(contents, b"new-id");
+                Err(std::io::Error::other("injected atomic writer failure").into())
+            },
+        );
+
+        assert_copy_machine_id_error(result);
+        assert_eq!(fs::read(destination).unwrap(), b"original-id");
+    }
+
+    #[test]
+    fn test_copy_machine_id_rejects_trailing_slash_symlink_without_modifying_target() {
+        let tmp = tempdir().unwrap();
+        let source = tmp.path().join("source");
+        let target = tmp.path().join("target");
+        let link = tmp.path().join("link");
+        fs::write(&source, b"new-id").unwrap();
+        fs::write(&target, b"original-id").unwrap();
+        symlink("target/", &link).unwrap();
+
+        assert_copy_machine_id_error(copy_machine_id(&source, &link));
+        assert_eq!(fs::read(target).unwrap(), b"original-id");
+        assert_eq!(fs::read_link(link).unwrap(), Path::new("target/"));
+    }
+
+    #[test]
+    fn test_copy_machine_id_rejects_symlink_cycles_and_unusable_dangling_chains() {
+        let tmp = tempdir().unwrap();
+        let source = tmp.path().join("source");
+        let first = tmp.path().join("first");
+        let second = tmp.path().join("second");
+        let dangling_first = tmp.path().join("dangling-first");
+        let dangling_second = tmp.path().join("dangling-second");
+        fs::write(&source, b"new-id").unwrap();
+        symlink("second", &first).unwrap();
+        symlink("first", &second).unwrap();
+        symlink("dangling-second", &dangling_first).unwrap();
+        symlink("missing-parent/target", &dangling_second).unwrap();
+
+        assert_copy_machine_id_error(copy_machine_id(&source, &first));
+        assert_copy_machine_id_error(copy_machine_id(&source, &dangling_first));
+        assert_eq!(fs::read_link(&first).unwrap(), Path::new("second"));
+        assert_eq!(fs::read_link(&second).unwrap(), Path::new("first"));
+        assert_eq!(
+            fs::read_link(&dangling_first).unwrap(),
+            Path::new("dangling-second")
+        );
+        assert_eq!(
+            fs::read_link(&dangling_second).unwrap(),
+            Path::new("missing-parent/target")
+        );
+    }
+
+    #[test]
+    fn test_osconfig_provision_skips_machine_id_copy_for_acl() {
+        let ctx = EngineContext {
+            servicing_type: ServicingType::AbUpdate,
+            host_os_release: acl_os_release(),
+            ..Default::default()
+        };
+        let mut subsystem = OsConfigSubsystem::default();
+        let mount_path = Path::new("/a/nonexistent/mount/path");
+
+        assert!(subsystem.provision(&ctx, mount_path).is_ok());
+        assert!(!mount_path.exists());
+    }
+
+    #[test]
+    fn test_non_acl_ab_update_provision_carries_machine_id_and_hostname() {
+        let tmp = tempdir().unwrap();
+        let mount = tmp.path().join("mount");
+        fs::create_dir_all(mount.join("etc")).unwrap();
+        let source = tmp.path().join("source-machine-id");
+        let hostname = tmp.path().join("hostname");
+        fs::write(&source, b"machine-id").unwrap();
+        fs::write(&hostname, "preserved-host\n").unwrap();
+        let ctx = EngineContext {
+            servicing_type: ServicingType::AbUpdate,
+            ..Default::default()
+        };
+        let mut subsystem = OsConfigSubsystem::default();
+
+        provision_os_config(&mut subsystem, &ctx, &mount, &source, &hostname).unwrap();
+
+        assert_eq!(
+            fs::read(mount.join("etc/machine-id")).unwrap(),
+            b"machine-id"
+        );
+        assert_eq!(subsystem.prev_hostname.as_deref(), Some("preserved-host"));
+    }
+
+    #[test]
+    fn test_disabling_machine_id_carry_over_does_not_disable_hostname_carry_over() {
+        let tmp = tempdir().unwrap();
+        let mount = tmp.path().join("mount");
+        fs::create_dir_all(mount.join("etc")).unwrap();
+        let source = tmp.path().join("source-machine-id");
+        let hostname = tmp.path().join("hostname");
+        fs::write(&source, b"machine-id").unwrap();
+        fs::write(&hostname, "preserved-host\n").unwrap();
+        let mut ctx = EngineContext {
+            servicing_type: ServicingType::AbUpdate,
+            ..Default::default()
+        };
+        ctx.spec
+            .internal_params
+            .set_flag(DISABLE_MACHINE_ID_CARRY_OVER);
+        let mut subsystem = OsConfigSubsystem::default();
+
+        provision_os_config(&mut subsystem, &ctx, &mount, &source, &hostname).unwrap();
+
+        assert!(!mount.join("etc/machine-id").exists());
+        assert_eq!(subsystem.prev_hostname.as_deref(), Some("preserved-host"));
+    }
+
     /// Verify that OsConfigSubsystem::provision returns Ok immediately when
     /// is_stream_image is true, even when the servicing type would
     /// normally trigger filesystem operations (machine-id copy, hostname
     /// carry-over).
     #[test]
     fn test_osconfig_provision_skipped_during_stream_image() {
-        use super::{OsConfigSubsystem, Subsystem};
         use std::path::Path;
 
         let ctx = EngineContext {
