@@ -7,6 +7,7 @@ use std::{
 
 use anyhow::{ensure, Context, Error};
 use nix::sys::statvfs;
+use osutils::bootloaders::GRUB_NOPREFIX_EFI;
 
 // Required top-level x64 boot files; secondary payloads vary between images.
 pub(crate) const FILES: &[&str] = &[
@@ -22,6 +23,7 @@ pub(crate) const FILES: &[&str] = &[
 /// maintaining a fixed binary list. Subdirectories are ignored.
 const MSHV_ESP_PAYLOAD_DIR: &str = "Windows/System32";
 const SPACE_RESERVE: u64 = 1024 * 1024;
+const GRUB_FALLBACK_NAMES: &[&str] = &["grub.cfg"];
 
 /// Detects MSHV in an installed bootloader directory; marked bundles must be complete.
 pub(crate) fn has_slot_mshv_bundle(bundle: &Path) -> Result<bool, Error> {
@@ -41,6 +43,35 @@ pub(crate) fn has_slot_mshv_bundle(bundle: &Path) -> Result<bool, Error> {
 /// Validates entries and discovers files without requiring completeness or following symlinks.
 /// System32 subdirectories are ignored; `.new` and `.old` suffixes are reserved for staging.
 fn validate_tree(root: &Path, directory: &Path, temporary: bool) -> Result<Vec<String>, Error> {
+    validate_tree_with_context(root, directory, temporary, false)
+}
+
+fn is_grub_fallback_name(name: &str) -> bool {
+    let file_name = name.rsplit('/').next().unwrap_or(name);
+    let base = file_name
+        .rsplit_once('.')
+        .filter(|(_, suffix)| {
+            suffix.eq_ignore_ascii_case("new") || suffix.eq_ignore_ascii_case("old")
+        })
+        .map_or(file_name, |(base, _)| base);
+    GRUB_FALLBACK_NAMES
+        .iter()
+        .any(|grub_name| base.eq_ignore_ascii_case(grub_name))
+        || base.eq_ignore_ascii_case(GRUB_NOPREFIX_EFI)
+}
+
+/// Destination validation adds only ordinary GRUB names and their staging
+/// remnants to the top-level fallback allowlist.
+fn validate_destination(root: &Path) -> Result<Vec<String>, Error> {
+    validate_tree_with_context(root, root, true, true)
+}
+
+fn validate_tree_with_context(
+    root: &Path,
+    directory: &Path,
+    temporary: bool,
+    destination: bool,
+) -> Result<Vec<String>, Error> {
     ensure!(
         fs::symlink_metadata(directory)?.is_dir(),
         "Invalid payload directory"
@@ -67,12 +98,22 @@ fn validate_tree(root: &Path, directory: &Path, temporary: bool) -> Result<Vec<S
                 "Unexpected payload directory: {}",
                 relative.display()
             );
-            files.extend(validate_tree(root, &path, temporary)?);
+            files.extend(validate_tree_with_context(
+                root,
+                &path,
+                temporary,
+                destination,
+            )?);
         } else {
             ensure!(
                 kind.is_file(),
                 "Payload entry is not a regular file: {}",
                 path.display()
+            );
+            ensure!(
+                destination || !is_grub_fallback_name(relative_name),
+                "Unexpected payload file: {}",
+                relative.display()
             );
             ensure!(
                 secondary
@@ -85,7 +126,10 @@ fn validate_tree(root: &Path, directory: &Path, temporary: bool) -> Result<Vec<S
                             || temporary
                                 && (relative_name.eq_ignore_ascii_case(&format!("{name}.new"))
                                     || relative_name.eq_ignore_ascii_case(&format!("{name}.old")))
-                    }),
+                    })
+                    || destination
+                        && !relative_name.contains('/')
+                        && is_grub_fallback_name(relative_name),
                 "Unexpected payload file: {}",
                 relative.display()
             );
@@ -206,7 +250,7 @@ pub(crate) fn replace_bundle(from: &Path, to: &Path) -> Result<(), Error> {
     let files = bundle_files(from)?;
     let existing = match fs::symlink_metadata(to) {
         Ok(_) => {
-            let existing = validate_tree(to, to, true)?;
+            let existing = validate_destination(to)?;
             ensure!(
                 fs::canonicalize(from)? != fs::canonicalize(to)?,
                 "Source and fallback directories must differ"
@@ -253,7 +297,15 @@ pub(crate) fn replace_bundle(from: &Path, to: &Path) -> Result<(), Error> {
             fs::remove_file(previous)?;
         }
     }
+    for name in &existing {
+        if !name.contains('/') && is_grub_fallback_name(name) {
+            fs::remove_file(to.join(name))?;
+        }
+    }
     for name in existing {
+        if !name.contains('/') && is_grub_fallback_name(&name) {
+            continue;
+        }
         let base = name
             .rsplit_once('.')
             .filter(|(_, suffix)| {
@@ -273,6 +325,7 @@ mod tests {
 
     use std::{fs::File, os::unix::fs as unix_fs};
 
+    use nix::{sys::stat::Mode, unistd::mkfifo};
     use tempfile::TempDir;
 
     use trident_api::{
@@ -283,6 +336,9 @@ mod tests {
 
     use crate::{engine::EngineContext, subsystems::esp};
 
+    type SnapshotEntry = (String, String, Vec<u8>);
+    type TreeSnapshot = Vec<SnapshotEntry>;
+
     /// Creates a complete test bundle.
     fn bundle(root: &Path, contents: &[u8]) {
         for name in FILES {
@@ -290,6 +346,78 @@ mod tests {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, contents).unwrap();
         }
+    }
+
+    fn snapshot_tree(root: &Path) -> TreeSnapshot {
+        fn visit(base: &Path, directory: &Path, snapshot: &mut Vec<(String, String, Vec<u8>)>) {
+            for entry in fs::read_dir(directory).unwrap() {
+                let entry = entry.unwrap();
+                let path = entry.path();
+                let name = path
+                    .strip_prefix(base)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned();
+                let metadata = fs::symlink_metadata(&path).unwrap();
+                let kind = if metadata.file_type().is_symlink() {
+                    format!(
+                        "symlink:{}",
+                        fs::read_link(&path).unwrap().to_string_lossy()
+                    )
+                } else if metadata.is_dir() {
+                    "directory".to_owned()
+                } else if metadata.is_file() {
+                    "file".to_owned()
+                } else {
+                    "special".to_owned()
+                };
+                let contents = if metadata.is_file() {
+                    fs::read(&path).unwrap()
+                } else {
+                    Vec::new()
+                };
+                snapshot.push((name, kind, contents));
+                if metadata.is_dir() {
+                    visit(base, &path, snapshot);
+                }
+            }
+        }
+        let mut snapshot = Vec::new();
+        visit(root, root, &mut snapshot);
+        snapshot.sort();
+        snapshot
+    }
+
+    fn snapshot_siblings(efi: &Path) -> Vec<(String, TreeSnapshot)> {
+        let mut snapshot = fs::read_dir(efi)
+            .unwrap()
+            .filter_map(|entry| {
+                let entry = entry.unwrap();
+                if entry.file_name() == "BOOT" {
+                    None
+                } else {
+                    Some((
+                        entry.file_name().to_string_lossy().into_owned(),
+                        snapshot_tree(&entry.path()),
+                    ))
+                }
+            })
+            .collect::<Vec<_>>();
+        snapshot.sort();
+        snapshot
+    }
+
+    fn mixed_case(name: &str) -> String {
+        name.chars()
+            .enumerate()
+            .map(|(index, character)| {
+                if index % 2 == 0 {
+                    character.to_ascii_lowercase()
+                } else {
+                    character.to_ascii_uppercase()
+                }
+            })
+            .collect()
     }
 
     /// Candidate copying preserves the retained slot.
@@ -504,6 +632,294 @@ mod tests {
             assert!(!fallback.join(format!("{name}.old")).exists());
         }
         assert!(replace_bundle(&source, &source).is_err());
+    }
+
+    /// Ordinary GRUB fallback remnants are destination-only and are removed
+    /// after successful publication.
+    #[test]
+    fn replaces_fallback_with_mixed_case_grub_remnants_and_retries() {
+        let temp = TempDir::new().unwrap();
+        let source = temp.path().join("source");
+        let fallback = temp.path().join("fallback");
+        bundle(&source, b"source");
+        fs::create_dir_all(&fallback).unwrap();
+        let grub_base = mixed_case("grub.cfg");
+        let noprefix_base = mixed_case(GRUB_NOPREFIX_EFI);
+        let grub_new = format!("{grub_base}.NeW");
+        let noprefix_old = format!("{}.oLd", mixed_case(GRUB_NOPREFIX_EFI));
+        for (name, contents) in [
+            (grub_base.as_str(), b"grub".as_slice()),
+            (grub_new.as_str(), b"stale".as_slice()),
+            (noprefix_old.as_str(), b"stale".as_slice()),
+            (noprefix_base.as_str(), b"efi".as_slice()),
+        ] {
+            fs::write(fallback.join(name), contents).unwrap();
+        }
+        fs::create_dir_all(source.join("Windows/System32")).unwrap();
+        fs::write(
+            source.join("Windows/System32/image-specific.bin"),
+            b"\0\xffsecondary",
+        )
+        .unwrap();
+        fs::write(
+            source.join("Windows/System32/valid-payload.bin"),
+            b"valid-secondary",
+        )
+        .unwrap();
+        fs::create_dir_all(fallback.join("Windows/System32")).unwrap();
+        fs::write(fallback.join("Windows/System32/grub.cfg"), b"secondary-old").unwrap();
+        fs::write(
+            fallback.join("Windows/System32/grub.cfg.old"),
+            b"secondary-stale",
+        )
+        .unwrap();
+
+        replace_bundle(&source, &fallback).unwrap();
+        replace_bundle(&source, &fallback).unwrap();
+
+        for name in FILES {
+            assert_eq!(fs::read(fallback.join(name)).unwrap(), b"source");
+        }
+        assert_eq!(
+            fs::read(fallback.join("Windows/System32/image-specific.bin")).unwrap(),
+            b"\0\xffsecondary"
+        );
+        assert_eq!(
+            fs::read(fallback.join("Windows/System32/valid-payload.bin")).unwrap(),
+            b"valid-secondary"
+        );
+        assert!(!fallback.join("Windows/System32/grub.cfg").exists());
+        assert!(!fallback.join("Windows/System32/grub.cfg.old").exists());
+        let grub_names = [
+            grub_base.clone(),
+            grub_new,
+            noprefix_old,
+            noprefix_base.clone(),
+            format!("{grub_base}.new"),
+            format!("{grub_base}.old"),
+            format!("{noprefix_base}.new"),
+            format!("{noprefix_base}.old"),
+        ];
+        for name in grub_names {
+            assert!(!fallback.join(&name).exists());
+        }
+    }
+
+    #[test]
+    fn rejects_unknown_destination_entry_without_mutation() {
+        let temp = TempDir::new().unwrap();
+        let source = temp.path().join("source");
+        let fallback = temp.path().join("fallback");
+        bundle(&source, b"source");
+        bundle(&fallback, b"old");
+        fs::write(fallback.join("UNKNOWN.bin"), b"unknown").unwrap();
+        let snapshot = snapshot_tree(&fallback);
+
+        replace_bundle(&source, &fallback).unwrap_err();
+        let after = snapshot_tree(&fallback);
+        assert_eq!(after, snapshot);
+    }
+
+    #[test]
+    fn rejects_all_grub_source_variants_from_every_entry_point() {
+        let temp = TempDir::new().unwrap();
+        let grub = "grub.cfg";
+        let noprefix = GRUB_NOPREFIX_EFI;
+        let variants = vec![
+            grub.to_owned(),
+            mixed_case(grub),
+            noprefix.to_owned(),
+            mixed_case(noprefix),
+            format!("{grub}.NeW"),
+            format!("{}.nEw", mixed_case(grub)),
+            format!("{grub}.oLd"),
+            format!("{}.OlD", mixed_case(grub)),
+            format!("{noprefix}.NeW"),
+            format!("{}.nEw", mixed_case(noprefix)),
+            format!("{noprefix}.oLd"),
+            format!("{}.OlD", mixed_case(noprefix)),
+        ];
+
+        for location in ["", "Windows/System32"] {
+            for variant in &variants {
+                let variant = variant.as_str();
+                let location_name = if location.is_empty() {
+                    "root".to_owned()
+                } else {
+                    "system32".to_owned()
+                };
+                let source = temp
+                    .path()
+                    .join(format!("source-{location_name}-{variant}"));
+                let target = temp
+                    .path()
+                    .join(format!("target-{location_name}-{variant}"));
+                let fallback = temp
+                    .path()
+                    .join(format!("fallback-{location_name}-{variant}"));
+                bundle(&source, b"source");
+                let source_path = if location.is_empty() {
+                    source.join(variant)
+                } else {
+                    let directory = source.join(location);
+                    fs::create_dir_all(&directory).unwrap();
+                    directory.join(variant)
+                };
+                fs::write(source_path, b"forbidden").unwrap();
+
+                validate_bundle(&source).unwrap_err();
+                copy_bundle(&source, &target).unwrap_err();
+                assert!(!target.exists());
+
+                bundle(&fallback, b"fallback");
+                let before = snapshot_tree(&fallback);
+                replace_bundle(&source, &fallback).unwrap_err();
+                assert_eq!(snapshot_tree(&fallback), before);
+
+                bundle_allocation(&source, 4096).unwrap_err();
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_directory_fifo_symlink_and_grub_destination_types_without_mutation() {
+        let temp = TempDir::new().unwrap();
+        let source = temp.path().join("source");
+        let target = temp.path().join("target");
+        bundle(&source, b"source");
+
+        fs::remove_file(source.join("lxhvloader.dll")).unwrap();
+        fs::create_dir(source.join("lxhvloader.dll")).unwrap();
+        bundle(&target, b"target");
+        let target_before = snapshot_tree(&target);
+        copy_bundle(&source, &target).unwrap_err();
+        assert_eq!(snapshot_tree(&target), target_before);
+        replace_bundle(&source, &target).unwrap_err();
+        assert_eq!(snapshot_tree(&target), target_before);
+
+        fs::remove_dir(source.join("lxhvloader.dll")).unwrap();
+        mkfifo(
+            &source.join("lxhvloader.dll"),
+            Mode::S_IRUSR | Mode::S_IWUSR,
+        )
+        .unwrap();
+        let target_before = snapshot_tree(&target);
+        copy_bundle(&source, &target).unwrap_err();
+        assert_eq!(snapshot_tree(&target), target_before);
+        replace_bundle(&source, &target).unwrap_err();
+        assert_eq!(snapshot_tree(&target), target_before);
+
+        fs::remove_file(source.join("lxhvloader.dll")).unwrap();
+        bundle(&source, b"source");
+        fs::remove_file(source.join("lxhvloader.dll")).unwrap();
+        unix_fs::symlink(
+            temp.path().join("outside-source"),
+            source.join("lxhvloader.dll"),
+        )
+        .unwrap();
+        let target_before = snapshot_tree(&target);
+        replace_bundle(&source, &target).unwrap_err();
+        assert_eq!(snapshot_tree(&target), target_before);
+
+        for (name, make_special) in [("grub.cfg", true), (GRUB_NOPREFIX_EFI, false)] {
+            bundle(&source, b"source");
+            let fallback = temp.path().join(format!("fallback-{name}"));
+            bundle(&fallback, b"old");
+            fs::remove_file(fallback.join(name)).unwrap_or_default();
+            if make_special {
+                fs::create_dir(fallback.join(name)).unwrap();
+            } else {
+                mkfifo(&fallback.join(name), Mode::S_IRUSR | Mode::S_IWUSR).unwrap();
+            }
+            let before = snapshot_tree(&fallback);
+            replace_bundle(&source, &fallback).unwrap_err();
+            assert_eq!(snapshot_tree(&fallback), before);
+
+            fs::remove_dir_all(&fallback).unwrap();
+            bundle(&fallback, b"old");
+            let outside = temp.path().join(format!("outside-{name}"));
+            fs::write(&outside, b"outside").unwrap();
+            unix_fs::symlink(&outside, fallback.join(name)).unwrap();
+            let before = snapshot_tree(&fallback);
+            replace_bundle(&source, &fallback).unwrap_err();
+            assert_eq!(snapshot_tree(&fallback), before);
+            assert_eq!(fs::read(&outside).unwrap(), b"outside");
+        }
+    }
+
+    /// Real ESP clean-install dispatch publishes exact MSHV payload bytes twice
+    /// for both fallback modes and leaves every sibling installation unchanged.
+    #[test]
+    fn clean_install_dispatch_cleans_grub_for_both_fallback_modes() {
+        for mode in [UefiFallbackMode::Conservative, UefiFallbackMode::Optimistic] {
+            let temp = TempDir::new().unwrap();
+            let efi = temp.path().join("EFI");
+            let source = efi.join("AZL2A");
+            let fallback = efi.join("BOOT");
+            bundle(&source, b"source");
+            bundle(&efi.join("AZL2B"), b"azlb");
+            fs::create_dir_all(source.join("Windows/System32")).unwrap();
+            fs::create_dir_all(&fallback).unwrap();
+            fs::write(
+                source.join("Windows/System32/image-specific.bin"),
+                b"\0\xffsource-secondary",
+            )
+            .unwrap();
+            fs::write(fallback.join("grUb.CfG"), b"grub").unwrap();
+            fs::write(fallback.join("GrUb.CfG.NeW"), b"stale").unwrap();
+            fs::write(fallback.join(mixed_case(GRUB_NOPREFIX_EFI)), b"efi").unwrap();
+            fs::write(
+                fallback.join(format!("{}.oLd", mixed_case(GRUB_NOPREFIX_EFI))),
+                b"stale",
+            )
+            .unwrap();
+
+            let sibling_snapshot = snapshot_siblings(&efi);
+
+            let mut ctx = EngineContext {
+                servicing_type: ServicingType::CleanInstall,
+                install_index: 1,
+                esp_mount_path: ".".into(),
+                ..Default::default()
+            };
+            ctx.spec.os.uefi_fallback = mode;
+
+            esp::set_uefi_fallback_contents(&ctx, ServicingState::CleanInstallStaged, temp.path())
+                .unwrap();
+
+            for name in FILES {
+                assert_eq!(fs::read(fallback.join(name)).unwrap(), b"source");
+            }
+            assert_eq!(
+                fs::read(fallback.join("Windows/System32/image-specific.bin")).unwrap(),
+                b"\0\xffsource-secondary"
+            );
+            for name in [
+                "grUb.CfG".to_owned(),
+                "GrUb.CfG.NeW".to_owned(),
+                mixed_case(GRUB_NOPREFIX_EFI),
+                format!("{}.oLd", mixed_case(GRUB_NOPREFIX_EFI)),
+            ] {
+                assert!(!fallback.join(&name).exists());
+            }
+            let fallback_after_first = snapshot_tree(&fallback);
+            let sibling_after_first = snapshot_siblings(&efi);
+            assert_eq!(sibling_after_first, sibling_snapshot);
+
+            esp::set_uefi_fallback_contents(&ctx, ServicingState::CleanInstallStaged, temp.path())
+                .unwrap();
+
+            for name in FILES {
+                assert_eq!(fs::read(fallback.join(name)).unwrap(), b"source");
+            }
+            assert_eq!(
+                fs::read(fallback.join("Windows/System32/image-specific.bin")).unwrap(),
+                b"\0\xffsource-secondary"
+            );
+            assert_eq!(snapshot_tree(&fallback), fallback_after_first);
+            let sibling_after_second = snapshot_siblings(&efi);
+            assert_eq!(sibling_after_second, sibling_snapshot);
+        }
     }
 
     /// Capacity includes cluster rounding, reclamation, and a reserve.
