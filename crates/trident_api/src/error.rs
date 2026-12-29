@@ -258,6 +258,9 @@ pub enum InvalidInputError {
         actual: &'static str,
     },
 
+    #[error("Host OS release does not match COSI OS release")]
+    MismatchedOsRelease,
+
     #[error(
         "Provided '{hc_fs_type}' filesystem type at '{mount_point}' in Host Configuration, \
         but found '{os_img_fs_type}' filesystem type in the OS image"
