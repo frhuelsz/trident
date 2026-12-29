@@ -268,6 +268,9 @@ pub enum InvalidInputError {
         os_img_fs_type: String,
     },
 
+    #[error("Host OS release does not match COSI OS release")]
+    MismatchedOsRelease,
+
     #[error("An OS image must be provided.")]
     MissingOsImage,
 
@@ -1140,6 +1143,14 @@ mod tests {
 
         iterable.push("a".to_owned());
         assert_eq!(stringify_iterable(iterable.iter()), "a");
+    }
+
+    #[test]
+    fn test_mismatched_os_release_display() {
+        assert_eq!(
+            InvalidInputError::MismatchedOsRelease.to_string(),
+            "Host OS release does not match COSI OS release"
+        );
     }
 
     #[test]
