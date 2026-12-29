@@ -90,5 +90,8 @@ Quality bar:
   owns a clear territory, and has a concrete "done when". Territories of tasks that may run in
   parallel do not overlap. Tests belong to the same task as the code they test.
 - **Every acceptance criterion is covered** by the test strategy.
+- For whole-input or exact-preservation requirements, choose discriminating fixtures: put a
+  failure after a valid prefix, or use an input whose representation would change under
+  normalization, as relevant. Specify the exact assertion, not only the error category.
 - **Rework plans** after a failed test round add new task ids; completed task ids are never
   reused.
