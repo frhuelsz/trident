@@ -28,6 +28,11 @@ that are matters of taste.
 | major | A real defect or risk that should be fixed in this change but is not wrong behaviour. | Yes in rounds 1-2; in round 3 the supervisor decides. |
 | minor | An improvement worth noting. | No |
 
+- **Scope.** Blocking and major findings must tie to the spec: a failed or untested acceptance
+  criterion, a regression, or a defect the change itself introduces. Hardening of behaviour the
+  change did not touch (pre-existing weaknesses in adjacent code, extra validation the spec does
+  not ask for) is minor and becomes a suggested follow-up, even when it is a genuine
+  improvement. Growing the change to absorb it costs review rounds and risks new regressions.
 - `approve` when there are no blocking or major findings. Say so explicitly; minor findings may
   accompany an approval.
 - `request_changes` otherwise. Every finding names the place, the problem with evidence, and the
