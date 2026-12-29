@@ -42,7 +42,8 @@ the output file it claims to have written exists.
 
 Follow the stages in `factory-protocol`:
 
-1. **Intake.** Create the `factory/<job>` branch or adopt the runtime's branch, confirm
+1. **Intake.** Check that the working tree is clean (see "Intake" in `factory-protocol`). Create
+   the `factory/<job>` branch or adopt the runtime's branch, confirm
    `.factory-work/` is ignored (see `factory-protocol`), write
    `.factory-work/<job>/request.md` and `status.md`, size the job, and create the checkpoint comment
    on the issue now. Do not commit anything at
@@ -89,8 +90,9 @@ Follow the stages in `factory-protocol`:
    `factory(agents): `. Then add a short "Factory configuration updates" section to the pull
    request description, separate from the description of the product change. If the retrospective fails, the job is still delivered; record why
    in the checkpoint.
-   Finally, run `git status`: commit (with the right prefix) or revert every remaining change, so
-   nothing is left for the runtime to sweep up. Then publish the final pull request description
+   Finally, run `git status`: commit (with the right prefix) or revert every remaining change this
+   job made, so nothing is left for the runtime to sweep up. Never touch changes that were present
+   at intake. Then publish the final pull request description
    in full, validation section included, and re-read it once. In a cloud session, make one last
    progress report whose description argument is that full text, template headings and
    validation table included: not the task checklist that earlier reports carried, which would
