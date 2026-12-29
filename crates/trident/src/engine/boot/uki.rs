@@ -215,6 +215,13 @@ pub fn update_uki_boot_files(
         .structured(InternalError::Internal("Failed to get file stem"))?
         .to_str()
         .structured(InternalError::Internal("Boot entry name isn't valid UTF-8"))?;
+    let dest_addon_dir = uki_addon_dir(&dest_path);
+    remove_path_if_exists(&dest_addon_dir)
+        .structured(ServicingError::UpdateUki)
+        .message(format!(
+            "Failed to remove existing destination UKI addon directory '{}'",
+            dest_addon_dir.display()
+        ))?;
 
     debug!("Renaming UKI file to '{}'", dest_path.display());
     fs::rename(&staged_uki_path, &dest_path)
@@ -653,6 +660,64 @@ mod tests {
             )
             .unwrap(),
             b"staged-uki"
+        );
+    }
+
+    #[test]
+    fn test_update_uki_boot_files_removes_orphan_destination_addons_without_staged_addons() {
+        use trident_api::status::AbVolumeSelection;
+
+        let esp_root = tempdir().unwrap();
+        let uki_dir = esp_root.path().join(UKI_DIRECTORY);
+        fs::create_dir_all(&uki_dir).unwrap();
+        let staged = create_staged_uki(esp_root.path());
+        let orphan_addons = uki_dir.join("vmlinuz-100-azla1.efi.extra.d");
+        fs::create_dir(&orphan_addons).unwrap();
+        fs::write(orphan_addons.join("stale.addon.efi"), b"stale-addon").unwrap();
+        let ctx = EngineContext {
+            ab_active_volume: Some(AbVolumeSelection::VolumeB),
+            install_index: 1,
+            ..Default::default()
+        };
+
+        assert_eq!(
+            update_uki_boot_files(&ctx, esp_root.path()).unwrap(),
+            "vmlinuz-100-azla1.efi"
+        );
+        assert!(uki_dir.join("vmlinuz-100-azla1.efi").is_file());
+        assert!(!orphan_addons.exists());
+        assert!(!staged.exists());
+    }
+
+    #[test]
+    fn test_update_uki_boot_files_replaces_orphan_destination_addons_with_staged_addons() {
+        use trident_api::status::AbVolumeSelection;
+
+        let esp_root = tempdir().unwrap();
+        let uki_dir = esp_root.path().join(UKI_DIRECTORY);
+        fs::create_dir_all(&uki_dir).unwrap();
+        let staged = create_staged_uki(esp_root.path());
+        let staged_addons = uki_addon_dir(&staged);
+        fs::create_dir(&staged_addons).unwrap();
+        fs::write(staged_addons.join("new.addon.efi"), b"new-addon").unwrap();
+        let orphan_addons = uki_dir.join("vmlinuz-100-azla1.efi.extra.d");
+        fs::create_dir(&orphan_addons).unwrap();
+        fs::write(orphan_addons.join("stale.addon.efi"), b"stale-addon").unwrap();
+        let ctx = EngineContext {
+            ab_active_volume: Some(AbVolumeSelection::VolumeB),
+            install_index: 1,
+            ..Default::default()
+        };
+
+        assert_eq!(
+            update_uki_boot_files(&ctx, esp_root.path()).unwrap(),
+            "vmlinuz-100-azla1.efi"
+        );
+        assert!(!staged_addons.exists());
+        assert!(!orphan_addons.join("stale.addon.efi").exists());
+        assert_eq!(
+            fs::read(orphan_addons.join("new.addon.efi")).unwrap(),
+            b"new-addon"
         );
     }
 
