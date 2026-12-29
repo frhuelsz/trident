@@ -67,6 +67,7 @@ impl OsModifierContext {
 /// bootloader-type check (trident's boot subsystem does this — see
 /// `boot/mod.rs` which returns early for UKI before calling `modify_boot`).
 pub fn modify_os(ctx: &OsModifierContext, config: &OSModifierConfig) -> Result<(), Error> {
+    config.validate().context("Invalid OS modifier config")?;
     debug!("Applying OS modifications");
 
     if !config.users.is_empty() {
@@ -161,6 +162,7 @@ pub fn update_default_grub(ctx: &OsModifierContext) -> Result<(), Error> {
 /// [`BootConfig`]. Updates /etc/default/grub and regenerates via
 /// grub2-mkconfig.
 pub fn modify_boot(ctx: &OsModifierContext, config: &BootConfig) -> Result<(), Error> {
+    config.validate().context("Invalid boot config")?;
     info!("Applying boot configuration modifications");
 
     let mut default_grub = default_grub::DefaultGrub::read(ctx)?;
@@ -244,6 +246,8 @@ fn format_corruption_option(opt: &CorruptionOption) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+    use tempfile::tempdir;
 
     #[test]
     fn path_default_root_returns_absolute_path_unchanged() {
@@ -297,6 +301,131 @@ mod tests {
         };
         // A bare "/" should resolve to the root itself
         assert_eq!(ctx.path("/"), PathBuf::from("/tmp/testroot"));
+    }
+
+    #[test]
+    fn modify_os_rejects_invalid_config_before_touching_disk() {
+        let tmp = tempdir().unwrap();
+        let etc_dir = tmp.path().join("etc");
+        fs::create_dir_all(&etc_dir).unwrap();
+        let passwd_path = etc_dir.join("passwd");
+        let passwd_contents = "root:x:0:0:root:/root:/bin/sh\n";
+        fs::write(&passwd_path, passwd_contents).unwrap();
+        let sentinel_path = etc_dir.join("sentinel");
+        fs::write(&sentinel_path, "preserve this file\n").unwrap();
+
+        let ctx = OsModifierContext {
+            root: tmp.path().to_path_buf(),
+        };
+        let config = OSModifierConfig {
+            users: vec![MICUser {
+                name: "root".to_string(),
+                uid: None,
+                password: None,
+                password_expires_days: None,
+                ssh_public_keys: Vec::new(),
+                primary_group: None,
+                secondary_groups: Vec::new(),
+                startup_command: Some("/bin/changed-shell".to_string()),
+                home_directory: None,
+            }],
+            hostname: Some("host_name".to_string()),
+            ..Default::default()
+        };
+
+        let result = modify_os(&ctx, &config);
+
+        assert_eq!(
+            fs::read_to_string(&passwd_path).unwrap(),
+            passwd_contents,
+            "earlier user changes must not be applied"
+        );
+        assert_eq!(
+            fs::read_to_string(&sentinel_path).unwrap(),
+            "preserve this file\n"
+        );
+        assert!(!etc_dir.join("hostname").exists());
+        let error = result.unwrap_err();
+        assert_eq!(error.to_string(), "Invalid OS modifier config");
+    }
+
+    #[test]
+    fn modify_boot_rejects_invalid_config_before_touching_disk() {
+        let tmp = tempdir().unwrap();
+        let grub_dir = tmp.path().join("etc/default");
+        fs::create_dir_all(&grub_dir).unwrap();
+        let grub_path = grub_dir.join("grub");
+        let grub_contents = "GRUB_CMDLINE_LINUX=\"quiet\"\nGRUB_DEVICE=\"old-root\"\n";
+        fs::write(&grub_path, grub_contents).unwrap();
+        let grub_metadata = fs::metadata(&grub_path).unwrap();
+        let grub_modified = grub_metadata.modified().unwrap();
+        let grub_permissions = grub_metadata.permissions();
+
+        let ctx = OsModifierContext {
+            root: tmp.path().to_path_buf(),
+        };
+        let config = BootConfig {
+            selinux: None,
+            overlays: vec![
+                Overlay {
+                    lower_dir: "lower-one".to_string(),
+                    upper_dir: "upper".to_string(),
+                    work_dir: "work-one".to_string(),
+                    partition: IdentifiedPartition::default(),
+                },
+                Overlay {
+                    lower_dir: "lower-two".to_string(),
+                    upper_dir: "upper".to_string(),
+                    work_dir: "work-two".to_string(),
+                    partition: IdentifiedPartition::default(),
+                },
+            ],
+            verity: None,
+            root_device: Some("/dev/new-root".to_string()),
+        };
+
+        let result = modify_boot(&ctx, &config);
+
+        assert_eq!(fs::read_to_string(&grub_path).unwrap(), grub_contents);
+        let after_metadata = fs::metadata(&grub_path).unwrap();
+        assert_eq!(after_metadata.len(), grub_metadata.len());
+        assert_eq!(after_metadata.modified().unwrap(), grub_modified);
+        assert_eq!(after_metadata.permissions(), grub_permissions);
+        assert!(!tmp.path().join("boot/grub2/grub.cfg").exists());
+        let error = result.unwrap_err();
+        assert_eq!(error.to_string(), "Invalid boot config");
+    }
+
+    #[test]
+    fn modify_boot_validates_before_reading_missing_grub_config() {
+        let tmp = tempdir().unwrap();
+        let ctx = OsModifierContext {
+            root: tmp.path().to_path_buf(),
+        };
+        let config = BootConfig {
+            selinux: None,
+            overlays: vec![
+                Overlay {
+                    lower_dir: "lower-one".to_string(),
+                    upper_dir: "upper".to_string(),
+                    work_dir: "work-one".to_string(),
+                    partition: IdentifiedPartition::default(),
+                },
+                Overlay {
+                    lower_dir: "lower-two".to_string(),
+                    upper_dir: "upper".to_string(),
+                    work_dir: "work-two".to_string(),
+                    partition: IdentifiedPartition::default(),
+                },
+            ],
+            verity: None,
+            root_device: Some("/dev/new-root".to_string()),
+        };
+
+        let error = modify_boot(&ctx, &config).unwrap_err();
+
+        assert_eq!(error.to_string(), "Invalid boot config");
+        assert!(!tmp.path().join("etc/default/grub").exists());
     }
 }
 
