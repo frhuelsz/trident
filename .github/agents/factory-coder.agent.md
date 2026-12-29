@@ -29,6 +29,11 @@ everything it depends on), and any earlier review of your task
   the behaviour breaks.
 - Write the task's acceptance tests before changing product code, run them once, and record in
   your report that they fail and why. Then make the fix in the same task.
+- Keep the intentional test-first failure local. In runtimes where a progress report can commit or
+  push the working tree, do not report progress during that red-test interval; first implement the
+  fix and rerun the tests. Before any such report, check which files it will publish. If a
+  tests-only commit is made accidentally, do not rewrite history; disclose its exact scope and
+  ensure review covers it together with the fix.
 - Update documentation in your territory when behaviour visible to users changes.
 
 ## Verifying
