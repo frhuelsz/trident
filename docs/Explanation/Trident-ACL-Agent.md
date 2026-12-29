@@ -85,10 +85,14 @@ A request annotation looks like:
   partition) is implicit.
 - `server`, `appId`, and `track` name the Omaha instance that serves the
   target image and receives progress events for it. They are required on
-  `stage`/`finalize` requests, with **no static fallback** — a request
-  missing them is rejected with `InvalidRequest` rather than falling back to
-  a built-in endpoint, so a node can never update from a source the
+  `stage`/`finalize` requests, and `server` must use HTTPS. There is **no
+  static fallback** — a request missing these fields, or specifying a
+  non-HTTPS server, is rejected with `InvalidRequest` rather than falling back
+  to a built-in endpoint, so a node can never update from a source the
   orchestrator did not explicitly choose.
+- Package URLs returned by Omaha, including extra-file URLs, must resolve to
+  HTTPS or OCI. Other schemes (including HTTP, FTP, and local `file` URLs) are
+  rejected as an unexpected Omaha response.
 
 `operation` maps to Trident invocations as follows:
 
