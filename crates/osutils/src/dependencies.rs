@@ -212,6 +212,7 @@ impl Dependency {
             args: vec![],
             envs: vec![],
             stdin: None,
+            sensitive_output: false,
         }
     }
 }
@@ -221,6 +222,7 @@ pub struct Command {
     args: Vec<OsString>,
     envs: Vec<(OsString, OsString)>,
     stdin: Option<Vec<u8>>,
+    sensitive_output: bool,
 }
 
 impl Command {
@@ -237,8 +239,10 @@ impl Command {
     /// Sets the bytes to send to stdin, replacing any previously configured input.
     ///
     /// Configuring empty input still closes stdin immediately, signaling EOF. The rendered
-    /// command includes only ` (with stdin)`, not these bytes. Child-produced output is not
-    /// redacted and may contain echoed input.
+    /// command includes only ` (with stdin)`, not these bytes. Configured stdin suppresses the
+    /// captured-output TRACE, but `CommandOutput` still retains raw child output. Failure output
+    /// is censored only when [`with_sensitive_output`](Self::with_sensitive_output) is enabled;
+    /// otherwise it may contain echoed input.
     pub fn stdin(&mut self, data: impl Into<Vec<u8>>) -> &mut Self {
         self.stdin = Some(data.into());
         self
@@ -247,10 +251,25 @@ impl Command {
     /// Sets the bytes to send to stdin, replacing any previously configured input.
     ///
     /// Configuring empty input still closes stdin immediately, signaling EOF. The rendered
-    /// command includes only ` (with stdin)`, not these bytes. Child-produced output is not
-    /// redacted and may contain echoed input.
+    /// command includes only ` (with stdin)`, not these bytes. Configured stdin suppresses the
+    /// captured-output TRACE, but `CommandOutput` still retains raw child output. Failure output
+    /// is censored only when [`with_sensitive_output`](Self::with_sensitive_output) is enabled;
+    /// otherwise it may contain echoed input.
     pub fn with_stdin(mut self, data: impl Into<Vec<u8>>) -> Self {
         self.stdin(data);
+        self
+    }
+
+    /// Marks captured output as sensitive.
+    ///
+    /// The post-execution TRACE retains the command and exit status but omits the captured
+    /// stdout/stderr report. If the command fails, its `ExecutionFailed` output fields are
+    /// replaced with `[redacted]`; raw bytes remain available through `CommandOutput::output`
+    /// and `CommandOutput::output_report`, and successful output is unchanged. Commands
+    /// configured with stdin also suppress the captured-output TRACE, but require this opt-in
+    /// to censor failure output.
+    pub fn with_sensitive_output(mut self) -> Self {
+        self.sensitive_output = true;
         self
     }
 
@@ -377,13 +396,18 @@ impl Command {
         let output = CommandOutput {
             rendered_command: rendered_command.clone(),
             dependency: self.dependency,
+            sensitive_output: self.sensitive_output,
             inner: output,
         };
-        trace!(
-            "Executed '{rendered_command}': {}. Report:\n{}",
-            output.explain_exit(),
-            output.output_report(),
-        );
+        if self.stdin.is_some() || self.sensitive_output {
+            trace!("Executed '{rendered_command}': {}.", output.explain_exit(),);
+        } else {
+            trace!(
+                "Executed '{rendered_command}': {}. Report:\n{}",
+                output.explain_exit(),
+                output.output_report(),
+            );
+        }
         Ok(output)
     }
 }
@@ -392,6 +416,7 @@ impl Command {
 pub struct CommandOutput {
     rendered_command: String,
     dependency: Dependency,
+    sensitive_output: bool,
     inner: Output,
 }
 
@@ -448,18 +473,29 @@ impl CommandOutput {
             return Ok(());
         }
 
+        let (stdout, stderr, output) = if self.sensitive_output {
+            (
+                "[redacted]".into(),
+                "[redacted]".into(),
+                "[redacted]".into(),
+            )
+        } else {
+            let output_report = match self.output_report() {
+                s if !s.is_empty() => s,
+                _ => "(no output collected)".into(),
+            };
+            (self.output(), self.error_output(), output_report)
+        };
+
         Err(Box::new(DependencyError::ExecutionFailed {
             dependency: self.dependency,
             rendered_command: self.rendered_command.clone(),
             code: self.code(),
             signal: self.signal(),
-            stdout: self.output(),
-            stderr: self.error_output(),
+            stdout,
+            stderr,
             explanation: self.explain_exit(),
-            output: match self.output_report() {
-                s if !s.is_empty() => s,
-                _ => "(no output collected)".into(),
-            },
+            output,
         }))
     }
 
@@ -490,6 +526,32 @@ impl CommandOutput {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Mutex, OnceLock};
+
+    struct TraceLogger(Mutex<Vec<String>>);
+
+    impl log::Log for TraceLogger {
+        fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+            metadata.level() <= log::Level::Trace
+        }
+
+        fn log(&self, record: &log::Record<'_>) {
+            if self.enabled(record.metadata()) {
+                self.0.lock().unwrap().push(record.args().to_string());
+            }
+        }
+
+        fn flush(&self) {}
+    }
+
+    fn trace_logs() -> &'static TraceLogger {
+        static LOGGER: OnceLock<TraceLogger> = OnceLock::new();
+        let logger = LOGGER.get_or_init(|| TraceLogger(Mutex::new(Vec::new())));
+        if log::set_logger(logger).is_ok() {
+            log::set_max_level(log::LevelFilter::Trace);
+        }
+        logger
+    }
 
     #[test]
     fn test_command() {
@@ -691,5 +753,134 @@ mod tests {
             .with_stdin(payload.to_vec())
             .render_command()
             .contains(std::str::from_utf8(payload).unwrap()));
+    }
+
+    #[test]
+    fn test_sensitive_output_redacts_errors_but_preserves_raw_capture() {
+        let mut command = Dependency::Sh.cmd();
+        command.args(["-c", "printf \"$OUT\"; printf \"$ERR\" >&2; exit 23"]);
+        command
+            .env("OUT", "stdout-secret")
+            .env("ERR", "stderr-secret");
+        let command = command.with_sensitive_output();
+        let captured = command.output().unwrap();
+        assert_eq!(captured.output(), "stdout-secret");
+        assert_eq!(captured.error_output(), "stderr-secret");
+        assert!(captured.output_report().contains("stdout-secret"));
+        assert!(captured.output_report().contains("stderr-secret"));
+
+        let error = captured.check().unwrap_err();
+        match *error {
+            DependencyError::ExecutionFailed {
+                dependency,
+                ref rendered_command,
+                code,
+                signal,
+                ref stdout,
+                ref stderr,
+                ref explanation,
+                ref output,
+            } => {
+                assert!(matches!(dependency, Dependency::Sh));
+                assert!(rendered_command.starts_with("sh -c "));
+                assert!(!rendered_command.contains("stdout-secret"));
+                assert!(!rendered_command.contains("stderr-secret"));
+                assert_eq!(code, Some(23));
+                assert_eq!(signal, None);
+                assert_eq!(explanation, "exited with status: 23");
+                assert_eq!(stdout, "[redacted]");
+                assert_eq!(stderr, "[redacted]");
+                assert_eq!(output, "[redacted]");
+            }
+            other => panic!("expected execution failure, got {other:?}"),
+        }
+        let display = error.to_string();
+        assert!(display.contains("[redacted]"));
+        assert!(!display.contains("stdout-secret"));
+        assert!(!display.contains("stderr-secret"));
+    }
+
+    #[test]
+    fn test_generic_execution_error_keeps_captured_output() {
+        let mut command = Dependency::Sh.cmd();
+        command.args(["-c", "printf \"$OUT\"; printf \"$ERR\" >&2; exit 23"]);
+        command
+            .env("OUT", "stdout-visible")
+            .env("ERR", "stderr-visible");
+        let error = command.output().unwrap().check().unwrap_err();
+        match *error {
+            DependencyError::ExecutionFailed {
+                code,
+                ref stdout,
+                ref stderr,
+                ref output,
+                ..
+            } => {
+                assert_eq!(code, Some(23));
+                assert_eq!(stdout, "stdout-visible");
+                assert_eq!(stderr, "stderr-visible");
+                assert!(output.contains("stdout-visible"));
+                assert!(output.contains("stderr-visible"));
+            }
+            other => panic!("expected execution failure, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_sensitive_output_trace_suppression_combinations() {
+        let logger = trace_logs();
+        let cases = [
+            ("neither", false, false, true),
+            ("stdin-only", true, false, false),
+            ("sensitive-only", false, true, false),
+            ("both", true, true, false),
+        ];
+
+        for (label, with_stdin, sensitive, expect_report) in cases {
+            let marker = format!("trace-case-{label}");
+            let mut command = if sensitive {
+                Dependency::Echo.cmd().with_sensitive_output()
+            } else {
+                Dependency::Echo.cmd()
+            };
+            command.arg("-n").arg(&marker);
+            if with_stdin {
+                command.stdin(b"trace-input".to_vec());
+            }
+            command.output().unwrap();
+
+            let rendered = if with_stdin {
+                format!("echo -n {marker} (with stdin)")
+            } else {
+                format!("echo -n {marker}")
+            };
+            let messages: Vec<_> = logger
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|message| message.contains(&rendered))
+                .cloned()
+                .collect();
+            assert!(
+                messages
+                    .iter()
+                    .any(|message| message.starts_with(&format!("Executing '{rendered}'"))),
+                "missing pre-execution trace for {label}: {messages:?}"
+            );
+            let status = messages
+                .iter()
+                .find(|message| message.starts_with(&format!("Executed '{rendered}'")))
+                .unwrap_or_else(|| panic!("missing status trace for {label}: {messages:?}"));
+            assert!(status.contains("exited with status: 0"));
+            assert_eq!(
+                status.contains("Report:\nstdout:\n"),
+                expect_report,
+                "captured output trace behavior for {label}: {status:?}"
+            );
+            if expect_report {
+                assert!(status.contains(&format!("stdout:\n{marker}\n")));
+            }
+        }
     }
 }
