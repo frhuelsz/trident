@@ -51,6 +51,17 @@ Baseline observations to recheck, not assumed current failures:
   failure, not an environment limitation; recheck it on each baseline.
 Do not skip these tests; compare baseline and change results.
 
+When Cargo dependency resolution fails against a configured private replacement, run
+`make validate-api-schema` once to prepare the public-registry override and then rerun the
+requested validation command. Treat the first failure as an environment preparation step, not
+as a product failure, if a later prepared run reaches the repository checks.
+
+For Go validation, report `scripts/cloud-agent/validate.sh go` separately and do not substitute
+it for generated-package checks unless generation succeeds. If package generation fails, run
+`cd tools && go test -mod=readonly ./...` to establish whether the remaining failure is in
+generated packages or source/tests. Missing generated packages and vet findings in unchanged
+source are baseline/environment limitations, not evidence of a product regression.
+
 Tailor (`tools/tailor/`) is a separate Cargo workspace with its own pinned toolchain
 (`tools/tailor/rust-toolchain.toml`); root-workspace Cargo commands and `make check` do not cover
 it. A coder or reviewer changing Tailor runs the Tailor lint row above, not only its tests:
