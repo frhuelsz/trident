@@ -73,8 +73,17 @@ impl DefaultGrub {
         let new_line = format!("{name}=\"{value}\"");
 
         for line in &mut self.lines {
-            if line.trim().starts_with(&prefix) {
-                *line = new_line;
+            let trimmed = line.trim();
+            if trimmed.starts_with(&prefix) {
+                let leading_whitespace_len = line.len() - line.trim_start().len();
+                let leading_whitespace = &line[..leading_whitespace_len];
+                let existing_value = &trimmed[prefix.len()..];
+                let quote = if existing_value.starts_with('\'') {
+                    '\''
+                } else {
+                    '"'
+                };
+                *line = format!("{leading_whitespace}{name}={quote}{value}{quote}");
                 return;
             }
         }
@@ -203,6 +212,85 @@ mod tests {
         );
 
         grub.set_variable("NEW_VAR", "new_value");
+        assert_eq!(grub.get_variable("NEW_VAR"), Some("new_value".to_string()));
+    }
+
+    #[test]
+    fn test_set_variable_preserves_indentation_and_quote_style() {
+        let cases = [
+            (
+                "GRUB_DEVICE='/dev/sda1'",
+                "GRUB_DEVICE",
+                "/dev/sdb1",
+                "GRUB_DEVICE='/dev/sdb1'",
+            ),
+            (
+                "  GRUB_TIMEOUT=5",
+                "GRUB_TIMEOUT",
+                "0",
+                "  GRUB_TIMEOUT=\"0\"",
+            ),
+            (
+                "\tGRUB_DEVICE=\"/dev/sda1\"",
+                "GRUB_DEVICE",
+                "/dev/sdb1",
+                "\tGRUB_DEVICE=\"/dev/sdb1\"",
+            ),
+            (
+                "    GRUB_DEVICE='/dev/sda1'",
+                "GRUB_DEVICE",
+                "/dev/sdb1",
+                "    GRUB_DEVICE='/dev/sdb1'",
+            ),
+        ];
+
+        for (original, name, value, expected) in cases {
+            let mut grub = DefaultGrub {
+                lines: vec![original.to_string()],
+                path: PathBuf::from("/etc/default/grub"),
+            };
+
+            grub.set_variable(name, value);
+
+            assert_eq!(grub.lines[0], expected);
+        }
+    }
+
+    #[test]
+    fn test_set_variable_updates_first_matching_line_with_mixed_whitespace() {
+        let mut grub = DefaultGrub {
+            lines: vec![
+                " \t  GRUB_DEVICE='/dev/sda1' ".to_string(),
+                "\tGRUB_DEVICE=\"/dev/sdc1\"".to_string(),
+            ],
+            path: PathBuf::from("/etc/default/grub"),
+        };
+
+        grub.set_variable("GRUB_DEVICE", "/dev/sdb1");
+
+        assert_eq!(
+            grub.lines,
+            vec![
+                " \t  GRUB_DEVICE='/dev/sdb1'".to_string(),
+                "\tGRUB_DEVICE=\"/dev/sdc1\"".to_string(),
+            ]
+        );
+        assert_eq!(
+            grub.get_variable("GRUB_DEVICE"),
+            Some("/dev/sdb1".to_string())
+        );
+    }
+
+    #[test]
+    fn test_set_variable_appends_unindented_double_quoted_line() {
+        let mut grub = DefaultGrub {
+            lines: vec!["# Existing config".to_string()],
+            path: PathBuf::from("/etc/default/grub"),
+        };
+
+        grub.set_variable("NEW_VAR", "new_value");
+
+        assert_eq!(grub.lines[1], "NEW_VAR=\"new_value\"");
         assert_eq!(grub.get_variable("NEW_VAR"), Some("new_value".to_string()));
     }
 
