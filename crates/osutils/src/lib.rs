@@ -29,6 +29,7 @@ pub mod mount;
 pub mod mountpoint;
 pub mod netplan;
 pub mod osrelease;
+pub mod osuuid;
 pub mod overlay;
 pub mod path;
 pub mod pcrlock;
