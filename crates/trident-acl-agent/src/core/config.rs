@@ -121,6 +121,16 @@ impl AgentConfig {
         let kubernetes: RawKubernetesConfig = envy::prefixed(ENV_PREFIX_KUBERNETES)
             .from_iter(vars.iter().cloned())
             .with_context(|| format!("invalid {ENV_PREFIX_KUBERNETES}* environment variable"))?;
+        let validate_node_uuid = match kubernetes.validate_node_uuid.as_deref() {
+            None | Some("false") => false,
+            Some("true") => true,
+            Some(value) => {
+                return Err(anyhow!(
+                    "invalid {ENV_PREFIX_KUBERNETES}VALIDATE_NODE_UUID value {value:?} \
+                     (expected \"true\" or \"false\")"
+                ));
+            }
+        };
         let trident: RawTridentConfig = envy::prefixed(ENV_PREFIX_TRIDENT)
             .from_iter(vars.iter().cloned())
             .with_context(|| format!("invalid {ENV_PREFIX_TRIDENT}* environment variable"))?;
@@ -146,6 +156,7 @@ impl AgentConfig {
                 kubeconfig: kubernetes
                     .kubeconfig
                     .unwrap_or_else(|| PathBuf::from(DEFAULT_KUBELET_KUBECONFIG)),
+                validate_node_uuid,
                 node_name_override: kubernetes.node_name,
                 node_name_source: kubernetes.node_name_source.unwrap_or_default(),
                 watch_poll_interval: DEFAULT_KUBERNETES_POLL_INTERVAL,
@@ -216,6 +227,10 @@ impl fmt::Debug for RedactedAgentConfig<'_> {
                 &config.kubernetes.node_name_source,
             )
             .field(
+                "kubernetes.validate_node_uuid",
+                &config.kubernetes.validate_node_uuid,
+            )
+            .field(
                 "kubernetes.kubelet_cert_path",
                 &config.kubernetes.kubelet_cert_path,
             )
@@ -281,6 +296,8 @@ struct RawKubernetesConfig {
     node_name: Option<String>,
     #[serde(deserialize_with = "empty_node_name_source_as_none")]
     node_name_source: Option<NodeNameSource>,
+    #[serde(deserialize_with = "empty_string_as_none")]
+    validate_node_uuid: Option<String>,
     #[serde(deserialize_with = "empty_string_as_none")]
     annotation_prefix: Option<String>,
     #[serde(deserialize_with = "empty_path_as_none")]
@@ -419,6 +436,10 @@ pub struct KubernetesConfig {
     /// kubeconfig has no reason to contain.
     pub api_server: Option<Url>,
     pub kubeconfig: PathBuf,
+    /// Whether to compare the Kubernetes Node's system UUID with the local
+    /// DMI product UUID. Defaults to false; enabled with
+    /// `TRIDENT_ACL_AGENT_KUBERNETES_VALIDATE_NODE_UUID=true`.
+    pub validate_node_uuid: bool,
     /// Explicit override for `node_name` (`TRIDENT_ACL_AGENT_KUBERNETES_NODE_NAME`).
     /// When unset, [`Self::resolve_node_name_once`] derives it from
     /// `node_name_source` instead. Deliberately *not* resolved eagerly at
@@ -477,6 +498,7 @@ impl Default for KubernetesConfig {
         Self {
             api_server: None,
             kubeconfig: PathBuf::from(DEFAULT_KUBELET_KUBECONFIG),
+            validate_node_uuid: false,
             node_name_override: None,
             node_name_source: NodeNameSource::default(),
             watch_poll_interval: DEFAULT_KUBERNETES_POLL_INTERVAL,
@@ -710,6 +732,7 @@ mod tests {
             DEFAULT_KUBELET_KUBECONFIG,
             "kubernetes.node_name",
             "kubernetes.node_name_source: Hostname",
+            "kubernetes.validate_node_uuid: false",
             "kubernetes.kubelet_cert_path",
             DEFAULT_KUBELET_CLIENT_CERT,
             "watch_poll_interval",
@@ -737,6 +760,7 @@ mod tests {
             ("TRIDENT_ACL_AGENT_COSI_SHA384_SOURCE", "hash"),
             ("TRIDENT_ACL_AGENT_KUBERNETES_API_SERVER", "https://kube-user:kube-password@cluster.example/kube-secret-path?token=kube-secret-query#kube-secret-fragment"),
             ("TRIDENT_ACL_AGENT_KUBERNETES_NODE_NAME", "node-42"),
+            ("TRIDENT_ACL_AGENT_KUBERNETES_VALIDATE_NODE_UUID", "true"),
             ("TRIDENT_ACL_AGENT_TRIDENT_SOCKET", "https://socket-user:socket-password@trident.example/socket-secret-path?token=socket-secret-query#socket-secret-fragment"),
             ("TRIDENT_ACL_AGENT_ORCHESTRATION_STAGE_TIMEOUT", "21m"),
         ])).unwrap();
@@ -751,6 +775,7 @@ mod tests {
             "source: Hash",
             "node-42",
             "kubernetes.node_name_source: KubeletCert",
+            "kubernetes.validate_node_uuid: true",
             "kubernetes.kubelet_cert_path: \"/custom/kubelet-client.pem\"",
             "stage_timeout: 1260s",
         ] {
@@ -840,6 +865,12 @@ mod tests {
             NodeNameSource::Hostname,
             "hostname must remain the default node_name_source for backward compatibility"
         );
+        assert!(!config.kubernetes.validate_node_uuid);
+    }
+
+    #[test]
+    fn kubernetes_config_default_disables_node_uuid_validation() {
+        assert!(!KubernetesConfig::default().validate_node_uuid);
     }
 
     #[test]
@@ -882,6 +913,7 @@ mod tests {
                 "TRIDENT_ACL_AGENT_KUBERNETES_ANNOTATION_PREFIX",
                 "contoso.example.com",
             ),
+            ("TRIDENT_ACL_AGENT_KUBERNETES_VALIDATE_NODE_UUID", "true"),
         ]))
         .unwrap();
 
@@ -931,6 +963,72 @@ mod tests {
             Some(Duration::from_secs(30 * 60))
         );
         assert_eq!(config.kubernetes.annotation_prefix, "contoso.example.com");
+        assert!(config.kubernetes.validate_node_uuid);
+    }
+
+    #[test]
+    fn validate_node_uuid_accepts_exact_boolean_values_and_empty_default() {
+        for (value, expected) in [("", false), ("true", true), ("false", false)] {
+            let config = AgentConfig::from_vars(vars(&[(
+                "TRIDENT_ACL_AGENT_KUBERNETES_VALIDATE_NODE_UUID",
+                value,
+            )]))
+            .unwrap();
+            assert_eq!(
+                config.kubernetes.validate_node_uuid, expected,
+                "unexpected result for {value:?}"
+            );
+        }
+        assert!(
+            !AgentConfig::from_vars(vec![])
+                .unwrap()
+                .kubernetes
+                .validate_node_uuid
+        );
+    }
+
+    #[test]
+    fn validate_node_uuid_rejects_non_boolean_values_with_the_offending_value() {
+        for value in ["yes", "TRUE", " true", "false "] {
+            let err = AgentConfig::from_vars(vars(&[(
+                "TRIDENT_ACL_AGENT_KUBERNETES_VALIDATE_NODE_UUID",
+                value,
+            )]))
+            .unwrap_err();
+            assert!(
+                err.to_string().contains(value),
+                "top-level error did not identify {value:?}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_kubernetes_url_does_not_promote_its_value_to_top_level_error() {
+        let err = AgentConfig::from_vars(vars(&[(
+            "TRIDENT_ACL_AGENT_KUBERNETES_API_SERVER",
+            "not-a-url-review-secret-invalid validate_node_uuid value",
+        )]))
+        .unwrap_err();
+
+        assert_eq!(
+            err.to_string(),
+            "invalid TRIDENT_ACL_AGENT_KUBERNETES_* environment variable"
+        );
+        assert!(!err.to_string().contains("review-secret"));
+    }
+
+    #[test]
+    fn unrelated_kubernetes_parse_error_keeps_section_context_at_top_level() {
+        let err = AgentConfig::from_vars(vars(&[(
+            "TRIDENT_ACL_AGENT_KUBERNETES_NODE_NAME_SOURCE",
+            "bogus",
+        )]))
+        .unwrap_err();
+
+        assert_eq!(
+            err.to_string(),
+            "invalid TRIDENT_ACL_AGENT_KUBERNETES_* environment variable"
+        );
     }
 
     #[test]
