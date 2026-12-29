@@ -37,6 +37,12 @@ On a standard hosted runner with a cold build cache, `validate.sh all` takes abo
 give it a timeout of at least 25 minutes and the integration run at least twice the baseline.
 The `all` group runs format, Rust, Go, then Tailor and stops on the first failure (`set -e`).
 If it fails, run each validation group it did not reach separately so all groups are covered.
+The Go group requires `protoc` on `PATH` for the gRPC generation step; check with
+`command -v protoc` before interpreting a generation failure. The Tailor group expects the
+`tools/tailor/` workspace to exist, as the validation script archives that directory before
+running its checks. If it is absent from the checkout, confirm it is also absent at the base
+revision and report Tailor validation as blocked by the source layout rather than a Tailor test
+failure.
 Within Rust, `make test` also stops at the first failing command. If the workspace tests fail,
 run the unreached client check separately:
 `cargo test --locked -p trident-client --all-features --no-fail-fast`.
