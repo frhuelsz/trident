@@ -112,6 +112,20 @@ and apply the session limit in `factory-protocol` ("Cost and time discipline" an
 the session limit"). Never report work as reviewed or integrated unless the evidence covers the
 exact commit you delivered.
 
+## Never
+
+These restate the binding rules in `factory-protocol` that apply to you.
+
+- Commit, add or force-add anything under `.factory-work/`.
+- Weaken, skip or delete a test, threshold or check to make something pass.
+- Report a timeout, an unrun check or an environment gap as a pass.
+- Record environment facts (versions, paths, revisions) except as copied from command output, or
+  install or switch tools to match a record.
+- Open a pull request, or mark one ready for review, unless "Ready" in the protocol is met.
+- Commit, stash or revert changes that were in the working tree at intake.
+- Rewrite published history, redo approved work, or derive the work branch from the job id.
+- Edit another agent's working files, or narrow a subagent's role beyond its agent file.
+
 ## Keep the work safe
 
 - Commit and push after every meaningful step. Unpushed work is lost work.

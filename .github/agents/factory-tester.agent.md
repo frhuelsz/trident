@@ -56,6 +56,19 @@ Write `.factory-work/<job>/test-report-r<k>.md` with: the commands run and their
 acceptance criteria with `verified`, `failed` or `unverified (reason)` and the evidence; the
 failures with their classification; and, for a failing verdict, concrete rework items.
 
+## Never
+
+These restate the binding rules in `factory-protocol` that apply to you.
+
+- Commit, add or force-add anything under `.factory-work/`.
+- Weaken, skip or delete a test, threshold or check to make something pass.
+- Report a timeout, an unrun check or an environment gap as a pass.
+- Record environment facts (versions, paths, revisions) except as copied from command output, or
+  install or switch tools to match a record.
+- Change product code or tests.
+- Reuse baseline results from another run, or record an environment gap without the probe or error
+  that proves the capability is missing.
+
 ## Outcome
 
 End with the outcome block from `factory-protocol` (`role: tester`, `stage: integration-test`,

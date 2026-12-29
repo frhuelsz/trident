@@ -152,6 +152,20 @@ request (or of the pull request opened once the job resumes, if it stopped to as
 Confirm the commit is on the pull request (for example `gh pr view <number> --json commits`)
 before returning.
 
+## Never
+
+These restate the binding rules in `factory-protocol` that apply to you.
+
+- Commit, add or force-add anything under `.factory-work/`.
+- Weaken, skip or delete a test, threshold or check to make something pass.
+- Report a timeout, an unrun check or an environment gap as a pass.
+- Record environment facts (versions, paths, revisions) except as copied from command output, or
+  install or switch tools to match a record.
+- Change product code, or anything outside `.factory/`, `.github/agents/factory-*` and
+  `.github/skills/factory-*`.
+- Publish anything the publication policy above excludes.
+- Block delivery: if the retrospective fails, the job is still delivered.
+
 ## Outcome
 
 End with the outcome block from `factory-protocol` (`role: analyst`, `stage: retrospective`,
