@@ -67,6 +67,8 @@ impl OsModifierContext {
 /// bootloader-type check (trident's boot subsystem does this — see
 /// `boot/mod.rs` which returns early for UKI before calling `modify_boot`).
 pub fn modify_os(ctx: &OsModifierContext, config: &OSModifierConfig) -> Result<(), Error> {
+    config.validate().context("Invalid OS modifier config")?;
+
     debug!("Applying OS modifications");
 
     if !config.users.is_empty() {
@@ -161,6 +163,8 @@ pub fn update_default_grub(ctx: &OsModifierContext) -> Result<(), Error> {
 /// [`BootConfig`]. Updates /etc/default/grub and regenerates via
 /// grub2-mkconfig.
 pub fn modify_boot(ctx: &OsModifierContext, config: &BootConfig) -> Result<(), Error> {
+    config.validate().context("Invalid boot config")?;
+
     info!("Applying boot configuration modifications");
 
     let mut default_grub = default_grub::DefaultGrub::read(ctx)?;
@@ -244,6 +248,120 @@ fn format_corruption_option(opt: &CorruptionOption) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+    use tempfile::tempdir;
+
+    fn duplicate_upper_boot_config() -> BootConfig {
+        let overlay = |work_dir: &str| Overlay {
+            lower_dir: "/lower".to_string(),
+            upper_dir: "/upper/shared".to_string(),
+            work_dir: work_dir.to_string(),
+            partition: IdentifiedPartition::default(),
+        };
+        BootConfig {
+            selinux: None,
+            overlays: vec![overlay("/work/a"), overlay("/work/b")],
+            verity: None,
+            root_device: Some("/dev/example".to_string()),
+        }
+    }
+
+    #[test]
+    fn modify_os_rejects_invalid_hostname_before_user_processing() {
+        let tmp = tempdir().unwrap();
+        let ctx = OsModifierContext {
+            root: tmp.path().to_path_buf(),
+        };
+        // This user would fail before invoking any external command if processed.
+        let user = MICUser {
+            name: "test-user".to_string(),
+            uid: None,
+            password: Some(MICPassword {
+                password_type: PasswordType::Hashed,
+                value: "invalid:hash".to_string(),
+            }),
+            password_expires_days: None,
+            ssh_public_keys: vec![],
+            primary_group: None,
+            secondary_groups: vec![],
+            startup_command: None,
+            home_directory: None,
+        };
+        let config = OSModifierConfig {
+            users: vec![user],
+            hostname: Some("invalid_hostname".to_string()),
+            ..Default::default()
+        };
+
+        let error = modify_os(&ctx, &config).unwrap_err();
+        assert_eq!(error.to_string(), "Invalid OS modifier config");
+        assert_eq!(
+            error.chain().nth(1).unwrap().to_string(),
+            config.validate().unwrap_err().to_string()
+        );
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn modify_os_rejects_invalid_hostname_before_writing() {
+        let tmp = tempdir().unwrap();
+        fs::create_dir(tmp.path().join("etc")).unwrap();
+        let hostname_path = tmp.path().join("etc/hostname");
+        fs::write(&hostname_path, "original-host\n").unwrap();
+        let ctx = OsModifierContext {
+            root: tmp.path().to_path_buf(),
+        };
+        let config = OSModifierConfig {
+            hostname: Some("invalid_hostname".to_string()),
+            ..Default::default()
+        };
+
+        let error = modify_os(&ctx, &config).unwrap_err();
+        assert_eq!(error.to_string(), "Invalid OS modifier config");
+        assert_eq!(
+            fs::read_to_string(hostname_path).unwrap(),
+            "original-host\n"
+        );
+    }
+
+    #[test]
+    fn modify_os_absent_and_empty_hostname_are_noops() {
+        let tmp = tempdir().unwrap();
+        fs::create_dir(tmp.path().join("etc")).unwrap();
+        let hostname_path = tmp.path().join("etc/hostname");
+        fs::write(&hostname_path, "original-host\n").unwrap();
+        let ctx = OsModifierContext {
+            root: tmp.path().to_path_buf(),
+        };
+
+        for hostname in [None, Some(String::new())] {
+            let config = OSModifierConfig {
+                hostname,
+                ..Default::default()
+            };
+            modify_os(&ctx, &config).unwrap();
+            assert_eq!(
+                fs::read_to_string(&hostname_path).unwrap(),
+                "original-host\n"
+            );
+        }
+    }
+
+    #[test]
+    fn modify_boot_rejects_invalid_overlays_before_grub_read() {
+        let tmp = tempdir().unwrap();
+        let ctx = OsModifierContext {
+            root: tmp.path().to_path_buf(),
+        };
+
+        let error = modify_boot(&ctx, &duplicate_upper_boot_config()).unwrap_err();
+        assert_eq!(error.to_string(), "Invalid boot config");
+        assert_eq!(
+            error.chain().nth(1).unwrap().to_string(),
+            "duplicate upperDir (/upper/shared) found in overlay at index 1"
+        );
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
+    }
 
     #[test]
     fn path_default_root_returns_absolute_path_unchanged() {
