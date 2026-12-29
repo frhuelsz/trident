@@ -702,17 +702,20 @@ pub fn cells_selected(target: &Arc<Target>, selector: &Selector) -> Result<Vec<C
     Ok(drop_skipped(matched, selector))
 }
 
-/// How a build run chooses each node's cells. The user `selector` applies only to explicitly
-/// **requested** targets; a target pulled in purely as a transitive producer instead builds exactly
-/// the cells a downstream consumer `required` (by slug). This prevents a `-s/--cell` selection meant
-/// for a consumer from excluding a producer's paired cell — or erroring because the producer lacks
-/// the selected axis (`meta/docs/2026-09-09-inter-image-dependencies.md` §4).
+/// Whether the user's selector applies to every target or only a named set of targets.
+enum SelectorScope {
+    AllTargets,
+    Only(BTreeSet<String>),
+}
+
+/// How a build run chooses each node's cells. A target pulled in purely as a transitive producer
+/// instead builds exactly the cells a downstream consumer `required` (by slug). This prevents a
+/// `-s/--cell` selection meant for a consumer from excluding a producer's paired cell — or erroring
+/// because the producer lacks the selected axis (`meta/docs/2026-09-09-inter-image-dependencies.md` §4).
 pub struct BuildSelection<'a> {
     /// The user's cell selection.
     pub selector: &'a Selector,
-    /// Names of explicitly requested targets; empty means "every target is requested" (the selector
-    /// applies everywhere, preserving the plain single-image behavior).
-    pub requested: BTreeSet<String>,
+    selector_scope: SelectorScope,
     /// Per-target set of cell slugs a downstream consumer requires — always built regardless of the
     /// selector or a cell's `skip`.
     pub required: BTreeMap<String, BTreeSet<String>>,
@@ -724,14 +727,31 @@ impl<'a> BuildSelection<'a> {
     pub fn from_selector(selector: &'a Selector) -> Self {
         Self {
             selector,
-            requested: BTreeSet::new(),
+            selector_scope: SelectorScope::AllTargets,
             required: BTreeMap::new(),
+        }
+    }
+
+    /// A named build whose selector applies only to `selector_targets`. An empty set intentionally
+    /// means that no target receives selector filtering; it is not the bulk/all-target mode.
+    pub fn for_targets(
+        selector: &'a Selector,
+        selector_targets: BTreeSet<String>,
+        required: BTreeMap<String, BTreeSet<String>>,
+    ) -> Self {
+        Self {
+            selector,
+            selector_scope: SelectorScope::Only(selector_targets),
+            required,
         }
     }
 
     /// This target's build cells under this selection.
     pub fn cells_for(&self, target: &Arc<Target>) -> Result<Vec<Cell>, CoreError> {
-        let apply_selector = self.requested.is_empty() || self.requested.contains(target.name());
+        let apply_selector = match &self.selector_scope {
+            SelectorScope::AllTargets => true,
+            SelectorScope::Only(targets) => targets.contains(target.name()),
+        };
         select_node_cells(
             target,
             self.selector,
@@ -1028,6 +1048,26 @@ mod tests {
             tools_dir_sources: Vec::new(),
         });
         (tmp, target)
+    }
+
+    #[test]
+    fn named_empty_selector_scope_keeps_required_cells_without_widening() {
+        let (_tmp, target) = mini_target();
+        let all_cells = cells(&target).unwrap();
+        let required_slug = all_cells[0].slug.as_ref().to_owned();
+        let selector = Selector::parse(&["consumer-only=yes".to_owned()], &[], &[]).unwrap();
+        let selection = BuildSelection::for_targets(
+            &selector,
+            BTreeSet::new(),
+            BTreeMap::from([(
+                target.name().to_owned(),
+                BTreeSet::from([required_slug.clone()]),
+            )]),
+        );
+
+        let selected = selection.cells_for(&target).unwrap();
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].slug.as_ref(), required_slug);
     }
 
     fn tool_config() -> ToolConfig {

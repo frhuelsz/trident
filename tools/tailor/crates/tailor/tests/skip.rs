@@ -17,6 +17,43 @@ fn tailor_in(dir: &Path) -> Command {
     cmd
 }
 
+fn dependency_image(root: &Path, name: &str, body: &str) {
+    let dir = root.join(name);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("image.yaml"), body).unwrap();
+    fs::write(dir.join("base.img"), []).unwrap();
+}
+
+fn workspace_with_depends_on() -> TempDir {
+    let tmp = TempDir::new().unwrap();
+    tailor_in(tmp.path())
+        .args(["init", "gadget", "advanced"])
+        .assert()
+        .success();
+    dependency_image(
+        tmp.path(),
+        "foundation",
+        "name: foundation\nskip: true\nmatrix:\n  arch: [amd64, arm64]\nbase:\n  path: ./base.img\noutputs: [{format: cosi}]\nconfig:\n  os: {hostname: foundation}\n",
+    );
+    fs::create_dir_all(tmp.path().join("foundation/by-arch")).unwrap();
+    fs::write(
+        tmp.path().join("foundation/by-arch/arm64.yaml"),
+        "skip: true\n",
+    )
+    .unwrap();
+    dependency_image(
+        tmp.path(),
+        "prepare",
+        "name: prepare\ndependsOn: [foundation]\nmatrix:\n  arch: [amd64, arm64]\nbase:\n  path: ./base.img\noutputs: [{format: cosi}]\nconfig:\n  os: {hostname: prepare}\n",
+    );
+    dependency_image(
+        tmp.path(),
+        "consumer",
+        "name: consumer\ndependsOn: [prepare, foundation]\nmatrix:\n  edition: [lite, pro]\n  arch: [amd64, arm64]\nbase:\n  path: ./base.img\noutputs: [{format: cosi}]\nconfig:\n  os: {hostname: consumer}\n",
+    );
+    tmp
+}
+
 /// A scaffolded workspace (`gadget`, 4 cells) plus an experimental `exp` image marked `skip: true`.
 fn workspace_with_skip() -> TempDir {
     let tmp = TempDir::new().unwrap();
@@ -121,4 +158,164 @@ fn naming_a_skip_cell_keeps_it() {
         .assert()
         .success()
         .stdout(predicate::str::contains("gadget_full_amd64_cosi"));
+}
+
+#[test]
+fn named_build_schedules_transitive_depends_on_cells_before_consumer() {
+    let ws = workspace_with_depends_on();
+    let output = tailor_in(ws.path())
+        .args(["build", "--dry-run", "consumer", "-s", "edition=lite"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let output = String::from_utf8_lossy(&output);
+
+    assert!(output.contains("5 cell(s) (dry-run)"), "{output}");
+    let scheduled: Vec<&str> = output
+        .lines()
+        .filter_map(|line| line.strip_prefix("# "))
+        .collect();
+    assert_eq!(
+        scheduled,
+        [
+            "foundation_amd64_cosi",
+            "prepare_amd64_cosi",
+            "prepare_arm64_cosi",
+            "consumer_lite_amd64_cosi",
+            "consumer_lite_arm64_cosi",
+        ],
+        "{output}"
+    );
+}
+
+#[test]
+fn consumer_filter_does_not_invalidate_an_explicit_depends_on_target() {
+    let ws = workspace_with_depends_on();
+    let output = tailor_in(ws.path())
+        .args([
+            "build",
+            "--dry-run",
+            "consumer_lite_amd64_cosi",
+            "prepare",
+            "foundation",
+            "-s",
+            "edition=lite",
+        ])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let output = String::from_utf8_lossy(&output);
+    assert!(output.contains("4 cell(s) (dry-run)"), "{output}");
+    assert!(output.contains("# foundation_amd64_cosi"), "{output}");
+    assert!(output.contains("# consumer_lite_amd64_cosi"), "{output}");
+
+    let output = tailor_in(ws.path())
+        .args([
+            "build",
+            "--dry-run",
+            "consumer",
+            "prepare",
+            "foundation",
+            "--cell",
+            "consumer_lite_amd64_cosi",
+            "-s",
+            "edition=lite",
+        ])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert!(
+        String::from_utf8_lossy(&output).contains("4 cell(s) (dry-run)"),
+        "{}",
+        String::from_utf8_lossy(&output)
+    );
+
+    tailor_in(ws.path())
+        .args(["build", "--dry-run", "foundation", "-s", "edition=lite"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("edition").and(predicate::str::contains("foundation")));
+
+    tailor_in(ws.path())
+        .args(["build", "--dry-run", "foundation", "-s", "arch=ppc64"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "no cells match the selection for image `foundation`",
+        ));
+}
+
+#[test]
+fn compatible_prerequisite_selector_unions_required_cells_and_pins_skips() {
+    let ws = workspace_with_depends_on();
+    let output = tailor_in(ws.path())
+        .args([
+            "build",
+            "--dry-run",
+            "consumer",
+            "foundation",
+            "-s",
+            "arch=arm64",
+        ])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let output = String::from_utf8_lossy(&output);
+    let scheduled: Vec<&str> = output
+        .lines()
+        .filter_map(|line| line.strip_prefix("# "))
+        .collect();
+
+    assert_eq!(
+        scheduled,
+        [
+            "foundation_arm64_cosi",
+            "foundation_amd64_cosi",
+            "prepare_amd64_cosi",
+            "prepare_arm64_cosi",
+            "consumer_lite_arm64_cosi",
+            "consumer_pro_arm64_cosi",
+        ],
+        "{output}"
+    );
+}
+
+#[test]
+fn input_producer_keeps_its_order_only_prerequisites() {
+    let ws = workspace_with_depends_on();
+    fs::write(
+        ws.path().join("consumer/image.yaml"),
+        "name: consumer\nmatrix:\n  arch: [amd64]\nbase:\n  path: ./base.img\ninputs:\n  - name: payload\n    image: prepare\n    output: cosi\noutputs: [{format: cosi}]\nconfig:\n  os:\n    hostname: consumer\n    additionalFiles:\n      - source: \"${inputs.payload}\"\n        destination: /payload.cosi\n",
+    )
+    .unwrap();
+    let output = tailor_in(ws.path())
+        .args(["build", "--dry-run", "consumer"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let output = String::from_utf8_lossy(&output);
+    let scheduled: Vec<&str> = output
+        .lines()
+        .filter_map(|line| line.strip_prefix("# "))
+        .collect();
+
+    assert_eq!(
+        scheduled,
+        [
+            "foundation_amd64_cosi",
+            "prepare_amd64_cosi",
+            "consumer_amd64_cosi",
+        ],
+        "{output}"
+    );
 }

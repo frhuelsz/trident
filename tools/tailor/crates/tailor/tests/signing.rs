@@ -8,10 +8,11 @@
 //! The `keys/db.{key,crt}` fixtures are PEM-armored stubs (header only), not real key material —
 //! enough for the preflight's PEM-shape check.
 
-use std::path::PathBuf;
+use std::{fs, path::PathBuf};
 
 use assert_cmd::Command;
 use predicates::prelude::*;
+use tempfile::TempDir;
 
 fn signing_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/signing")
@@ -21,6 +22,33 @@ fn tailor() -> Command {
     let mut cmd = Command::cargo_bin("tailor").unwrap();
     cmd.current_dir(signing_dir());
     cmd
+}
+
+fn workspace_with_signed_prerequisite() -> TempDir {
+    let tmp = TempDir::new().unwrap();
+    let mut init = Command::cargo_bin("tailor").unwrap();
+    init.current_dir(tmp.path())
+        .args(["init", "gadget", "advanced"])
+        .assert()
+        .success();
+
+    let fixture = signing_dir();
+    fs::copy(fixture.join("tailor.yaml"), tmp.path().join("tailor.yaml")).unwrap();
+    let signed = tmp.path().join("ok-default");
+    fs::create_dir_all(&signed).unwrap();
+    fs::copy(
+        fixture.join("ok-default/image.yaml"),
+        signed.join("image.yaml"),
+    )
+    .unwrap();
+    let consumer = tmp.path().join("consumer");
+    fs::create_dir_all(&consumer).unwrap();
+    fs::write(
+        consumer.join("image.yaml"),
+        "name: consumer\ndependsOn: [ok-default]\nmatrix:\n  edition: [lite, pro]\nbase:\n  path: ./base.img\noutputs: [{format: cosi}]\nconfig:\n  os: {hostname: consumer}\n",
+    )
+    .unwrap();
+    tmp
 }
 
 #[test]
@@ -114,4 +142,29 @@ fn an_unsigned_image_is_unaffected_by_signing() {
             predicate::str::contains("(dry-run)")
                 .and(predicate::str::contains("signing profile").not()),
         );
+}
+
+#[test]
+fn dry_run_includes_signing_for_a_signed_depends_on_prerequisite() {
+    let ws = workspace_with_signed_prerequisite();
+    let output = Command::cargo_bin("tailor")
+        .unwrap()
+        .current_dir(ws.path())
+        .args(["build", "--dry-run", "consumer", "-s", "edition=lite"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let output = String::from_utf8_lossy(&output);
+
+    assert!(output.contains("2 cell(s) (dry-run)"), "{output}");
+    assert!(output.contains("# ok-default_amd64_cosi"), "{output}");
+    assert!(
+        output.contains("signing profile `test-ca` ready"),
+        "{output}"
+    );
+    assert!(output.contains("--output-image-format raw"), "{output}");
+    assert!(output.contains("inject-files"), "{output}");
+    assert!(output.contains("# consumer_lite_amd64_cosi"), "{output}");
 }

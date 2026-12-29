@@ -1464,9 +1464,17 @@ async fn build(
     // *before* those producers are planned, so a `-s`/`--cell` selection meant for a consumer never
     // drops (or errors on) a producer's paired cell (`inter-image-dependencies.md` §4).
     let requested: BTreeSet<String> = targets.iter().map(|t| t.name().to_owned()).collect();
+    let mut selector_targets = requested.clone();
+    let mut depends_on_reached = BTreeSet::new();
     let mut required: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for node in ordered.iter().rev() {
-        let apply_selector = requested.contains(node.name());
+        let apply_selector = requested.contains(node.name())
+            && (!depends_on_reached.contains(node.name())
+                || selection.is_empty()
+                || cells(node)?.iter().any(|cell| selection.matches(cell)));
+        if requested.contains(node.name()) && !apply_selector {
+            selector_targets.remove(node.name());
+        }
         let node_cells =
             select_node_cells(node, &selection, apply_selector, required.get(node.name()))?;
         for cell in &node_cells {
@@ -1474,12 +1482,21 @@ async fn build(
                 required.entry(producer).or_default().insert(slug);
             }
         }
+        for prerequisite_name in &node.definition.depends_on {
+            let prerequisite = all_members
+                .iter()
+                .find(|target| target.name() == prerequisite_name)
+                .expect("dependency closure validated every dependsOn target");
+            depends_on_reached.insert(prerequisite_name.clone());
+            for cell in cells_selected(prerequisite, &Selector::default())? {
+                required
+                    .entry(prerequisite_name.clone())
+                    .or_default()
+                    .insert(cell.slug.as_ref().to_owned());
+            }
+        }
     }
-    let build_selection = BuildSelection {
-        selector: &selection,
-        requested,
-        required,
-    };
+    let build_selection = BuildSelection::for_targets(&selection, selector_targets, required);
     let output_dir = tailor_config::absolutize(
         args.output_dir
             .clone()
@@ -1501,7 +1518,15 @@ async fn build(
             .get_or_insert_with(Runtime::default)
             .build_dir_base = Some(output_dir.join(TAILOR_STATE_DIR).join(BUILD_DIR));
     }
-    let signing = signing_requirements(&targets, tool.signing.as_ref())?;
+    let scheduled_targets = ordered
+        .iter()
+        .filter_map(|target| match build_selection.cells_for(target) {
+            Ok(cells) if !cells.is_empty() => Some(Ok(Arc::clone(target))),
+            Ok(_) => None,
+            Err(error) => Some(Err(error)),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let signing = signing_requirements(&scheduled_targets, tool.signing.as_ref())?;
     ensure_signing_preview(&tool, &signing)?;
     // Build one signer per required profile (a shared CA per build); `signer_for` resolves a cell to
     // its signer via the image name (meta/docs/2026-06-29-signing.md §6). Empty when nothing signs.
@@ -3079,14 +3104,14 @@ toolsDirSources:
         let producer = ordered.iter().find(|t| t.name() == "producer").unwrap();
         let producer_slug = cells(producer).unwrap()[0].slug.as_ref().to_owned();
         let selector = Selector::parse(&[], &[], &[]).unwrap();
-        let selection = BuildSelection {
-            selector: &selector,
-            requested: BTreeSet::from(["consumer".to_owned()]),
-            required: BTreeMap::from([(
+        let selection = BuildSelection::for_targets(
+            &selector,
+            BTreeSet::from(["consumer".to_owned()]),
+            BTreeMap::from([(
                 "producer".to_owned(),
                 BTreeSet::from([producer_slug.clone()]),
             )]),
-        };
+        );
 
         let err = preflight_toolchain_arches(&ordered, &tool, &toolchains, &selection).unwrap_err();
 
