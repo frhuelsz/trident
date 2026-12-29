@@ -37,10 +37,13 @@ acceptance criteria that depend on them as `unverified (environment)` with what 
 On a standard hosted runner with a cold build cache, `validate.sh all` takes about 11 minutes;
 give it a timeout of at least 25 minutes and the integration run at least twice the baseline.
 The `all` group runs format, Rust, Go, then Tailor and stops on the first failure (`set -e`).
-If it fails, run each validation group it did not reach separately so all groups are covered.
-Within Rust, `make test` also stops at the first failing command. If the workspace tests fail,
-run the unreached client check separately:
-`cargo test --locked -p trident-client --all-features --no-fail-fast`.
+`validate.sh` reports command output but does not record per-stage wall-clock timings. If timing
+matters, measure each validation-group invocation separately and report those elapsed times; do not
+infer individual stage durations from the aggregate `all` run.
+If `all` fails, run each validation group it did not reach separately so all groups are covered.
+Within Rust, `make test` also stops at the first failing command. If workspace tests fail, run any
+relevant unreached package check only when that package exists in the current workspace; otherwise
+record the check as not applicable rather than invoking a Cargo command for an absent package.
 
 Baseline observations to recheck, not assumed current failures:
 - Storage tests in `crates/trident/src/subsystems/storage/mod.rs` use a fixture disk path
