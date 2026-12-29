@@ -34,6 +34,7 @@ const UKI_STAGED_MARKER: &str = "staged";
 pub const TMP_UKI_NAME: &str = "vmlinuz-0.efi.staged";
 pub const UKI_DIRECTORY: &str = formatcp!("{ESP_EFI_DIRECTORY}/Linux");
 const TMP_UKI_ADDON_DIR_NAME: &str = formatcp!("{TMP_UKI_NAME}{UKI_ADDON_DIR_SUFFIX}");
+const UKI_CREDENTIAL_FILE_SUFFIX: &str = ".cred";
 
 /// Returns the lowercased UKI slot name for a given A/B volume
 /// (e.g. `"azla"` for VolumeA). Derived from the install-id prefix + volume name.
@@ -142,8 +143,7 @@ pub fn stage_uki_on_esp(
     // Now create it in a clean state.
     fs::create_dir_all(&dest_addon_dir).context("Failed to create destination addon directory")?;
 
-    // Copy all files from the source addon directory to the destination addon
-    // directory. We expect these to be files with names ending in `.addon.efi`.
+    // Copy addon and credential files from the source `.extra.d` directory.
     for entry in fs::read_dir(&addon_dir).context("Failed to read addon directory")? {
         let entry = entry.context("Failed to read entry in addon directory")?;
         let path = entry.path();
@@ -155,13 +155,12 @@ pub fn stage_uki_on_esp(
             continue;
         }
 
-        if !path
-            .as_os_str()
-            .as_encoded_bytes()
-            .ends_with(UKI_ADDON_FILE_SUFFIX.as_bytes())
-        {
+        let path_bytes = path.as_os_str().as_encoded_bytes();
+        let is_addon = path_bytes.ends_with(UKI_ADDON_FILE_SUFFIX.as_bytes());
+        let is_credential = path_bytes.ends_with(UKI_CREDENTIAL_FILE_SUFFIX.as_bytes());
+        if !is_addon && !is_credential {
             trace!(
-                "Ignoring file '{}' in addon directory that does not end with expected suffix '{UKI_ADDON_FILE_SUFFIX}'",
+                "Ignoring file '{}' in addon directory that does not end with an expected suffix ('{UKI_ADDON_FILE_SUFFIX}' or '{UKI_CREDENTIAL_FILE_SUFFIX}')",
                 path.display(),
             );
             continue;
@@ -171,11 +170,11 @@ pub fn stage_uki_on_esp(
             dest_addon_dir.join(path.file_name().context("Failed to get addon file name")?);
 
         debug!(
-            "Staging UKI addon file from '{}' to '{}'",
+            "Staging UKI addon or credential file from '{}' to '{}'",
             path.display(),
             dest_addon_file.display()
         );
-        fs::copy(&path, &dest_addon_file).context("Failed to copy addon file")?;
+        fs::copy(&path, &dest_addon_file).context("Failed to copy addon or credential file")?;
     }
 
     Ok(())
@@ -819,9 +818,9 @@ mod tests {
         .unwrap_err();
     }
 
-    /// Validates that `stage_uki_on_esp` copies both the UKI file and its
-    /// associated addon directory. Only files ending in `.addon.efi` are
-    /// copied; other files in the addon directory are ignored.
+    /// Validates that `stage_uki_on_esp` copies the UKI file and `.addon.efi`
+    /// and `.cred` files from its associated addon directory while ignoring
+    /// other files.
     #[test]
     fn test_copy_uki_to_esp_with_addon() {
         // Create source EFI/Linux directory and a dummy UKI file
@@ -836,7 +835,9 @@ mod tests {
         fs::create_dir_all(&addon_dir).unwrap();
         fs::write(addon_dir.join("addon1.addon.efi"), b"addon1").unwrap();
         fs::write(addon_dir.join("addon2.addon.efi"), b"addon2").unwrap();
-        // Files without the .addon.efi suffix should be ignored
+        fs::write(addon_dir.join("mycred.cred"), b"credential-content").unwrap();
+        fs::create_dir(addon_dir.join("credential-directory.cred")).unwrap();
+        // Files without either accepted suffix should be ignored
         fs::write(addon_dir.join("not-an-addon.txt"), b"ignored").unwrap();
         fs::write(addon_dir.join("sneaky.efi"), b"ignored").unwrap();
         fs::write(addon_dir.join("README"), b"ignored").unwrap();
@@ -870,8 +871,15 @@ mod tests {
             fs::read(dest_addon_dir.join("addon2.addon.efi")).unwrap(),
             b"addon2"
         );
+        assert_eq!(
+            fs::read(dest_addon_dir.join("mycred.cred")).unwrap(),
+            b"credential-content"
+        );
 
-        // Verify files without the .addon.efi suffix were NOT copied
+        // Verify a directory ending in an accepted suffix was NOT copied
+        assert!(!dest_addon_dir.join("credential-directory.cred").exists());
+
+        // Verify files without either accepted suffix were NOT copied
         assert!(!dest_addon_dir.join("not-an-addon.txt").exists());
         assert!(!dest_addon_dir.join("sneaky.efi").exists());
         assert!(!dest_addon_dir.join("README").exists());
