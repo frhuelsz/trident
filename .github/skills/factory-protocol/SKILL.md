@@ -174,7 +174,9 @@ session can find it, outside the repository's history:
 The checkpoint starts with the line `<!-- factory-checkpoint: <job> -->` and contains: the
 current stage; the task table; the next action; open questions; the decision log; and, in
 collapsed `<details>` sections, the current `spec.md` and `design.md`. Reviews, task reports and
-test reports are summarised in the decision log, not copied. Keep it under 60,000 characters.
+test reports are summarised in the decision log, not copied. When the baseline is done, the
+decision log records its essentials: the base commit, each check's command and result, every
+failing test id with its reason, and each environment gap with its evidence. Keep it under 60,000 characters.
 
 ## Stages
 
@@ -403,8 +405,11 @@ request should propose the split.
 Sessions can end before the job does (for example a cloud session time limit). On start, the
 supervisor looks for the checkpoint comment on the job's issue (older jobs may have it in the
 pull request description). If it
-exists, recreate `.factory-work/<job>/` from it (status, spec and design), verify its claims against
-the work branch (the commits for each approved task), and continue from the recorded next action.
+exists, recreate `.factory-work/<job>/` from it (status, spec, design and `baseline.md` from the
+decision log's baseline record), verify its claims against the work branch (the commits for each
+approved task), and continue from the recorded next action. If the baseline record is missing or
+incomplete, measure the baseline again on the base revision before integration; never invent or
+carry over baseline results from elsewhere.
 Never redo approved work. Update the checkpoint after every step so that a new session can always
 resume.
 
