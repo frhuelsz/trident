@@ -122,6 +122,10 @@ pub(crate) struct CosiMetadata {
     /// Compression information.
     #[serde(default)]
     pub compression: Option<CompressionInfo>,
+
+    /// Optional system and configuration extension images.
+    #[serde(default)]
+    pub(crate) extensions: Option<Extensions>,
 }
 
 impl CosiMetadata {
@@ -521,6 +525,26 @@ pub(crate) enum GptRegionType {
 
 #[derive(Debug, Deserialize, Clone, Eq, PartialEq)]
 #[serde(rename_all = "camelCase")]
+pub(crate) struct Extensions {
+    #[serde(default)]
+    sysexts: Vec<ExtensionImage>,
+
+    #[serde(default)]
+    confexts: Vec<ExtensionImage>,
+}
+
+#[derive(Debug, Deserialize, Clone, Eq, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ExtensionImage {
+    id: String,
+    image: ImageFile,
+    uncompressed_sha384: Sha384Hash,
+    #[serde(default)]
+    path: Option<PathBuf>,
+}
+
+#[derive(Debug, Deserialize, Clone, Eq, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct CompressionInfo {
     /// The power of 2 representing the window size used for ZSTD compression.
     /// The client will use this to determine the maximum window size for
@@ -539,6 +563,142 @@ mod tests {
     use crate::engine::EngineContext;
 
     const SAMPLE_SHA384: &str = "1d0f284efe3edea4b9ca3bd514fa134b17eae361ccc7a1eefeff801b9bd6604e01f21f6bf249ef030599f0c218f2ba8c";
+
+    fn extension_metadata(extensions: Value) -> Value {
+        json!({
+            "version": "1.3",
+            "osArch": "x86_64",
+            "osRelease": "ID=test\nNAME=Test\n",
+            "images": [],
+            "extensions": extensions
+        })
+    }
+
+    #[test]
+    fn test_extensions_deserialization() {
+        let metadata: CosiMetadata = serde_json::from_value(extension_metadata(json!({
+            "futureField": true,
+            "sysexts": [{
+                "id": "node-tools",
+                "image": {
+                    "path": "images/extensions/node-tools.raw.zst",
+                    "compressedSize": 4096,
+                    "uncompressedSize": 16384,
+                    "sha384": SAMPLE_SHA384,
+                    "futureImageField": "ignored"
+                },
+                "uncompressedSha384": SAMPLE_SHA384,
+                "futureExtensionField": 123
+            }],
+            "confexts": [{
+                "id": "node-defaults",
+                "image": {
+                    "path": "images/extensions/node-defaults.raw.zst",
+                    "compressedSize": 1024,
+                    "uncompressedSize": 8192,
+                    "sha384": SAMPLE_SHA384
+                },
+                "uncompressedSha384": SAMPLE_SHA384,
+                "path": "/var/lib/confexts/node-defaults.raw"
+            }]
+        })))
+        .unwrap();
+
+        let extensions = metadata.extensions.unwrap();
+        assert_eq!(extensions.sysexts.len(), 1);
+        assert_eq!(extensions.sysexts[0].id, "node-tools");
+        assert_eq!(
+            extensions.sysexts[0].image,
+            ImageFile {
+                path: PathBuf::from("images/extensions/node-tools.raw.zst"),
+                compressed_size: 4096,
+                uncompressed_size: 16384,
+                sha384: Sha384Hash::from(SAMPLE_SHA384),
+            }
+        );
+        assert_eq!(
+            extensions.sysexts[0].uncompressed_sha384,
+            Sha384Hash::from(SAMPLE_SHA384)
+        );
+        assert_eq!(extensions.sysexts[0].path, None);
+
+        assert_eq!(extensions.confexts.len(), 1);
+        assert_eq!(extensions.confexts[0].id, "node-defaults");
+        assert_eq!(
+            extensions.confexts[0].image,
+            ImageFile {
+                path: PathBuf::from("images/extensions/node-defaults.raw.zst"),
+                compressed_size: 1024,
+                uncompressed_size: 8192,
+                sha384: Sha384Hash::from(SAMPLE_SHA384),
+            }
+        );
+        assert_eq!(
+            extensions.confexts[0].uncompressed_sha384,
+            Sha384Hash::from(SAMPLE_SHA384)
+        );
+        assert_eq!(
+            extensions.confexts[0].path,
+            Some(PathBuf::from("/var/lib/confexts/node-defaults.raw"))
+        );
+    }
+
+    #[test]
+    fn test_extensions_defaults_and_absence() {
+        let mut absent_json = extension_metadata(json!({}));
+        absent_json.as_object_mut().unwrap().remove("extensions");
+        let absent: CosiMetadata = serde_json::from_value(absent_json).unwrap();
+        assert_eq!(absent.extensions, None);
+
+        for value in [
+            json!({}),
+            json!({"sysexts": [], "confexts": []}),
+            json!({"sysexts": []}),
+            json!({"confexts": []}),
+        ] {
+            let metadata: CosiMetadata = serde_json::from_value(extension_metadata(value)).unwrap();
+            let extensions = metadata.extensions.unwrap();
+            assert!(extensions.sysexts.is_empty());
+            assert!(extensions.confexts.is_empty());
+        }
+    }
+
+    #[test]
+    fn test_extensions_require_fields_and_valid_hash() {
+        for missing_field in ["id", "image", "uncompressedSha384"] {
+            let mut entry = json!({
+                "id": "node-tools",
+                "image": {
+                    "path": "images/node-tools.raw.zst",
+                    "compressedSize": 4096,
+                    "uncompressedSize": 17408,
+                    "sha384": SAMPLE_SHA384
+                },
+                "uncompressedSha384": SAMPLE_SHA384
+            });
+            entry.as_object_mut().unwrap().remove(missing_field);
+            let metadata = extension_metadata(json!({"sysexts": [entry]}));
+            let error = serde_json::from_value::<CosiMetadata>(metadata).unwrap_err();
+            assert!(
+                error.to_string().contains(missing_field),
+                "expected missing required field {missing_field}, got {error}"
+            );
+        }
+
+        let metadata = extension_metadata(json!({
+            "sysexts": [{
+                "id": "node-tools",
+                "image": {
+                    "path": "images/node-tools.raw.zst",
+                    "compressedSize": 4096,
+                    "uncompressedSize": 17408,
+                    "sha384": SAMPLE_SHA384
+                },
+                "uncompressedSha384": "not-a-sha384"
+            }]
+        }));
+        let _error = serde_json::from_value::<CosiMetadata>(metadata).unwrap_err();
+    }
 
     #[test]
     fn test_metadata_version_deserialization() {
@@ -673,6 +833,7 @@ mod tests {
             bootloader: None,
             disk: None,
             compression: Default::default(),
+            extensions: None,
         };
 
         // No images
@@ -745,6 +906,7 @@ mod tests {
             bootloader: None,
             disk: None,
             compression: Default::default(),
+            extensions: None,
         };
 
         // No images
