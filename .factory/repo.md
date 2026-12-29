@@ -23,7 +23,7 @@ final_verification_until: 0.85  # re-verifying committed, reviewed work may stil
 
 | Purpose | Command |
 |---|---|
-| Targeted Rust tests (task loop) | `cargo test -p <crate> <module or test name>` |
+| Targeted Rust tests (task loop) | `cargo test --locked -p <crate> <module or test name>` |
 | Rust lint (task loop) | `cargo clippy --locked -p <crate> -- -D warnings && cargo clippy --locked -p <crate> --all-features --tests -- -D warnings`. Run both: some lints, such as `items_after_test_module`, fire only with `--tests`. |
 | Rust lint (whole workspace) | `make check` |
 | Full source validation (integration test) | `scripts/cloud-agent/validate.sh all` |
@@ -50,9 +50,17 @@ Baseline observations to recheck, not assumed current failures:
   in `tools/storm/e2e/scenario/uefi_fallback.go` differed from
   `tests/e2e_tests/helpers/uefi_fallback_validation_script.txt`. This was a source/test
   failure, not an environment limitation; recheck it on each baseline.
+- Go validation can stop while compiling `tools/storm/servicing/tests/update.go` because
+  `logrus.Errorf` uses the error-wrapping directive `%w`. This is a source diagnostic, not a
+  missing capability. Compare baseline and change diagnostics; do not disable Go checks.
 Do not skip these tests; compare baseline and change results.
 
-Tailor (`tools/tailor/`) is a separate Cargo workspace with its own pinned toolchain
+Tailor guidance applies only when `tools/tailor/` is present. If it is absent,
+`scripts/cloud-agent/validate.sh tailor` exits successfully with
+`tailor: not applicable (tools/tailor absent)`; record this as not applicable, not as tests
+executed. Image suites whose catalog commands need Tailor still lack their build prerequisites.
+
+When present, Tailor (`tools/tailor/`) is a separate Cargo workspace with its own pinned toolchain
 (`tools/tailor/rust-toolchain.toml`); root-workspace Cargo commands and `make check` do not cover
 it. A coder or reviewer changing Tailor runs the Tailor lint row above, not only its tests:
 `validate.sh tailor` fails on any fmt or clippy finding. Its CLI integration tests live in
@@ -60,6 +68,18 @@ it. A coder or reviewer changing Tailor runs the Tailor lint row above, not only
 reports four ignored live-network tests; a pass does not mean they ran. When probing mutations in
 a copy of the workspace, also give the copy its own `CARGO_TARGET_DIR`: a shared target kept
 mutated artifacts after the copy was removed.
+
+## Test catalog integrity
+
+Run `python3 .github/skills/factory-tests/select.py check` early when using the catalog.
+It checks globs against **tracked files**, not just files available on disk. For a
+`matches no tracked file` diagnostic, inspect `git ls-files -- <path>` before assuming a
+sparse checkout or missing runtime capability. Entries for Tailor, the Rust client and some
+image recipes can be absent from the tracked tree; selection succeeding does not establish
+catalog integrity. Record the failed check separately from suite results and report affected
+suite prerequisites. Do not remove required suites or relax the checker merely to pass.
+Use `select --paths <paths> --format markdown` for planning and
+`select --base <base> --format markdown` at integration; retain all selected must-run requirements.
 
 ## Rules
 
