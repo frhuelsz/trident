@@ -54,6 +54,10 @@ name the image and pass `--cell` — `tailor build <slug>` is shorthand for
 | `--dry-run` | Render each selected container/IC invocation without running it. |
 | `--clones N` | Build N clones of each cell — distinct artifacts sharing all meaningful content but differing in incidental details (fresh UUIDs, timestamps), each published as `<slug>_clone<n>`. Default: `1`. |
 
+When images or cells are named, `-s` and `--cell` filter cells of those explicitly requested images;
+they do not restrict the eligible cells scheduled for `dependsOn` prerequisites. `--dry-run` shows
+those prerequisite invocations in the resulting build schedule.
+
 ## `tailor convert <input> --to <format>`
 
 Convert a single image file to another format via Image Customizer (`convert`) — no workspace or
