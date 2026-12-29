@@ -48,6 +48,30 @@ Baseline observations to recheck, not assumed current failures:
   failure, not an environment limitation; recheck it on each baseline.
 Do not skip these tests; compare baseline and change results.
 
+### Tailor artifact naming
+
+Tailor is a separate Cargo workspace (`tools/tailor/Cargo.toml`), excluded from the root workspace.
+For focused tests from the repository root, for example:
+
+```
+cargo test --manifest-path tools/tailor/Cargo.toml -p tailor-core artifact_name
+cargo test --manifest-path tools/tailor/Cargo.toml -p tailor-exec baremetal_
+cargo test --manifest-path tools/tailor/Cargo.toml -p tailor convert_final_output
+cargo test --manifest-path tools/tailor/Cargo.toml -p tailor --test convert
+```
+
+For complete Tailor validation, use the `tailor` group above; it isolates the workspace and selects
+the toolchain specified by the validation script.
+
+Recipe staging and published names use `artifact_name` and `published_artifact_name` in
+`tools/tailor/crates/tailor-core/src/orchestrator.rs`; the Image Customizer format token is
+separate. Recipe argument and executor tests live in `tools/tailor/crates/tailor-exec/src/`.
+Standalone conversion selects its final path in `convert_final_output` in
+`tools/tailor/crates/tailor/src/run.rs`. Its CLI dry-run renders the staging path and returns before
+the final rename, so it cannot by itself prove final-output precedence. Use the path-selection unit
+tests as well as `tools/tailor/crates/tailor/tests/convert.rs`; cover extensionless and multi-dot
+inputs and explicit outputs when changing this logic.
+
 ## Rules
 
 - Follow the "Pull request descriptions" section of `.github/copilot-instructions.md` for the
