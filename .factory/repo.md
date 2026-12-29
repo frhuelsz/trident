@@ -37,9 +37,27 @@ On a standard hosted runner with a cold build cache, `validate.sh all` takes abo
 give it a timeout of at least 25 minutes and the integration run at least twice the baseline.
 The `all` group runs format, Rust, Go, then Tailor and stops on the first failure (`set -e`).
 If it fails, run each validation group it did not reach separately so all groups are covered.
-Within Rust, `make test` also stops at the first failing command. If the workspace tests fail,
-run the unreached client check separately:
-`cargo test --locked -p trident-client --all-features --no-fail-fast`.
+Within Rust, `make check`, `make validate-api-schema`, and `make test` run in that order; if
+one fails, run the unreached commands separately and report every result.
+
+### Preparation and baseline preflight
+
+- `scripts/cloud-agent/setup.sh` pins root Rust to 1.93.1 with `clippy` and `rustfmt`. Use
+  `RUSTUP_TOOLCHAIN=1.93.1` for root validation; a newer stable toolchain produced different
+  Clippy findings. Install the pinned toolchain with
+  `rustup toolchain install 1.93.1 --profile minimal --component clippy,rustfmt` if needed.
+- At base `f2b10de`, setup stops at `make install-protoc` because the target does not exist.
+  Recheck the Makefile on the current revision. On Ubuntu, installing `protobuf-compiler` and
+  `libprotobuf-dev` supplied both `protoc` and its standard includes for validation. Setup
+  also specifies the Go protobuf generator versions; ensure both generators are installed and
+  their Go binary directory is on `PATH`.
+- `make check` runs before `make test` creates `.cargo/config`. If registry configuration
+  blocks the baseline, the Makefile's `make OVERRIDE_RUST_FEED=true .cargo/config` creates
+  the ignored local override before validation; do not edit the tracked configuration.
+- At base `f2b10de`, `tools/tailor/` is absent, so `scripts/cloud-agent/validate.sh tailor`
+  fails and full validation cannot complete. Check `test -d tools/tailor` early; if absent,
+  record the blocker and ask for help rather than treating other groups as full validation.
+  This preflight does not replace the required validation runs.
 
 Baseline observations to recheck, not assumed current failures:
 - Storage tests in `crates/trident/src/subsystems/storage/mod.rs` use a fixture disk path
@@ -51,9 +69,9 @@ Baseline observations to recheck, not assumed current failures:
   failure, not an environment limitation; recheck it on each baseline.
 Do not skip these tests; compare baseline and change results.
 
-Tailor (`tools/tailor/`) is a separate Cargo workspace with its own pinned toolchain
-(`tools/tailor/rust-toolchain.toml`); root-workspace Cargo commands and `make check` do not cover
-it. A coder or reviewer changing Tailor runs the Tailor lint row above, not only its tests:
+When present, Tailor (`tools/tailor/`) is a separate Cargo workspace; `validate.sh` pins its
+toolchain to 1.98.1. Root-workspace Cargo commands and `make check` do not cover it. A coder or
+reviewer changing Tailor runs the Tailor lint row above, not only its tests:
 `validate.sh tailor` fails on any fmt or clippy finding. Its CLI integration tests live in
 `tools/tailor/crates/tailor/tests/` and its dry-runs need no container daemon. The workspace
 reports four ignored live-network tests; a pass does not mean they ran. When probing mutations in
