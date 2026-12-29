@@ -10,10 +10,11 @@
 //!   list append, `$set`/`$replace`/`$remove`/`$include`, parameter interpolation, base override,
 //!   rpm sources, opaque IC passthrough).
 
-use std::path::PathBuf;
+use std::{fs, path::PathBuf};
 
 use assert_cmd::Command;
 use predicates::prelude::*;
+use tempfile::TempDir;
 
 fn fixtures() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
@@ -28,6 +29,28 @@ fn in_dir(rel: &str) -> Command {
     let mut cmd = tailor();
     cmd.current_dir(fixtures().join(rel));
     cmd
+}
+
+fn workspace_with_fragment_skip() -> TempDir {
+    let workspace = tempfile::tempdir().unwrap();
+    tailor()
+        .current_dir(workspace.path())
+        .args(["init", "gadget", "advanced"])
+        .assert()
+        .success();
+
+    let fragment = workspace.path().join("gadget/by-variant/full.yaml");
+    let original = fs::read_to_string(&fragment).unwrap();
+    fs::write(&fragment, format!("skip: true\n{original}")).unwrap();
+    workspace
+}
+
+fn assert_only_cell(stdout: &str, expected_header: &str) {
+    let headers: Vec<&str> = stdout
+        .lines()
+        .filter(|line| line.starts_with("cell  "))
+        .collect();
+    assert_eq!(headers, [expected_header]);
 }
 
 // ───────────────────────────── workspace: discovery, toolchains, defaults ─────────────────────────
@@ -460,6 +483,170 @@ fn explain_prints_the_merge_order_with_reasons() {
                 .and(predicate::str::contains("edition=pro"))
                 .and(predicate::str::contains("$include")), // pro splices a storage layout
         );
+}
+
+#[test]
+fn explain_accepts_a_cell_slug_as_a_positional() {
+    let output = in_dir("matrix")
+        .args(["explain", "gizmo_pro_arm64_edge_raw"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_only_cell(
+        &stdout,
+        "cell  gizmo_pro_arm64_edge_raw   (arch=arm64, channel=edge, edition=pro)",
+    );
+    assert!(stdout.contains("merge order"));
+    assert!(stdout.contains("by-edition/pro.yaml"));
+}
+
+#[test]
+fn explain_cell_slug_intersects_select_and_cell_and_prints_config() {
+    let output = in_dir("matrix")
+        .args([
+            "explain",
+            "gizmo_pro_arm64_edge_raw",
+            "--with-config",
+            "-s",
+            "arch=arm64",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_only_cell(
+        &stdout,
+        "cell  gizmo_pro_arm64_edge_raw   (arch=arm64, channel=edge, edition=pro)",
+    );
+    assert!(stdout.contains("merge order"));
+    assert!(stdout.contains("merged config:"));
+    assert!(stdout.contains("previewFeatures"));
+    assert!(stdout.contains("uki"));
+}
+
+#[test]
+fn explain_cell_slug_explicitly_selects_fragment_skipped_cell() {
+    let workspace = workspace_with_fragment_skip();
+    let slug_output = tailor()
+        .current_dir(workspace.path())
+        .args(["slugs", "-s", "variant=full,arch=amd64"])
+        .output()
+        .unwrap();
+    assert!(
+        slug_output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&slug_output.stderr)
+    );
+    let slug = String::from_utf8_lossy(&slug_output.stdout)
+        .trim()
+        .to_owned();
+
+    let output = tailor()
+        .current_dir(workspace.path())
+        .args(["explain", &slug])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_only_cell(
+        &stdout,
+        &format!("cell  {slug}   (arch=amd64, variant=full)"),
+    );
+    assert!(stdout.contains("merge order"));
+}
+
+#[test]
+fn explain_cell_slug_intersects_matching_cell_selector() {
+    let output = in_dir("matrix")
+        .args([
+            "explain",
+            "gizmo_pro_arm64_edge_raw",
+            "--cell",
+            "gizmo_pro_arm64_edge_raw",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_only_cell(
+        &stdout,
+        "cell  gizmo_pro_arm64_edge_raw   (arch=arm64, channel=edge, edition=pro)",
+    );
+}
+
+#[test]
+fn explain_cell_slug_rejects_nonmatching_selection() {
+    in_dir("matrix")
+        .args(["explain", "gizmo_pro_arm64_edge_raw", "-s", "arch=amd64"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "no cells match the selection for image `gizmo`",
+        ))
+        .stdout(predicate::str::is_empty());
+}
+
+#[test]
+fn explain_cell_slug_intersects_conflicting_cell_selector() {
+    in_dir("matrix")
+        .args([
+            "explain",
+            "gizmo_pro_arm64_edge_raw",
+            "--cell",
+            "gizmo_pro_arm64_stable_raw",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "no cells match the selection for image `gizmo`",
+        ))
+        .stdout(predicate::str::is_empty());
+}
+
+#[test]
+fn explain_cell_slug_rejects_unknown_positional_with_build_error() {
+    in_dir("matrix")
+        .args(["explain", "not-a-real-slug"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "no matching image or cell slug: `not-a-real-slug`",
+        ));
+}
+
+#[test]
+fn explain_image_name_still_intersects_cell_selector() {
+    let output = in_dir("matrix")
+        .args(["explain", "gizmo", "--cell", "gizmo_pro_arm64_stable_raw"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_only_cell(
+        &stdout,
+        "cell  gizmo_pro_arm64_stable_raw   (arch=arm64, channel=stable, edition=pro)",
+    );
 }
 
 #[test]

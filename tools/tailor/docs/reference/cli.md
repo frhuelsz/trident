@@ -38,7 +38,7 @@ Append an axis to an image's `matrix:` and create `by-<axis>/`. The image argume
 Resolve and run Image Customizer for selected images. Default: all images.
 
 Each positional may be an **image name** or a **cell slug**. A slug (e.g.
-`gizmo_pro_arm64_stable_cosi`) builds exactly that cell of its owning image, so you don't have to
+`gizmo_pro_arm64_stable_raw`) builds exactly that cell of its owning image, so you don't have to
 name the image and pass `--cell` — `tailor build <slug>` is shorthand for
 `tailor build <image> --cell <slug>`. Run `tailor slugs` to list cells.
 
@@ -92,16 +92,17 @@ JSON entries contain `image`, `slug`, `axes`, and `format`, plus `baseImage` whe
 
 Print one selected cell slug per line. Equivalent to `tailor matrix --format slugs`.
 
-## `tailor explain <image>`
+## `tailor explain <image|cell-slug>`
 
 Print the **merge order** for each selected cell: the ordered list of fragment files that merge into it
 (base first, later files win), each annotated with why it applies and any `$include`d libraries. This makes
 the fragment precedence model legible. Add `--with-config` to also print the merged Image Customizer
-config. Accepts `-s/--select` and `--cell`; read-only and offline.
+config. The positional accepts an image name or an exact cell slug; `-s/--select` and `--cell` narrow
+the selection, including when a cell slug is positional. Read-only and offline.
 
 ```text
-$ tailor explain gizmo --cell gizmo_pro_arm64_stable_cosi
-cell  gizmo_pro_arm64_stable_cosi   (arch=arm64, channel=stable, edition=pro)
+$ tailor explain gizmo --cell gizmo_pro_arm64_stable_raw
+cell  gizmo_pro_arm64_stable_raw   (arch=arm64, channel=stable, edition=pro)
 
 merge order (top = base, bottom wins):
    1  image.yaml                      base

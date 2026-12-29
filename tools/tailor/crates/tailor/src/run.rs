@@ -523,11 +523,31 @@ fn explain(
     selector: &Selector,
     with_config: bool,
 ) -> Result<(), AppError> {
-    let targets = build_targets(workspace, std::slice::from_ref(&name.to_owned()))?;
+    let positionals = [name.to_owned()];
+    let all_members = all_member_targets(workspace)?;
+    let (image_names, cell_slugs) = classify_build_positionals(&positionals, &all_members)?;
+    let targets = build_targets(workspace, &image_names)?;
     let target = targets
         .first()
         .ok_or_else(|| AppError::Message(format!("unknown image `{name}`")))?;
-    let cells = cells_selected(target, selector)?;
+    let cells = if let Some(cell_slug) = cell_slugs.first() {
+        // Validate and apply the existing selectors, then request the positional slug explicitly.
+        // The latter preserves `--cell`'s behavior for fragment-skipped cells without OR-ing the
+        // positional slug into the existing selector.
+        cells_selected(target, selector)?;
+        let slug_selector = Selector::parse(&[], std::slice::from_ref(cell_slug), &[])?;
+        let mut cells = cells_selected(target, &slug_selector)?;
+        cells.retain(|cell| selector.matches(cell));
+        if cells.is_empty() {
+            return Err(CoreError::NoCellsSelected {
+                image: target.name().to_owned(),
+            }
+            .into());
+        }
+        cells
+    } else {
+        cells_selected(target, selector)?
+    };
 
     // One merge plan per axis-cell (outputs don't change fragment selection), in first-seen order.
     let mut seen: BTreeSet<BTreeMap<String, String>> = BTreeSet::new();
