@@ -31,16 +31,26 @@ final_verification_until: 0.85  # re-verifying committed, reviewed work may stil
 | Targeted Tailor tests (task loop) | `cd tools/tailor && cargo +1.98.1 test --locked -p <crate> [--test <target>] [<name>]` |
 | Tailor lint (task loop) | `cd tools/tailor && cargo +1.98.1 fmt --all --check && cargo +1.98.1 clippy --workspace --all-targets --locked -- -D warnings` |
 
-`validate.sh` runs source-only validation that does not need virtual machine images. Tests that
-need images, hardware or the end-to-end environments cannot run in the factory; record the
-acceptance criteria that depend on them as `unverified (environment)` with what a human must run.
+`validate.sh` runs source-only validation that does not need virtual machine images. Probe the
+environment with `python3 .github/skills/factory-tests/select.py probe` before planning VM suites:
+for example, `functional-tests` and `storm-e2e-base` require KVM, libvirt and VM images, among
+other capabilities. Their catalog files give the full requirements, commands and pipelines.
+Record any acceptance criteria that cannot be verified as `unverified (environment)` with what
+a human must run.
 On a standard hosted runner with a cold build cache, `validate.sh all` takes about 11 minutes;
 give it a timeout of at least 25 minutes and the integration run at least twice the baseline.
 The `all` group runs format, Rust, Go, then Tailor and stops on the first failure (`set -e`).
 If it fails, run each validation group it did not reach separately so all groups are covered.
-Within Rust, `make test` also stops at the first failing command. If the workspace tests fail,
-run the unreached client check separately:
-`cargo test --locked -p trident-client --all-features --no-fail-fast`.
+Within Rust, `make test` also stops at the first failing command. If the workspace tests fail
+and the revision's `Makefile` includes the client check, run the unreached check separately:
+`cargo test --locked -p trident-client --all-features --no-fail-fast`. Older revisions may not
+contain `crates/trident-client` or `tools/tailor`; checks for absent subjects are not applicable
+unless the change adds them.
+
+The test catalog may describe a newer repository layout than an older work branch.
+`python3 .github/skills/factory-tests/select.py check` reports paths absent from the current
+checkout. Investigate and report these errors and verify selection against the actual changed
+paths; do not remove mappings solely because they are absent on an older revision.
 
 Baseline observations to recheck, not assumed current failures:
 - Storage tests in `crates/trident/src/subsystems/storage/mod.rs` use a fixture disk path
@@ -50,6 +60,9 @@ Baseline observations to recheck, not assumed current failures:
   in `tools/storm/e2e/scenario/uefi_fallback.go` differed from
   `tests/e2e_tests/helpers/uefi_fallback_validation_script.txt`. This was a source/test
   failure, not an environment limitation; recheck it on each baseline.
+- On an older base, Go vet rejected a `%w` format directive in
+  `tools/storm/servicing/tests/update.go` during `scripts/cloud-agent/validate.sh go`.
+  Recheck the diagnostic on both revisions; it is a source failure, not an environment skip.
 Do not skip these tests; compare baseline and change results.
 
 Tailor (`tools/tailor/`) is a separate Cargo workspace with its own pinned toolchain
