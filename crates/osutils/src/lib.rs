@@ -32,6 +32,7 @@ pub mod osrelease;
 pub mod overlay;
 pub mod path;
 pub mod pcrlock;
+pub mod product_uuid;
 pub mod repart;
 pub mod resize2fs;
 pub mod scripts;
