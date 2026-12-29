@@ -5,7 +5,9 @@ description: >-
   A/B updates, runtime updates of sysext extensions and netplan, manual and
   automatic rollback. Docs: docs/Development/Testing/Rollback-Tests.md.
 run: |
-  make build bin/trident-rpms.tar.gz bin/storm-trident artifacts/id_rsa bin/tailor artifacts/id_rsa.pub
+  # -B: the Makefile does not list every source file these targets are built from.
+  make -B build bin/trident-rpms.tar.gz bin/storm-trident bin/tailor
+  make artifacts/id_rsa artifacts/id_rsa.pub
   .factory/tests/prepare-recipe-inputs.sh azl3 amd64
   # Rollback requires exactly one test image and one COSI under its artifacts directory (searched
   # recursively), so it gets its own. The path must be absolute: it becomes a Docker bind source.

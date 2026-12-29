@@ -5,7 +5,9 @@ description: >-
   installer ISO (storm helper direct-streaming), validating the COSI
   metadata hash. The pipeline allows 30 minutes for each image build.
 run: |
-  make bin/trident-rpms.tar.gz bin/storm-trident bin/tailor bin/netlaunch bin/virtdeploy artifacts/id_rsa artifacts/id_rsa.pub
+  # -B: the Makefile does not list every source file these targets are built from.
+  make -B bin/trident-rpms.tar.gz bin/storm-trident bin/tailor bin/netlaunch bin/virtdeploy
+  make artifacts/id_rsa artifacts/id_rsa.pub
   .factory/tests/prepare-recipe-inputs.sh azl3 amd64 --rcp
   # Per-suite output directory, so other suites' images cannot be picked up.
   out="$PWD/target/factory-e2e/direct-streaming"; sudo rm -rf "$out"; mkdir -p "$out"

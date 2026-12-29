@@ -24,9 +24,12 @@ container) image_dir=artifacts/test-image-container ;;
     ;;
 esac
 
-targets=(bin/trident-rpms.tar.gz bin/storm-trident bin/tailor artifacts/id_rsa artifacts/id_rsa.pub)
+targets=(bin/trident-rpms.tar.gz bin/storm-trident bin/tailor)
 [[ $runtime == container ]] && targets+=(docker-build artifacts/test-image/trident-container.tar.gz)
-make "${targets[@]}" >&2
+# -B: the Makefile does not list every source file these targets are built from (the release
+# binaries depend only on .cargo/config), so a plain make can package stale code.
+make -B "${targets[@]}" >&2
+make artifacts/id_rsa artifacts/id_rsa.pub >&2
 "$(dirname "$0")/prepare-recipe-inputs.sh" azl3 amd64 --rcp >&2
 
 # Created as the session user: a sudo build would create it as root and break the moves below.

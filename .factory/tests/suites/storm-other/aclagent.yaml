@@ -7,7 +7,9 @@ description: >-
   images after any agent change. Docs:
   docs/Development/Testing/TridentAclAgent-Tests.md.
 run: |
-  make target/release/trident target/release/trident-acl-agent bin/trident-rpms.tar.gz bin/storm-trident artifacts/id_rsa bin/tailor artifacts/id_rsa.pub
+  # -B: the Makefile does not list every source file these targets are built from.
+  make -B target/release/trident target/release/trident-acl-agent bin/trident-rpms.tar.gz bin/storm-trident bin/tailor
+  make artifacts/id_rsa artifacts/id_rsa.pub
   .factory/tests/prepare-recipe-inputs.sh azl3 amd64
   bin/tailor --manifest tests/images/tailor/tailor.yaml build vm -s arch=amd64,distro=azl3,scenario=base,variant=acl-agent --output-dir artifacts
   bin/tailor --manifest tests/images/tailor/tailor.yaml build vm -s arch=amd64,distro=azl3,scenario=update,variant=acl-agent --output-dir artifacts

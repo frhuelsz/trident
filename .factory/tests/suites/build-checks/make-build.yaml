@@ -6,7 +6,8 @@ description: >-
   syntax-checks every shell script.
 run: |
   make validate-configs
-  make bin/trident-rpms.tar.gz
+  # -B: the Makefile does not list every source file the release binaries are built from.
+  make -B bin/trident-rpms.tar.gz
   make docker-build
   make check-sh
 pipeline: ".pipelines/templates/stages/validate_makefile/dev-build.yml: Make"

@@ -7,7 +7,9 @@ description: >-
   variant grub-verity or usr-verity. Docs:
   docs/Development/Testing/Servicing-Tests.md.
 run: |
-  make build bin/trident-rpms.tar.gz bin/storm-trident bin/netlisten artifacts/id_rsa bin/tailor artifacts/id_rsa.pub
+  # -B: the Makefile does not list every source file these targets are built from.
+  make -B build bin/trident-rpms.tar.gz bin/storm-trident bin/netlisten bin/tailor
+  make artifacts/id_rsa artifacts/id_rsa.pub
   .factory/tests/prepare-recipe-inputs.sh azl3 amd64
   # Servicing requires exactly one test image under its artifacts directory (searched
   # recursively), so it gets its own.
