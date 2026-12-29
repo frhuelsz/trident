@@ -302,6 +302,58 @@ async fn load_client_config(config: &KubernetesConfig) -> Result<Config, Error> 
 mod tests {
     use super::*;
 
+    use std::{fs, path::PathBuf, time::Duration};
+
+    use indoc::{formatdoc, indoc};
+    use tempfile::TempDir;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::{TcpListener, TcpStream},
+        time::timeout,
+    };
+
+    const ISSUE_KUBECONFIG: &str = indoc! {"
+        apiVersion: v1
+        kind: Config
+        current-context: test
+        contexts:
+        - name: test
+          context:
+            cluster: test
+        clusters:
+        - name: test
+          cluster:
+            server: https://127.0.0.1:6443
+            proxy-url: http://127.0.0.1:18080
+    "};
+
+    fn write_kubeconfig(directory: &TempDir, contents: &str) -> PathBuf {
+        let path = directory.path().join("config");
+        fs::write(&path, contents).unwrap();
+        path
+    }
+
+    fn kubernetes_config(kubeconfig: PathBuf) -> KubernetesConfig {
+        KubernetesConfig {
+            kubeconfig,
+            ..KubernetesConfig::default()
+        }
+    }
+
+    async fn read_http_headers(stream: &mut TcpStream) -> String {
+        let mut request = Vec::new();
+        let mut buffer = [0; 1024];
+        while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+            let count = timeout(Duration::from_secs(5), stream.read(&mut buffer))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_ne!(count, 0, "connection closed before request headers");
+            request.extend_from_slice(&buffer[..count]);
+        }
+        String::from_utf8(request).unwrap()
+    }
+
     fn error_response(code: u16) -> ErrorResponse {
         ErrorResponse {
             status: "Failure".to_string(),
@@ -317,6 +369,105 @@ mod tests {
             },
             code,
         }
+    }
+
+    #[tokio::test]
+    async fn load_client_config_preserves_kubeconfig_proxy_url() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = kubernetes_config(write_kubeconfig(&directory, ISSUE_KUBECONFIG));
+
+        let client_config = load_client_config(&config).await.unwrap();
+
+        assert_eq!(
+            client_config.proxy_url.unwrap().to_string(),
+            "http://127.0.0.1:18080/"
+        );
+    }
+
+    #[tokio::test]
+    async fn node_client_new_succeeds_with_proxy_without_listener() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = kubernetes_config(write_kubeconfig(&directory, ISSUE_KUBECONFIG));
+
+        NodeClient::new(&config).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn api_request_uses_http_proxy_connect_tunnel() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_url = format!("http://{}", listener.local_addr().unwrap());
+        let directory = tempfile::tempdir().unwrap();
+        let kubeconfig = ISSUE_KUBECONFIG.replace("http://127.0.0.1:18080", &proxy_url);
+        let config = kubernetes_config(write_kubeconfig(&directory, &kubeconfig));
+        let proxy_request = tokio::spawn(async move {
+            let (mut stream, _) = timeout(Duration::from_secs(5), listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            read_http_headers(&mut stream).await
+        });
+
+        let client = NodeClient::new(&config).await.unwrap();
+        timeout(Duration::from_secs(5), client.get_node("test"))
+            .await
+            .unwrap()
+            .unwrap_err();
+        let request = timeout(Duration::from_secs(5), proxy_request)
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert!(
+            request.starts_with("CONNECT 127.0.0.1:6443 HTTP/1.1\r\n"),
+            "proxy received unexpected request: {request:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn api_request_without_proxy_reaches_api_server_directly() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let server_url = format!("http://{}", listener.local_addr().unwrap());
+        let kubeconfig = formatdoc! {"
+            apiVersion: v1
+            kind: Config
+            current-context: test
+            contexts:
+            - name: test
+              context:
+                cluster: test
+            clusters:
+            - name: test
+              cluster:
+                server: {server_url}
+        "};
+        let directory = tempfile::tempdir().unwrap();
+        let config = kubernetes_config(write_kubeconfig(&directory, &kubeconfig));
+        let api_request = tokio::spawn(async move {
+            let (mut stream, _) = timeout(Duration::from_secs(5), listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            let request = read_http_headers(&mut stream).await;
+            stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 60\r\nConnection: close\r\n\r\n{\"apiVersion\":\"v1\",\"kind\":\"Node\",\"metadata\":{\"name\":\"test\"}}",
+                )
+                .await
+                .unwrap();
+            request
+        });
+
+        let client = NodeClient::new(&config).await.unwrap();
+        client.get_node("test").await.unwrap();
+        let request = timeout(Duration::from_secs(5), api_request)
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert!(
+            request.starts_with("GET /api/v1/nodes/test HTTP/1.1\r\n"),
+            "API server received unexpected request: {request:?}"
+        );
     }
 
     #[test]
