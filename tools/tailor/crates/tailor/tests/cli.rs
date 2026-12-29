@@ -125,7 +125,9 @@ fn baremetal_recipe_dry_run_uses_cosi_name_and_baremetal_format() {
             .stdout(
                 predicate::str::contains(format!("  {operation} \\\n"))
                     .and(predicate::str::contains("metal_amd64_baremetal-image.cosi"))
-                    .and(predicate::str::contains("--output-image-format baremetal-image")),
+                    .and(predicate::str::contains(
+                        "--output-image-format baremetal-image",
+                    )),
             );
     }
 }

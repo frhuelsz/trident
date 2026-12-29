@@ -972,7 +972,11 @@ mod tests {
     fn published_artifact_name_appends_compression_suffix() {
         // Uncompressed: the plain format extension.
         assert_eq!(
-            published_artifact_name("img_amd64_baremetal-image", OutputFormat::BaremetalImage, None),
+            published_artifact_name(
+                "img_amd64_baremetal-image",
+                OutputFormat::BaremetalImage,
+                None
+            ),
             "img_amd64_baremetal-image.cosi"
         );
         assert_eq!(
