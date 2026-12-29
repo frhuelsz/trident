@@ -41,6 +41,11 @@ Baseline observations to recheck, not assumed current failures:
   failure, not an environment limitation; recheck it on each baseline.
 Do not skip these tests; compare baseline and change results.
 
+External security checks are not substitutes for source validation. If a checker times out and
+explicitly forbids retry, or a hosted security run completes with `action_required` and zero jobs,
+record the check as unavailable in the test report; do not treat it as passed or rerun it against
+the instruction.
+
 ## Rules
 
 - Follow the "Pull request descriptions" section of `.github/copilot-instructions.md` for the
