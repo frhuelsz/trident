@@ -1,10 +1,11 @@
 use std::{
     borrow::Cow,
     ffi::{OsStr, OsString},
-    io,
+    io::{self, Read, Write},
     os::unix::process::ExitStatusExt,
     path::PathBuf,
-    process::{Command as StdCommand, Output},
+    process::{Command as StdCommand, Output, Stdio},
+    thread,
 };
 
 use log::trace;
@@ -155,6 +156,8 @@ pub enum Dependency {
     #[cfg(test)]
     Echo,
     #[cfg(test)]
+    Cat,
+    #[cfg(test)]
     False,
 }
 
@@ -207,6 +210,7 @@ impl Dependency {
             dependency: *self,
             args: vec![],
             envs: vec![],
+            stdin: None,
         }
     }
 }
@@ -215,11 +219,26 @@ pub struct Command {
     dependency: Dependency,
     args: Vec<OsString>,
     envs: Vec<(OsString, OsString)>,
+    stdin: Option<Vec<u8>>,
 }
 
 impl Command {
     pub fn arg<S: AsRef<OsStr>>(&mut self, arg: S) -> &mut Self {
         self.args.push(arg.as_ref().to_os_string());
+        self
+    }
+
+    /// Sets the bytes to write to the command's standard input.
+    ///
+    /// Calling this method again replaces the previously configured input.
+    pub fn stdin(&mut self, data: impl Into<Vec<u8>>) -> &mut Self {
+        self.stdin = Some(data.into());
+        self
+    }
+
+    /// Returns this command with bytes configured for standard input.
+    pub fn with_stdin(mut self, data: impl Into<Vec<u8>>) -> Self {
+        self.stdin(data);
         self
     }
 
@@ -275,7 +294,7 @@ impl Command {
     }
 
     fn render_command(&self) -> String {
-        if self.args.is_empty() {
+        let command = if self.args.is_empty() {
             self.dependency.to_string()
         } else {
             format!(
@@ -292,6 +311,11 @@ impl Command {
                     .collect::<Vec<_>>()
                     .join(" "),
             )
+        };
+        if self.stdin.is_some() {
+            format!("{command} (with stdin)")
+        } else {
+            command
         }
     }
 
@@ -301,12 +325,15 @@ impl Command {
         cmd.envs(self.envs.clone());
         let rendered_command = self.render_command();
         trace!("Executing '{rendered_command}'");
-        let output = cmd
-            .output()
-            .map_err(|inner| DependencyError::CouldNotExecute {
-                dependency: self.dependency,
-                inner,
-            })?;
+        let output = match &self.stdin {
+            Some(data) => self.output_with_stdin(cmd, data.clone())?,
+            None => cmd
+                .output()
+                .map_err(|inner| DependencyError::CouldNotExecute {
+                    dependency: self.dependency,
+                    inner,
+                })?,
+        };
         let output = CommandOutput {
             rendered_command: rendered_command.clone(),
             dependency: self.dependency,
@@ -318,6 +345,76 @@ impl Command {
             output.output_report(),
         );
         Ok(output)
+    }
+
+    fn output_with_stdin(
+        &self,
+        mut cmd: StdCommand,
+        data: Vec<u8>,
+    ) -> Result<Output, Box<DependencyError>> {
+        let mut child = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|inner| DependencyError::CouldNotExecute {
+                dependency: self.dependency,
+                inner,
+            })?;
+
+        let mut stdin = child.stdin.take().expect("piped stdin is available");
+        let mut stdout = child.stdout.take().expect("piped stdout is available");
+        let mut stderr = child.stderr.take().expect("piped stderr is available");
+        let writer = thread::spawn(move || {
+            let result = stdin.write_all(&data);
+            drop(stdin);
+            match result {
+                Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+                result => result,
+            }
+        });
+        let stdout_reader = thread::spawn(move || {
+            let mut output = Vec::new();
+            stdout.read_to_end(&mut output).map(|_| output)
+        });
+        let stderr_reader = thread::spawn(move || {
+            let mut output = Vec::new();
+            stderr.read_to_end(&mut output).map(|_| output)
+        });
+
+        let status = child.wait();
+        let write_result = writer
+            .join()
+            .unwrap_or_else(|_| Err(io::Error::other("stdin writer thread panicked")));
+        let stdout = stdout_reader
+            .join()
+            .unwrap_or_else(|_| Err(io::Error::other("stdout reader thread panicked")));
+        let stderr = stderr_reader
+            .join()
+            .unwrap_or_else(|_| Err(io::Error::other("stderr reader thread panicked")));
+
+        let status = status.map_err(|inner| DependencyError::CouldNotExecute {
+            dependency: self.dependency,
+            inner,
+        })?;
+        write_result.map_err(|inner| DependencyError::CouldNotExecute {
+            dependency: self.dependency,
+            inner,
+        })?;
+        let stdout = stdout.map_err(|inner| DependencyError::CouldNotExecute {
+            dependency: self.dependency,
+            inner,
+        })?;
+        let stderr = stderr.map_err(|inner| DependencyError::CouldNotExecute {
+            dependency: self.dependency,
+            inner,
+        })?;
+
+        Ok(Output {
+            status,
+            stdout,
+            stderr,
+        })
     }
 }
 
@@ -499,5 +596,96 @@ mod tests {
             DependencyError::ExecutionFailed { .. }
         ));
         assert_eq!(output.explain_exit(), "exited with status: 1");
+    }
+
+    #[test]
+    fn test_stdin_cat() {
+        let output = Dependency::Cat
+            .cmd()
+            .with_stdin(b"hello from stdin".to_vec())
+            .output_and_check()
+            .unwrap();
+        assert_eq!(output, "hello from stdin");
+
+        let empty = Dependency::Cat
+            .cmd()
+            .with_stdin(Vec::new())
+            .output_and_check()
+            .unwrap();
+        assert_eq!(empty, "");
+    }
+
+    #[test]
+    fn test_stdin_replaces_previous_data() {
+        let mut command = Dependency::Cat.cmd();
+        command.stdin(b"first".to_vec()).stdin(b"second".to_vec());
+        assert_eq!(command.output_and_check().unwrap(), "second");
+
+        let output = Dependency::Cat
+            .cmd()
+            .with_stdin(b"first".to_vec())
+            .with_stdin(b"second".to_vec())
+            .output_and_check()
+            .unwrap();
+        assert_eq!(output, "second");
+    }
+
+    #[test]
+    fn test_stdin_false_early_exit() {
+        let output = Dependency::False
+            .cmd()
+            .with_stdin(vec![b'x'; 1024 * 1024])
+            .output()
+            .unwrap();
+        assert!(matches!(
+            *output.check().unwrap_err(),
+            DependencyError::ExecutionFailed { .. }
+        ));
+    }
+
+    #[test]
+    fn test_stdin_rendering_and_execution_methods() {
+        let cat = Dependency::Cat.cmd().with_stdin(b"secret payload".to_vec());
+        assert_eq!(cat.render_command(), "cat (with stdin)");
+        assert!(!cat.render_command().contains("secret payload"));
+        assert_eq!(
+            Dependency::Echo
+                .cmd()
+                .with_arg("-n")
+                .with_stdin(b"secret payload".to_vec())
+                .render_command(),
+            "echo -n (with stdin)"
+        );
+        assert_eq!(
+            Dependency::Cat
+                .cmd()
+                .with_stdin(Vec::new())
+                .render_command(),
+            "cat (with stdin)"
+        );
+        assert_eq!(Dependency::Cat.cmd().render_command(), "cat");
+
+        let raw = Dependency::Cat
+            .cmd()
+            .with_stdin(b"raw".to_vec())
+            .raw_output_and_check()
+            .unwrap();
+        assert_eq!(raw.stdout, b"raw");
+        Dependency::Cat
+            .cmd()
+            .with_stdin(b"run".to_vec())
+            .run_and_check()
+            .unwrap();
+    }
+
+    #[test]
+    fn test_stdin_and_output_pipes_progress_concurrently() {
+        let payload = vec![b'x'; 1024 * 1024];
+        let output = Dependency::Cat
+            .cmd()
+            .with_stdin(payload.clone())
+            .output_and_check()
+            .unwrap();
+        assert_eq!(output.as_bytes(), payload);
     }
 }
