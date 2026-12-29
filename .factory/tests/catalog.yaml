@@ -10,6 +10,9 @@
 # suites/<group>/<id>.yaml and each area in areas/<group>/<id>.yaml; the file
 # name is the id and groups are only for browsing. Run `select.py check` after
 # any change.
+# Some revisions lack Tailor and use tests/images/testimages.py instead.
+# See .factory/repo.md before following image suite commands on those revisions;
+# keep selected suites and report any that cannot be run.
 #
 # Conventions used by the suite files:
 # - `run` is executed from the repository root. Multi-line values are shell

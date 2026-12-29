@@ -31,16 +31,29 @@ final_verification_until: 0.85  # re-verifying committed, reviewed work may stil
 | Targeted Tailor tests (task loop) | `cd tools/tailor && cargo +1.98.1 test --locked -p <crate> [--test <target>] [<name>]` |
 | Tailor lint (task loop) | `cd tools/tailor && cargo +1.98.1 fmt --all --check && cargo +1.98.1 clippy --workspace --all-targets --locked -- -D warnings` |
 
-`validate.sh` runs source-only validation that does not need virtual machine images. Tests that
-need images, hardware or the end-to-end environments cannot run in the factory; record the
-acceptance criteria that depend on them as `unverified (environment)` with what a human must run.
+`validate.sh` runs source-only validation that does not need virtual machine images. Probe the
+capabilities needed by image, hardware and end-to-end suites; when unavailable, record the
+affected acceptance criteria as `unverified (environment)` and say what must be run.
 On a standard hosted runner with a cold build cache, `validate.sh all` takes about 11 minutes;
 give it a timeout of at least 25 minutes and the integration run at least twice the baseline.
 The `all` group runs format, Rust, Go, then Tailor and stops on the first failure (`set -e`).
 If it fails, run each validation group it did not reach separately so all groups are covered.
 Within Rust, `make test` also stops at the first failing command. If the workspace tests fail,
 run the unreached client check separately:
-`cargo test --locked -p trident-client --all-features --no-fail-fast`.
+`cargo test --locked -p trident-client --all-features --no-fail-fast`, if that crate exists in
+the checked-out revision.
+
+The standalone `rust-unit-api` catalog command has failed to compile on a base where
+`trident_api`'s documentation dependencies were feature-gated. For additional evidence run
+`cargo test --locked -p trident_api -p sysdefs --all-features`; report the original command's
+failure separately, compare it with the base, and do not treat the additional run as a substitute
+for the required check.
+
+Run `python3 .github/skills/factory-tests/select.py check` to detect catalog drift. Some revisions
+do not contain `tools/tailor/` or `tests/images/tailor/`, although catalog entries reference
+them. Do not silently drop selected suites: check the revision's `Makefile` and
+`docs/Development/Testing/Functional-Tests.md` or `docs/Development/Testing/E2E-Tests.md` for
+the matching image build and run instructions, and report any suite not run.
 
 Baseline observations to recheck, not assumed current failures:
 - Storage tests in `crates/trident/src/subsystems/storage/mod.rs` use a fixture disk path
@@ -50,9 +63,11 @@ Baseline observations to recheck, not assumed current failures:
   in `tools/storm/e2e/scenario/uefi_fallback.go` differed from
   `tests/e2e_tests/helpers/uefi_fallback_validation_script.txt`. This was a source/test
   failure, not an environment limitation; recheck it on each baseline.
+- Black 24.1.0 reported `.github/skills/factory-tests/select.py` as needing formatting on an
+  earlier base. Compare the exact formatting output on base and change before classification.
 Do not skip these tests; compare baseline and change results.
 
-Tailor (`tools/tailor/`) is a separate Cargo workspace with its own pinned toolchain
+When present, Tailor (`tools/tailor/`) is a separate Cargo workspace with its own pinned toolchain
 (`tools/tailor/rust-toolchain.toml`); root-workspace Cargo commands and `make check` do not cover
 it. A coder or reviewer changing Tailor runs the Tailor lint row above, not only its tests:
 `validate.sh tailor` fails on any fmt or clippy finding. Its CLI integration tests live in
