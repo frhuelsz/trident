@@ -11,7 +11,7 @@ use semver::Version;
 use url::Url;
 
 use engine::{bootentries, EngineContext, EngineContextParams};
-use osutils::{block_devices, container, dependencies::Dependency};
+use osutils::{block_devices, container, dependencies::Dependency, osrelease::OsRelease};
 use trident_api::{
     config::{
         HostConfiguration, HostConfigurationSource, ImageSha384, Operations,
@@ -130,6 +130,12 @@ pub enum ExitKind {
 pub struct Trident {
     host_config: Option<HostConfiguration>,
     orchestrator: Option<OrchestratorConnection>,
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_COSI_IMAGE: std::cell::RefCell<Option<OsImage>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 impl Trident {
@@ -360,6 +366,13 @@ impl Trident {
     }
 
     fn get_cosi_image(host_config: &mut HostConfiguration) -> Result<OsImage, TridentError> {
+        #[cfg(test)]
+        if let Some(image) =
+            TEST_COSI_IMAGE.with(|override_image| override_image.borrow_mut().take())
+        {
+            return Ok(image);
+        }
+
         let cosi_timeout = match host_config
             .internal_params
             .get_u64(HTTP_CONNECTION_TIMEOUT_SECONDS)
@@ -563,6 +576,23 @@ impl Trident {
         })
     }
 
+    fn dispatch_update_after_os_release_check<T>(
+        host_result: Result<OsRelease, anyhow::Error>,
+        cosi: &OsRelease,
+        dispatch: impl FnOnce() -> Result<T, TridentError>,
+    ) -> Result<T, TridentError> {
+        let host = host_result.unwrap_or_default();
+        if let Err(error) = OsRelease::ensure_matching_distro(&host, cosi) {
+            return Err(TridentError::with_source(
+                InvalidInputError::MismatchedOsRelease,
+                error,
+            ))
+            .message("Cannot run A/B Update due to OS release mismatch");
+        }
+
+        dispatch()
+    }
+
     pub fn update(
         &mut self,
         datastore: &mut DataStore,
@@ -619,7 +649,12 @@ impl Trident {
 
             let image = Self::get_cosi_image(&mut host_config)?;
             let image_hash = Some(image.metadata_sha384());
+            let cosi_os_release = image.os_release().clone();
 
+            Self::dispatch_update_after_os_release_check(
+                OsRelease::read(),
+                &cosi_os_release,
+                || {
             // If HS.spec in the datastore is different from the new HC, need to both stage and
             // finalize the update, regardless of state
             if datastore.host_status().spec != host_config {
@@ -682,6 +717,8 @@ impl Trident {
                     }
                 }
             }
+                },
+            )
         })
     }
 
@@ -880,5 +917,216 @@ impl Trident {
     pub fn diagnose(output_path: &Path, full: bool, selinux: bool) -> Result<(), TridentError> {
         diagnostics::generate_and_bundle(output_path, full, selinux)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::osimage::{mock::MockOsImage, OsImage};
+    use std::str::FromStr;
+    use trident_api::config::{
+        Disk, FileSystem, FileSystemSource, MountOptions, MountPoint, Partition, PartitionSize,
+        PartitionType, Storage, Trident as TridentConfig,
+    };
+    use trident_api::error::ErrorKind;
+
+    fn os_release(id: Option<&str>, variant_id: Option<&str>) -> OsRelease {
+        OsRelease {
+            id: id.map(str::to_owned),
+            variant_id: variant_id.map(str::to_owned),
+            ..OsRelease::default()
+        }
+    }
+
+    fn assert_mismatched_os_release(error: TridentError) {
+        assert!(matches!(
+            error.kind(),
+            ErrorKind::InvalidInput(InvalidInputError::MismatchedOsRelease)
+        ));
+        let rendered = format!("{error:?}");
+        assert!(
+            rendered.contains("Cannot run A/B Update due to OS release mismatch"),
+            "missing update mismatch context in: {rendered}"
+        );
+    }
+
+    #[test]
+    fn matching_release_dispatches_update() {
+        let host = os_release(Some("azurelinux"), Some("azurecontainerlinux"));
+        let cosi = os_release(Some("azurelinux"), Some("azurecontainerlinux"));
+
+        let result = Trident::dispatch_update_after_os_release_check(Ok(host), &cosi, || {
+            Ok::<&str, TridentError>("dispatched")
+        });
+
+        assert_eq!(result.unwrap(), "dispatched");
+    }
+
+    #[test]
+    fn host_read_failure_uses_default_fallback() {
+        let blank_cosi = os_release(None, None);
+        let blank_result = Trident::dispatch_update_after_os_release_check(
+            Err(anyhow::Error::msg("forced host os-release read failure")),
+            &blank_cosi,
+            || Ok::<&str, TridentError>("dispatched"),
+        );
+        assert_eq!(blank_result.unwrap(), "dispatched");
+
+        let populated_cosi = os_release(Some("azurelinux"), Some("azurecontainerlinux"));
+        let populated_error = Trident::dispatch_update_after_os_release_check(
+            Err(anyhow::Error::msg("forced host os-release read failure")),
+            &populated_cosi,
+            || Ok::<&str, TridentError>("should not dispatch"),
+        )
+        .unwrap_err();
+        assert_mismatched_os_release(populated_error);
+    }
+
+    fn valid_update_host_config() -> HostConfiguration {
+        HostConfiguration {
+            storage: Storage {
+                disks: vec![Disk {
+                    id: "disk".into(),
+                    device: "/dev/sda".into(),
+                    partition_table_type: Default::default(),
+                    partitions: vec![
+                        Partition {
+                            id: "esp".into(),
+                            partition_type: PartitionType::Esp,
+                            size: PartitionSize::from_str("1M").unwrap(),
+                            uuid: None,
+                            label: None,
+                        },
+                        Partition {
+                            id: "root".into(),
+                            partition_type: PartitionType::Root,
+                            size: PartitionSize::from_str("1G").unwrap(),
+                            uuid: None,
+                            label: None,
+                        },
+                    ],
+                    adopted_partitions: vec![],
+                }],
+                filesystems: vec![
+                    FileSystem {
+                        device_id: Some("esp".into()),
+                        mount_point: Some(MountPoint {
+                            path: "/boot/efi".into(),
+                            options: MountOptions::defaults(),
+                        }),
+                        source: FileSystemSource::Image,
+                        is_esp: true,
+                    },
+                    FileSystem {
+                        device_id: Some("root".into()),
+                        mount_point: Some(MountPoint {
+                            path: "/".into(),
+                            options: MountOptions::defaults(),
+                        }),
+                        source: FileSystemSource::Image,
+                        is_esp: false,
+                    },
+                ],
+                ..Default::default()
+            },
+            trident: TridentConfig {
+                datastore_path: "/var/lib/trident/datastore.sqlite".into(),
+                ..Default::default()
+            },
+            image: Some(ConfigOsImage {
+                url: Url::parse("mock://cosi").unwrap(),
+                sha384: ImageSha384::Ignored,
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn mock_update(
+        cosi: OsRelease,
+        host_status_spec: HostConfiguration,
+        servicing_state: ServicingState,
+    ) -> (Trident, DataStore, tempfile::TempDir) {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let datastore_path = temp_dir.path().join("datastore.sqlite");
+        let mut datastore = DataStore::open_or_create(&datastore_path).unwrap();
+        datastore
+            .with_host_status(|status| {
+                status.spec = host_status_spec;
+                status.servicing_state = servicing_state;
+            })
+            .unwrap();
+        datastore.persist(&datastore_path).unwrap();
+
+        let host_config = valid_update_host_config();
+
+        let mut mock = MockOsImage::new();
+        mock.os_release = cosi;
+        TEST_COSI_IMAGE.with(|override_image| {
+            *override_image.borrow_mut() = Some(OsImage::mock(mock));
+        });
+
+        (
+            Trident {
+                host_config: Some(host_config),
+                orchestrator: None,
+            },
+            datastore,
+            temp_dir,
+        )
+    }
+
+    fn assert_real_update_mismatch(mut trident: Trident, mut datastore: DataStore) -> TridentError {
+        trident
+            .update(&mut datastore, Operations::all())
+            .unwrap_err()
+    }
+
+    #[test]
+    fn real_update_stage_route_is_blocked_before_dispatch() {
+        let host = OsRelease::read().unwrap_or_default();
+        let cosi = os_release(
+            Some("factory-test-cosi-id-does-not-match-host"),
+            host.variant_id.as_deref(),
+        );
+        let (trident, datastore, _temp_dir) = mock_update(
+            cosi,
+            HostConfiguration::default(),
+            ServicingState::Provisioned,
+        );
+
+        let error = assert_real_update_mismatch(trident, datastore);
+        let rendered = format!("{error:?}");
+        let host_value = host.id.as_deref().unwrap_or("(blank)");
+        assert!(
+            rendered.contains(&format!(
+                "host='{host_value}', COSI='factory-test-cosi-id-does-not-match-host'"
+            )),
+            "actual update path did not use the host os-release read: {rendered}"
+        );
+        assert_mismatched_os_release(error);
+    }
+
+    #[test]
+    fn real_update_finalize_route_is_blocked_before_dispatch() {
+        let host = OsRelease::read().unwrap_or_default();
+        let cosi = os_release(
+            Some("factory-test-cosi-id-does-not-match-host"),
+            host.variant_id.as_deref(),
+        );
+        let host_config = valid_update_host_config();
+        let (trident, datastore, _temp_dir) =
+            mock_update(cosi, host_config.clone(), ServicingState::AbUpdateStaged);
+
+        let error = assert_real_update_mismatch(trident, datastore);
+        let rendered = format!("{error:?}");
+        let host_value = host.id.as_deref().unwrap_or("(blank)");
+        assert!(
+            rendered.contains(&format!(
+                "host='{host_value}', COSI='factory-test-cosi-id-does-not-match-host'"
+            )),
+            "actual update path did not use the host os-release read: {rendered}"
+        );
+        assert_mismatched_os_release(error);
     }
 }
