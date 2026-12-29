@@ -988,10 +988,7 @@ mod tests {
             "img_amd64_raw.raw.zst"
         );
         assert_eq!(
-            artifact_name(
-                "metal_amd64_baremetal-image",
-                OutputFormat::BaremetalImage
-            ),
+            artifact_name("metal_amd64_baremetal-image", OutputFormat::BaremetalImage),
             "metal_amd64_baremetal-image.cosi"
         );
         assert_eq!(
