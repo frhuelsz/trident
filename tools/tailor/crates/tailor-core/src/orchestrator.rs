@@ -989,6 +989,48 @@ mod tests {
         );
     }
 
+    #[test]
+    fn existing_artifact_names_are_unchanged() {
+        for (format, expected) in [
+            (OutputFormat::Cosi, "img.cosi"),
+            (OutputFormat::Raw, "img.raw"),
+            (OutputFormat::Vhd, "img.vhd"),
+            (OutputFormat::VhdFixed, "img.vhd"),
+            (OutputFormat::Vhdx, "img.vhdx"),
+            (OutputFormat::Qcow2, "img.qcow2"),
+            (OutputFormat::Iso, "img.iso"),
+            (OutputFormat::PxeTar, "img.tar.gz"),
+            (OutputFormat::PxeDir, "img"),
+        ] {
+            assert_eq!(artifact_name("img", format), expected, "{format:?}");
+            assert_eq!(published_artifact_name("img", format, None), expected);
+        }
+    }
+
+    #[test]
+    fn baremetal_artifact_name_uses_cosi() {
+        assert_eq!(
+            artifact_name("img", OutputFormat::BaremetalImage),
+            "img.cosi"
+        );
+        assert_eq!(
+            published_artifact_name("img", OutputFormat::BaremetalImage, None),
+            "img.cosi"
+        );
+    }
+
+    #[test]
+    fn baremetal_compression_preserves_cosi_extension() {
+        assert_eq!(
+            published_artifact_name("img", OutputFormat::BaremetalImage, Some(Compression::Zstd)),
+            "img.cosi.zst"
+        );
+        assert_eq!(
+            published_artifact_name("img", OutputFormat::Raw, Some(Compression::Zstd)),
+            "img.raw.zst"
+        );
+    }
+
     /// Write `body` to `<root>/<rel>`, creating parent directories as needed.
     fn write(root: &Path, rel: &str, body: &str) {
         let path = root.join(rel);

@@ -158,6 +158,58 @@ fn dry_run_in(dir: &Path, args: &[&str]) -> String {
     String::from_utf8(output).unwrap()
 }
 
+fn baremetal_recipe_dry_run(operation: &str) -> String {
+    let tmp = TempDir::new().unwrap();
+    fs::write(
+        tmp.path().join("image.yaml"),
+        format!(
+            "name: example\noperation: {operation}\nbase: {{ path: ./base.img }}\noutputs:\n  - format: baremetal-image\nconfig: {{}}\n"
+        ),
+    )
+    .unwrap();
+    dry_run_in(tmp.path(), &[])
+}
+
+#[test]
+fn baremetal_customize_recipe_dry_run_uses_cosi() {
+    let output = baremetal_recipe_dry_run("customize");
+    assert!(
+        output.lines().any(|line| line.trim() == "customize \\"),
+        "{output}"
+    );
+    assert!(
+        output.contains("--output-image-format baremetal-image"),
+        "{output}"
+    );
+    assert!(
+        output
+            .lines()
+            .any(|line| line.trim().starts_with("--output-image-file ")
+                && line.contains("/example_amd64_baremetal-image.cosi ")),
+        "{output}"
+    );
+}
+
+#[test]
+fn baremetal_convert_recipe_dry_run_uses_cosi() {
+    let output = baremetal_recipe_dry_run("convert");
+    assert!(
+        output.lines().any(|line| line.trim() == "convert \\"),
+        "{output}"
+    );
+    assert!(
+        output.contains("--output-image-format baremetal-image"),
+        "{output}"
+    );
+    assert!(
+        output
+            .lines()
+            .any(|line| line.trim().starts_with("--output-image-file ")
+                && line.contains("/example_amd64_baremetal-image.cosi ")),
+        "{output}"
+    );
+}
+
 fn work_order_plan_in(dir: &Path, order: &str) -> JsonValue {
     let output = tailor()
         .current_dir(dir)
