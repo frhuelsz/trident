@@ -419,6 +419,19 @@ impl<T: Transport> Client<T> {
         self.interpret_check(response)
     }
 
+    /// Checks whether Nebraska is reachable without requesting an update,
+    /// pinging, or reporting an event.
+    ///
+    /// Sends the ordinary app identity in a single request with no child
+    /// elements, then validates that the response contains exactly this app.
+    /// App status is deliberately not interpreted: any well-formed status
+    /// proves that Nebraska answered the request.
+    pub(crate) fn check_reachable(&self, current_version: &Version) -> Result<(), NebraskaError> {
+        let response = self.send(self.app(current_version))?;
+        self.app_response(&response)?;
+        Ok(())
+    }
+
     /// Reports a [`ProgressEvent`] for an in-flight update.
     ///
     /// Only valid after a successful [`check_for_update`](Client::check_for_update)
@@ -824,6 +837,7 @@ mod tests {
     struct MockTransport {
         response: String,
         last_body: RefCell<Option<String>>,
+        calls: Cell<u32>,
     }
 
     impl MockTransport {
@@ -831,12 +845,14 @@ mod tests {
             Self {
                 response: response.into(),
                 last_body: RefCell::new(None),
+                calls: Cell::new(0),
             }
         }
     }
 
     impl Transport for MockTransport {
         fn post_xml(&self, _endpoint: &Url, body: &[u8]) -> Result<String, NebraskaError> {
+            self.calls.set(self.calls.get() + 1);
             *self.last_body.borrow_mut() = Some(String::from_utf8_lossy(body).into_owned());
             Ok(self.response.clone())
         }
@@ -850,6 +866,17 @@ mod tests {
             MachineId::new("mid-1").unwrap(),
             MockTransport::new(response),
         )
+    }
+
+    struct FailingTransport {
+        calls: Cell<u32>,
+    }
+
+    impl Transport for FailingTransport {
+        fn post_xml(&self, _endpoint: &Url, _body: &[u8]) -> Result<String, NebraskaError> {
+            self.calls.set(self.calls.get() + 1);
+            Err(NebraskaError::Transport("connection failed".to_string()))
+        }
     }
 
     /// A transport that replays a script of responses, repeating the last one
@@ -899,6 +926,53 @@ mod tests {
             </updatecheck>
           </app>
         </response>"#;
+
+    #[test]
+    fn reachability_sends_childless_app_and_accepts_any_app_status() {
+        for status in ["ok", "error-failedToRetrieveUpdatePackageInfo"] {
+            let response = format!(
+                r#"<response protocol="3.0" server="n"><app appid="app-1" status="{status}"/></response>"#
+            );
+            let client = client_with(&response);
+            client.check_reachable(&Version::new(1, 2, 3)).unwrap();
+
+            let body = client.transport.last_body.borrow().clone().unwrap();
+            let app = body
+                .split("<app ")
+                .nth(1)
+                .unwrap()
+                .split('>')
+                .next()
+                .unwrap();
+            assert!(
+                app.starts_with(
+                    r#"appid="app-1" version="1.2.3" track="stable" machineid="mid-1""#
+                ),
+                "{body}"
+            );
+            assert!(app.ends_with('/'), "app must be self-closing: {body}");
+            assert_eq!(client.transport.calls.get(), 1);
+        }
+    }
+
+    #[test]
+    fn reachability_does_not_retry_transport_failure() {
+        let transport = FailingTransport {
+            calls: Cell::new(0),
+        };
+        let client = Client::with_transport(
+            Url::parse("https://nebraska.example/v1/update/").unwrap(),
+            "app-1",
+            "stable",
+            MachineId::new("mid-1").unwrap(),
+            transport,
+        );
+
+        let err = client.check_reachable(&Version::new(1, 2, 3)).unwrap_err();
+
+        assert!(matches!(err, NebraskaError::Transport(_)), "got {err:?}");
+        assert_eq!(client.transport.calls.get(), 1);
+    }
 
     #[test]
     fn check_returns_offer_with_joined_url() {
