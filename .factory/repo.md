@@ -41,6 +41,15 @@ Within Rust, `make test` also stops at the first failing command. If the workspa
 run the unreached client check separately:
 `cargo test --locked -p trident-client --all-features --no-fail-fast`.
 
+Validation prerequisites vary by revision. Before running Tailor validation on a base revision,
+check that `tools/tailor/` exists: `validate.sh all` and `validate.sh tailor` unconditionally
+archive that directory, so a revision without it stops before Tailor checks. Report those checks
+as blocked/unavailable, not passed, and do not claim full validation completed. The Go group and
+Rust protobuf builds also need `protoc`. Although `scripts/cloud-agent/setup.sh` calls
+`make install-protoc`, the repository Makefile does not define that target; do not retry that
+nonexistent target. If `protoc` is unavailable after environment setup, report the affected
+checks as blocked and identify the missing prerequisite.
+
 Baseline observations to recheck, not assumed current failures:
 - Storage tests in `crates/trident/src/subsystems/storage/mod.rs` use a fixture disk path
   that may not exist on a runner. Missing it caused two tests to fail at base `8f3b28e`;
