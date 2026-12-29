@@ -1,4 +1,5 @@
 use std::{
+    collections::VecDeque,
     fs::{self, File, Permissions},
     io::{ErrorKind, Read, Write},
     os::{
@@ -211,6 +212,130 @@ fn read_umask() -> Result<u32, Error> {
     bail!("Umask field not found in /proc/self/status")
 }
 
+/// Resolves symlinks in `destination` and returns the final path.
+///
+/// The final path may not exist, but its parent must exist. This allows callers
+/// to atomically create the target of a dangling symlink without creating
+/// missing directories.
+pub fn resolve_destination_path(destination: &Path) -> Result<PathBuf, Error> {
+    const MAX_SYMLINKS: usize = 40;
+
+    let mut resolved = if destination.is_absolute() {
+        PathBuf::from("/")
+    } else {
+        std::env::current_dir().context("Failed to determine current directory")?
+    };
+    let mut pending = destination
+        .components()
+        .filter_map(|component| match component {
+            std::path::Component::RootDir => None,
+            _ => Some(PathBuf::from(component.as_os_str())),
+        })
+        .collect::<VecDeque<_>>();
+    let mut followed = 0;
+
+    while let Some(component) = pending.pop_front() {
+        match component.as_os_str() {
+            value if value == "." => continue,
+            value if value == ".." => {
+                resolved.pop();
+                continue;
+            }
+            _ => {}
+        }
+
+        let candidate = resolved.join(&component);
+        match fs::symlink_metadata(&candidate) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                followed += 1;
+                if followed > MAX_SYMLINKS {
+                    bail!("Destination contains more than {MAX_SYMLINKS} symlinks");
+                }
+                let target = fs::read_link(&candidate)
+                    .with_context(|| format!("Failed to read symlink '{}'", candidate.display()))?;
+                if target.is_absolute() {
+                    resolved = PathBuf::from("/");
+                }
+                let target_components = target
+                    .components()
+                    .filter_map(|target_component| match target_component {
+                        std::path::Component::RootDir => None,
+                        _ => Some(PathBuf::from(target_component.as_os_str())),
+                    })
+                    .collect::<Vec<_>>();
+                for target_component in target_components.into_iter().rev() {
+                    pending.push_front(target_component);
+                }
+            }
+            Ok(metadata) => {
+                if !pending.is_empty() && !metadata.is_dir() {
+                    bail!(
+                        "Destination component is not a directory: '{}'",
+                        candidate.display()
+                    );
+                }
+                resolved = candidate;
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound && pending.is_empty() => {
+                let parent = resolved.metadata().with_context(|| {
+                    format!(
+                        "Failed to get destination parent metadata for '{}'",
+                        candidate.display()
+                    )
+                })?;
+                if !parent.is_dir() {
+                    bail!(
+                        "Destination parent is not a directory: '{}'",
+                        resolved.display()
+                    );
+                }
+                return Ok(candidate);
+            }
+            Err(error) => {
+                return Err(Error::new(error).context(format!(
+                    "Failed to resolve destination component '{}'",
+                    candidate.display()
+                )));
+            }
+        }
+    }
+
+    Ok(resolved)
+}
+
+fn create_temp_file(path: &Path, content: &[u8]) -> Result<NamedTempFile, Error> {
+    let parent = path.parent().context("Cannot determine parent directory")?;
+    let mut tmp = NamedTempFile::new_in(parent)
+        .with_context(|| format!("Failed to create temp file in '{}'", parent.display()))?;
+
+    tmp.write_all(content)
+        .with_context(|| format!("Failed to write temp file for '{}'", path.display()))?;
+    tmp.flush()
+        .with_context(|| format!("Failed to flush temp file for '{}'", path.display()))?;
+
+    Ok(tmp)
+}
+
+fn sync_temp_file(tmp: &NamedTempFile, path: &Path) -> Result<(), Error> {
+    tmp.as_file()
+        .sync_all()
+        .with_context(|| format!("Failed to fsync temp file for '{}'", path.display()))?;
+    Ok(())
+}
+
+fn persist_temp_file(tmp: NamedTempFile, path: &Path) -> Result<(), Error> {
+    tmp.persist(path)
+        .map_err(|e| anyhow!("Atomic rename failed for '{}': {}", path.display(), e.error))?;
+
+    if let Some(parent) = path.parent() {
+        if let Ok(dir) = File::open(parent) {
+            let _ = dir.sync_all();
+        }
+    }
+
+    Ok(())
+}
+
 /// Atomically replace `path` with `content`.
 ///
 /// Writes to a temp file in the same directory, fsyncs, preserves ownership
@@ -222,23 +347,8 @@ fn read_umask() -> Result<u32, Error> {
 /// need the original SELinux context should run `restorecon` after this
 /// function returns.
 pub fn atomic_write_file(path: &Path, content: &str) -> Result<(), Error> {
-    let parent = path.parent().context("Cannot determine parent directory")?;
-
-    let mut tmp = NamedTempFile::new_in(parent)
-        .with_context(|| format!("Failed to create temp file in '{}'", parent.display()))?;
-
-    tmp.write_all(content.as_bytes())
-        .with_context(|| format!("Failed to write temp file for '{}'", path.display()))?;
-
-    tmp.flush()
-        .with_context(|| format!("Failed to flush temp file for '{}'", path.display()))?;
-
-    // fsync the temp file before rename to ensure data is on disk. Without
-    // this, a power loss between rename and dirty-page flush could leave the
-    // file zero-length.
-    tmp.as_file()
-        .sync_all()
-        .with_context(|| format!("Failed to fsync temp file for '{}'", path.display()))?;
+    let tmp = create_temp_file(path, content.as_bytes())?;
+    sync_temp_file(&tmp, path)?;
 
     // Preserve ownership and permissions from the original file, or apply
     // 0666 & !umask for new files to match fs::write / open(O_CREAT) behavior.
@@ -282,24 +392,31 @@ pub fn atomic_write_file(path: &Path, content: &str) -> Result<(), Error> {
         }
     }
 
-    tmp.persist(path)
-        .map_err(|e| anyhow!("Atomic rename failed for '{}': {}", path.display(), e.error))?;
+    persist_temp_file(tmp, path)
+}
 
-    // Best-effort sync of the parent directory so the rename (directory entry
-    // update) is durable across power loss. If this fails the file content is
-    // still correct — only the rename durability guarantee is weakened.
-    if let Some(parent) = path.parent() {
-        if let Ok(dir) = File::open(parent) {
-            let _ = dir.sync_all();
-        }
-    }
-
-    Ok(())
+/// Atomically replaces `path` with `content` and sets the new file's permissions.
+///
+/// Unlike [`atomic_write_file`], this does not inspect or preserve destination
+/// metadata. The requested permissions are applied to the temporary file
+/// before it replaces the destination.
+pub fn atomic_write_file_with_permissions(
+    path: &Path,
+    content: &[u8],
+    permissions: Permissions,
+) -> Result<(), Error> {
+    let tmp = create_temp_file(path, content)?;
+    fs::set_permissions(tmp.path(), permissions)
+        .with_context(|| format!("Failed to set permissions for '{}'", path.display()))?;
+    sync_temp_file(&tmp, path)?;
+    persist_temp_file(tmp, path)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use std::os::unix::fs::symlink;
 
     use tempfile::tempdir;
 
@@ -510,5 +627,131 @@ mod tests {
         atomic_write_file(&path, "").unwrap();
 
         assert_eq!(fs::read_to_string(&path).unwrap(), "");
+    }
+
+    #[test]
+    fn test_atomic_write_with_permissions_writes_bytes() {
+        let tmp = tempdir().unwrap();
+        let path = tmp.path().join("binary");
+        let content = [0xff, 0x00, 0x80];
+
+        atomic_write_file_with_permissions(&path, &content, Permissions::from_mode(0o444)).unwrap();
+
+        assert_eq!(fs::read(&path).unwrap(), content);
+        assert_eq!(
+            fs::metadata(path).unwrap().permissions().mode() & 0o777,
+            0o444
+        );
+    }
+
+    #[test]
+    fn test_resolve_destination_path_without_symlink() {
+        let tmp = tempdir().unwrap();
+        let path = tmp.path().join("destination");
+        fs::write(&path, "content").unwrap();
+
+        assert_eq!(resolve_destination_path(&path).unwrap(), path);
+    }
+
+    #[test]
+    fn test_resolve_destination_path_relative_symlink() {
+        let tmp = tempdir().unwrap();
+        let target = tmp.path().join("target");
+        let link = tmp.path().join("link");
+        fs::write(&target, "content").unwrap();
+        symlink("target", &link).unwrap();
+
+        assert_eq!(resolve_destination_path(&link).unwrap(), target);
+    }
+
+    #[test]
+    fn test_resolve_destination_path_chained_symlinks() {
+        let tmp = tempdir().unwrap();
+        let target = tmp.path().join("target");
+        let first = tmp.path().join("first");
+        let second = tmp.path().join("second");
+        fs::write(&target, "content").unwrap();
+        symlink("second", &first).unwrap();
+        symlink("target", &second).unwrap();
+
+        assert_eq!(resolve_destination_path(&first).unwrap(), target);
+    }
+
+    #[test]
+    fn test_resolve_destination_path_dangling_final_symlink() {
+        let tmp = tempdir().unwrap();
+        let target = tmp.path().join("new-target");
+        let link = tmp.path().join("link");
+        symlink("new-target", &link).unwrap();
+
+        assert_eq!(resolve_destination_path(&link).unwrap(), target);
+    }
+
+    #[test]
+    fn test_resolve_destination_path_rejects_missing_parent() {
+        let tmp = tempdir().unwrap();
+        let path = tmp.path().join("missing").join("destination");
+
+        assert!(resolve_destination_path(&path).is_err());
+    }
+
+    #[test]
+    fn test_resolve_destination_path_rejects_symlink_cycle() {
+        let tmp = tempdir().unwrap();
+        let first = tmp.path().join("first");
+        let second = tmp.path().join("second");
+        symlink("second", &first).unwrap();
+        symlink("first", &second).unwrap();
+
+        assert!(resolve_destination_path(&first).is_err());
+    }
+
+    #[test]
+    fn test_resolve_destination_path_rejects_more_than_40_symlinks() {
+        let tmp = tempdir().unwrap();
+        for index in 0..41 {
+            symlink(
+                format!("link-{}", index + 1),
+                tmp.path().join(format!("link-{index}")),
+            )
+            .unwrap();
+        }
+        let target = tmp.path().join("link-41");
+        fs::write(&target, "content").unwrap();
+
+        assert!(resolve_destination_path(&tmp.path().join("link-0")).is_err());
+    }
+
+    #[test]
+    fn test_resolve_destination_path_applies_parent_after_symlink() {
+        let tmp = tempdir().unwrap();
+        let a = tmp.path().join("a");
+        let x = tmp.path().join("x");
+        fs::create_dir_all(a.join("sub")).unwrap();
+        fs::create_dir_all(x.join("y")).unwrap();
+        let expected = x.join("b");
+        fs::write(&expected, "resolved target").unwrap();
+        fs::write(a.join("b"), "lexically normalized target").unwrap();
+        symlink("../x/y", a.join("link")).unwrap();
+
+        assert_eq!(
+            resolve_destination_path(&a.join("link/../b")).unwrap(),
+            expected
+        );
+    }
+
+    #[test]
+    fn test_resolve_destination_path_allows_revisiting_symlink_after_parent() {
+        let tmp = tempdir().unwrap();
+        let a = tmp.path().join("a");
+        let target = a.join("sub").join("destination");
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::write(&target, "content").unwrap();
+        symlink("sub", a.join("link")).unwrap();
+
+        assert_eq!(
+            resolve_destination_path(&a.join("link/../link/destination")).unwrap(),
+            target
+        );
     }
 }
