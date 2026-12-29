@@ -37,11 +37,13 @@ On a standard hosted runner with a cold build cache, `validate.sh all` takes abo
 give it a timeout of at least 25 minutes and the integration run at least twice the baseline.
 The `all` group runs format, Rust, Go, then Tailor and stops on the first failure (`set -e`).
 If it fails, run each validation group it did not reach separately so all groups are covered.
-Within Rust, `make test` also stops at the first failing command. If the workspace tests fail,
-run the unreached client check separately:
-`cargo test --locked -p trident-client --all-features --no-fail-fast`.
+The current `make test` runs `cargo test --all --no-fail-fast`; see `Makefile` for its
+current recipe.
 
 Baseline observations to recheck, not assumed current failures:
+- At base `a3adc2d`, Go 1.25.14 reported a `logrus.Errorf` `%w` diagnostic in
+  `tools/storm/servicing/tests/update.go:252`. Compare the diagnostic on base and change;
+  do not disable vet or skip the Go group.
 - Storage tests in `crates/trident/src/subsystems/storage/mod.rs` use a fixture disk path
   that may not exist on a runner. Missing it caused two tests to fail at base `8f3b28e`;
   compare the actual error and environment before classifying a failure.
@@ -51,14 +53,31 @@ Baseline observations to recheck, not assumed current failures:
   failure, not an environment limitation; recheck it on each baseline.
 Do not skip these tests; compare baseline and change results.
 
-Tailor (`tools/tailor/`) is a separate Cargo workspace with its own pinned toolchain
+When present, Tailor (`tools/tailor/`) is a separate Cargo workspace with its own pinned toolchain
 (`tools/tailor/rust-toolchain.toml`); root-workspace Cargo commands and `make check` do not cover
-it. A coder or reviewer changing Tailor runs the Tailor lint row above, not only its tests:
+it. If the directory is absent, `scripts/cloud-agent/validate.sh tailor` reports not applicable;
+still run it separately if `all` stopped before reaching it. A coder or reviewer changing Tailor
+runs the Tailor lint row above, not only its tests:
 `validate.sh tailor` fails on any fmt or clippy finding. Its CLI integration tests live in
 `tools/tailor/crates/tailor/tests/` and its dry-runs need no container daemon. The workspace
 reports four ignored live-network tests; a pass does not mean they ran. When probing mutations in
 a copy of the workspace, also give the copy its own `CARGO_TARGET_DIR`: a shared target kept
 mutated artifacts after the copy was removed.
+
+## ACL agent
+
+- The annotation request's formal schema and conformance tests are embedded in
+  `crates/trident-acl-agent/src/annotations/protocol.rs` as `DESIGN_DOC_REQUEST_SCHEMA`.
+  `docs/Explanation/Trident-ACL-Agent.md` has the request example and prose, not a second
+  formal schema. Check both surfaces when changing the contract.
+- `crates/trident-acl-agent/src/core/nebraska/client.rs` resolves package names with `join_file`
+  and builds both primary and extra files through `build_package_file`. Its inline tests use
+  canned responses; run `cargo test -p trident-acl-agent core::nebraska::client::tests`.
+- For annotation validation and schema tests, run
+  `cargo test -p trident-acl-agent annotations::protocol`. The existing
+  `test_check_nebraska_reachable_succeeds_on_error_app_status` test exercises the connection
+  helper with an HTTP mock; `crates/trident-acl-agent/src/connection_check.rs` delegates Nebraska
+  checks to that helper.
 
 ## Rules
 
