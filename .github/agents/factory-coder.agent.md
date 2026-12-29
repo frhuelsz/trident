@@ -35,6 +35,10 @@ everything it depends on), and any earlier review of your task
 
 - Run only the tests and checks relevant to your change (see `.factory/repo.md`), plus the formatter
   and linter for the files you touched. Do not run the full validation suite; the tester does that.
+- Independent task agents may share a working tree. If a check fails in another task's territory
+  while that task is still changing, do not edit its files or treat the transient failure as a
+  defect in your task. Record it as interim evidence, then rerun the relevant check against the
+  settled integrated state when available; report any unresolved failure with its current evidence.
 - If a check fails for a reason unrelated to your change, show that (run it on the unchanged
   code) and report it; do not work around it.
 - Never weaken, skip or delete a test or check to make it pass.
