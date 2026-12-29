@@ -133,7 +133,12 @@ impl DiscoverablePartitionType {
         }
     }
 
-    pub fn to_str(&self) -> &'static str {
+    /// Returns the well-known name of this partition type.
+    ///
+    /// Unknown types are represented by the name `"unknown"`; use
+    /// [`Self::to_name_or_uuid`] when formatting a value for tools that accept
+    /// either a name or a UUID.
+    pub fn name(&self) -> &'static str {
         match self {
             DiscoverablePartitionType::Esp => "esp",
             DiscoverablePartitionType::Xbootldr => "xbootldr",
@@ -170,6 +175,14 @@ impl DiscoverablePartitionType {
 
             // Unknown type
             DiscoverablePartitionType::Unknown(_) => "unknown",
+        }
+    }
+
+    /// Returns the partition type name or, for unknown types, its UUID.
+    pub fn to_name_or_uuid(&self) -> String {
+        match self {
+            Self::Unknown(uuid) => uuid.hyphenated().to_string(),
+            _ => self.name().to_owned(),
         }
     }
 
@@ -350,7 +363,7 @@ mod tests {
                 partition_type.resolve(), // We need to resolve aliases
                 partition_type_from_uuid,
                 "Round-trip failed for partition type {}",
-                partition_type.to_str()
+                partition_type.name()
             );
         }
     }
@@ -370,14 +383,78 @@ mod tests {
     #[test]
     fn test_name_roundtrip() {
         for partition_type in DiscoverablePartitionType::iter().filter(|pt| !pt.is_unknown()) {
-            let name = partition_type.to_str();
+            let name = partition_type.name();
             let partition_type_from_name = DiscoverablePartitionType::try_from_str(name).unwrap();
             assert_eq!(
                 partition_type, // We need to resolve aliases
                 partition_type_from_name,
                 "Round-trip failed for partition type {}",
-                partition_type.to_str()
+                partition_type.name()
             );
         }
+    }
+
+    #[test]
+    fn test_name_values() {
+        let expected_names = [
+            "esp",
+            "xbootldr",
+            "swap",
+            "home",
+            "srv",
+            "var",
+            "tmp",
+            "linux-generic",
+            "root",
+            "root-verity",
+            "root-verity-sig",
+            "usr",
+            "usr-verity",
+            "usr-verity-sig",
+            "root-x86-64",
+            "root-x86-64-verity",
+            "root-x86-64-verity-sig",
+            "usr-x86-64",
+            "usr-x86-64-verity",
+            "usr-x86-64-verity-sig",
+            "root-arm64",
+            "root-arm64-verity",
+            "root-arm64-verity-sig",
+            "usr-arm64",
+            "usr-arm64-verity",
+            "usr-arm64-verity-sig",
+            "unknown",
+        ];
+
+        let partition_types: Vec<_> = DiscoverablePartitionType::iter().collect();
+        assert_eq!(partition_types.len(), expected_names.len());
+        for (partition_type, expected_name) in partition_types.iter().zip(expected_names) {
+            assert_eq!(partition_type.name(), expected_name);
+        }
+    }
+
+    #[test]
+    fn test_to_name_or_uuid() {
+        let custom_uuid = Uuid::parse_str("123e4567-e89b-12d3-a456-426614174000").unwrap();
+        assert_eq!(
+            DiscoverablePartitionType::Unknown(custom_uuid).to_name_or_uuid(),
+            "123e4567-e89b-12d3-a456-426614174000"
+        );
+        assert_eq!(
+            DiscoverablePartitionType::Unknown(Uuid::nil()).to_name_or_uuid(),
+            "00000000-0000-0000-0000-000000000000"
+        );
+
+        for partition_type in DiscoverablePartitionType::iter().filter(|pt| !pt.is_unknown()) {
+            assert_eq!(
+                partition_type.to_name_or_uuid(),
+                partition_type.name(),
+                "Name or UUID mismatch for partition type {}",
+                partition_type.name()
+            );
+        }
+
+        assert_eq!(DiscoverablePartitionType::Root.name(), "root");
+        assert_eq!(DiscoverablePartitionType::Root.to_name_or_uuid(), "root");
     }
 }
