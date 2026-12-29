@@ -36,11 +36,17 @@ need images, hardware or the end-to-end environments cannot run in the factory; 
 acceptance criteria that depend on them as `unverified (environment)` with what a human must run.
 On a standard hosted runner with a cold build cache, `validate.sh all` takes about 11 minutes;
 give it a timeout of at least 25 minutes and the integration run at least twice the baseline.
-The `all` group runs format, Rust, Go, then Tailor and stops on the first failure (`set -e`).
+Record the actual wall-clock duration of each validation run in addition to its configured
+timeout; a timeout value is not evidence of elapsed time. The `all` group runs format, Rust, Go,
+then Tailor and stops on the first failure (`set -e`).
 If it fails, run each validation group it did not reach separately so all groups are covered.
-Within Rust, `make test` also stops at the first failing command. If the workspace tests fail,
-run the unreached client check separately:
-`cargo test --locked -p trident-client --all-features --no-fail-fast`.
+Within Rust, `make test` also stops at the first failing command. If workspace tests fail, check
+whether `trident-client` is present in the current workspace before running its supplemental test
+(`cargo metadata --no-deps --format-version 1` reports workspace packages). Run
+`cargo test --locked -p trident-client --all-features --no-fail-fast` only when that package
+exists; otherwise record it as not applicable. Likewise, use the Tailor-specific commands below
+only when `tools/tailor/` exists, and record an absent workspace as not applicable rather than
+invoking commands that cannot run.
 
 Baseline observations to recheck, not assumed current failures:
 - Storage tests in `crates/trident/src/subsystems/storage/mod.rs` use a fixture disk path
@@ -52,7 +58,7 @@ Baseline observations to recheck, not assumed current failures:
   failure, not an environment limitation; recheck it on each baseline.
 Do not skip these tests; compare baseline and change results.
 
-Tailor (`tools/tailor/`) is a separate Cargo workspace with its own pinned toolchain
+When present, Tailor (`tools/tailor/`) is a separate Cargo workspace with its own pinned toolchain
 (`tools/tailor/rust-toolchain.toml`); root-workspace Cargo commands and `make check` do not cover
 it. A coder or reviewer changing Tailor runs the Tailor lint row above, not only its tests:
 `validate.sh tailor` fails on any fmt or clippy finding. Its CLI integration tests live in
