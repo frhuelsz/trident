@@ -52,6 +52,7 @@ pub trait Transport {
 pub struct ReqwestTransport {
     client: reqwest::blocking::Client,
     timeout: Duration,
+    reject_redirects: bool,
 }
 
 impl Default for ReqwestTransport {
@@ -59,6 +60,7 @@ impl Default for ReqwestTransport {
         Self {
             client: reqwest::blocking::Client::new(),
             timeout: DEFAULT_TIMEOUT,
+            reject_redirects: false,
         }
     }
 }
@@ -77,6 +79,30 @@ impl ReqwestTransport {
             ..Self::default()
         }
     }
+
+    /// Creates a transport that does not follow redirects and explicitly
+    /// rejects redirect responses. Used by side-effect-free diagnostics that
+    /// must keep exactly one HTTP POST; normal Nebraska operations continue
+    /// to use the default redirect behavior.
+    pub(crate) fn without_redirects() -> Result<Self, NebraskaError> {
+        Self::without_redirects_with(|| {
+            reqwest::blocking::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .map_err(|e| e.without_url().to_string())
+        })
+    }
+
+    fn without_redirects_with(
+        build: impl FnOnce() -> Result<reqwest::blocking::Client, String>,
+    ) -> Result<Self, NebraskaError> {
+        let client = build().map_err(NebraskaError::Transport)?;
+        Ok(Self {
+            client,
+            timeout: DEFAULT_TIMEOUT,
+            reject_redirects: true,
+        })
+    }
 }
 
 impl Transport for ReqwestTransport {
@@ -84,13 +110,23 @@ impl Transport for ReqwestTransport {
         // `reqwest::Error`'s `Display` embeds the request URL, which may carry an
         // Omaha secret; `without_url` strips it so the secret cannot reach a log
         // or a propagated error.
-        self.client
+        let response = self
+            .client
             .post(endpoint.as_str())
             .header("Content-Type", "application/xml")
             .timeout(self.timeout)
             .body(body.to_vec())
             .send()
-            .map_err(|e| NebraskaError::Transport(e.without_url().to_string()))?
+            .map_err(|e| NebraskaError::Transport(e.without_url().to_string()))?;
+
+        if self.reject_redirects && response.status().is_redirection() {
+            return Err(NebraskaError::Http {
+                status: Some(response.status().as_u16()),
+                message: format!("HTTP redirect status {}", response.status()),
+            });
+        }
+
+        response
             .error_for_status()
             .map_err(|e| NebraskaError::Http {
                 status: e.status().map(|s| s.as_u16()),
@@ -142,5 +178,18 @@ mod tests {
         // The endpoint path can carry an Omaha secret, so it must not survive
         // into the error text.
         assert!(!err.to_string().contains("/v1/update"), "{err}");
+    }
+
+    #[test]
+    fn no_redirect_transport_maps_builder_failure() {
+        let err = ReqwestTransport::without_redirects_with(|| {
+            Err("forced blocking client initialization failure".to_string())
+        })
+        .unwrap_err();
+
+        assert!(
+            matches!(err, NebraskaError::Transport(ref message) if message.contains("forced blocking client")),
+            "got {err:?}"
+        );
     }
 }

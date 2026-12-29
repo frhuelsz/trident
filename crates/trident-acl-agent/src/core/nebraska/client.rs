@@ -419,6 +419,16 @@ impl<T: Transport> Client<T> {
         self.interpret_check(response)
     }
 
+    /// Sends an Omaha request containing only the base app identity fields.
+    /// This validates reachability and app/track resolution without submitting
+    /// an update check, ping, or event.
+    pub(crate) fn check_reachable(&self, current_version: &Version) -> Result<(), NebraskaError> {
+        let app = self.app(current_version);
+        let response = self.send(app)?;
+        self.app_response(&response)?;
+        Ok(())
+    }
+
     /// Reports a [`ProgressEvent`] for an in-flight update.
     ///
     /// Only valid after a successful [`check_for_update`](Client::check_for_update)
@@ -899,6 +909,55 @@ mod tests {
             </updatecheck>
           </app>
         </response>"#;
+
+    #[test]
+    fn check_reachable_posts_childless_app_and_accepts_any_app_status() {
+        let client = client_with(
+            r#"<response protocol="3.0" server="n"><app appid="app-1" status="error-updateInProgressOnInstance"/></response>"#,
+        );
+        client
+            .check_reachable(&Version::new(1, 0, 0))
+            .expect("a well-formed matching app response must prove Omaha reachability");
+
+        let body = client.transport.last_body.borrow().clone().unwrap();
+        assert!(body.contains(r#"appid="app-1""#));
+        assert!(body.contains(r#"track="stable""#));
+        assert!(body.contains(r#"machineid="mid-1""#));
+        assert!(body.contains(r#"version="1.0.0""#));
+        assert!(body.contains("<app "));
+        assert!(!body.contains("<updatecheck"));
+        assert!(!body.contains("<ping"));
+        assert!(!body.contains("<event"));
+    }
+
+    #[test]
+    fn check_reachable_rejects_invalid_app_responses() {
+        for (name, response) in [
+            ("malformed", "<response><app"),
+            (
+                "missing",
+                r#"<response protocol="3.0" server="n"></response>"#,
+            ),
+            (
+                "mismatched",
+                r#"<response protocol="3.0" server="n"><app appid="other" status="ok"/></response>"#,
+            ),
+            (
+                "multiple",
+                r#"<response protocol="3.0" server="n"><app appid="app-1" status="ok"/><app appid="app-1" status="ok"/></response>"#,
+            ),
+        ] {
+            let client = client_with(response);
+            let err = client.check_reachable(&Version::new(1, 0, 0)).unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    NebraskaError::Parse(_) | NebraskaError::UnexpectedResponse(_)
+                ),
+                "{name}: got {err:?}"
+            );
+        }
+    }
 
     #[test]
     fn check_returns_offer_with_joined_url() {
