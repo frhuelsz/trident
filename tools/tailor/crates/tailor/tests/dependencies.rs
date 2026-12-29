@@ -47,10 +47,15 @@ fn cell_markers(output: &str) -> Vec<&str> {
     output
         .lines()
         .filter_map(|line| {
-            line.strip_prefix("# ")
-                .and_then(|line| line.split_once(" —").map(|(slug, _)| slug).or(Some(line)))
+            let line = line.strip_prefix("# ")?;
+            let slug = line.split_once(" —").map_or(line, |(slug, _)| slug);
+            slug.ends_with("_cosi").then_some(slug)
         })
         .collect()
+}
+
+fn assert_cell_markers(output: &str, expected: &[&str]) {
+    assert_eq!(cell_markers(output), expected);
 }
 
 #[test]
@@ -66,58 +71,15 @@ fn selected_build_schedules_prerequisites_transitively_once_before_consumers() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8(output.stdout).unwrap();
-    let markers = cell_markers(&stdout);
-    assert_eq!(
-        markers
-            .iter()
-            .filter(|slug| slug.starts_with("consumer_"))
-            .count(),
-        1,
-        "{markers:?}"
-    );
-    assert_eq!(
-        markers
-            .iter()
-            .filter(|slug| slug.starts_with("foundation_"))
-            .count(),
-        2,
-        "{markers:?}"
-    );
-    assert_eq!(
-        markers
-            .iter()
-            .filter(|slug| slug.starts_with("prepare_"))
-            .count(),
-        1,
-        "{markers:?}"
-    );
-    assert_eq!(
-        markers
-            .iter()
-            .filter(|slug| slug.starts_with("payload_"))
-            .count(),
-        1,
-        "{markers:?}"
-    );
-    assert!(
-        markers
-            .iter()
-            .any(|slug| slug.starts_with("payload_stable_")),
-        "{markers:?}"
-    );
-    let index = |prefix: &str| {
-        markers
-            .iter()
-            .position(|slug| slug.starts_with(prefix))
-            .unwrap()
-    };
-    assert!(index("foundation_") < index("prepare_"), "{markers:?}");
-    assert!(index("prepare_") < index("payload_"), "{markers:?}");
-    assert!(index("payload_") < index("consumer_"), "{markers:?}");
-    assert!(
-        !markers
-            .iter()
-            .any(|slug| slug == &"consumer_edge_amd64_cosi")
+    assert_cell_markers(
+        &stdout,
+        &[
+            "foundation_stable_amd64_cosi",
+            "foundation_edge_amd64_cosi",
+            "prepare_amd64_cosi",
+            "payload_stable_amd64_cosi",
+            "consumer_stable_amd64_cosi",
+        ],
     );
 }
 
@@ -134,30 +96,15 @@ fn positional_consumer_slug_keeps_prerequisites_unfiltered() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8(output.stdout).unwrap();
-    let markers = cell_markers(&stdout);
-    assert_eq!(
-        markers
-            .iter()
-            .filter(|slug| slug.starts_with("consumer_"))
-            .count(),
-        1,
-        "{markers:?}"
-    );
-    assert_eq!(
-        markers
-            .iter()
-            .filter(|slug| slug.starts_with("foundation_"))
-            .count(),
-        2,
-        "{markers:?}"
-    );
-    assert_eq!(
-        markers
-            .iter()
-            .filter(|slug| slug.starts_with("prepare_"))
-            .count(),
-        1,
-        "{markers:?}"
+    assert_cell_markers(
+        &stdout,
+        &[
+            "foundation_stable_amd64_cosi",
+            "foundation_edge_amd64_cosi",
+            "prepare_amd64_cosi",
+            "payload_stable_amd64_cosi",
+            "consumer_stable_amd64_cosi",
+        ],
     );
 }
 
@@ -183,18 +130,24 @@ fn dependency_selection_respects_fragment_skip_but_includes_skip_images() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8(output.stdout).unwrap();
-    let markers = cell_markers(&stdout);
+    let expected = [
+        "foundation_stable_amd64_cosi",
+        "prepare_amd64_cosi",
+        "payload_stable_amd64_cosi",
+        "consumer_stable_amd64_cosi",
+    ];
+    assert_cell_markers(&stdout, &expected);
+
+    let output = tailor(ws.path())
+        .args(["build", "--dry-run", "consumer_stable_amd64_cosi"])
+        .output()
+        .unwrap();
     assert!(
-        markers
-            .iter()
-            .any(|slug| slug.starts_with("foundation_stable_"))
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
     );
-    assert!(
-        !markers
-            .iter()
-            .any(|slug| slug.starts_with("foundation_edge_"))
-    );
-    assert!(markers.iter().any(|slug| slug.starts_with("prepare_")));
+    assert_cell_markers(&String::from_utf8(output.stdout).unwrap(), &expected);
 }
 
 #[test]
@@ -228,33 +181,147 @@ fn fully_fragment_skipped_order_only_intermediate_still_propagates_prerequisites
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8(output.stdout).unwrap();
-    let markers = cell_markers(&stdout);
-    assert_eq!(
-        markers
-            .iter()
-            .filter(|slug| slug.starts_with("prepare_"))
-            .count(),
-        0,
-        "{markers:?}"
+    assert_cell_markers(
+        &stdout,
+        &[
+            "foundation_stable_amd64_cosi",
+            "foundation_edge_amd64_cosi",
+            "payload_stable_amd64_cosi",
+            "consumer_stable_amd64_cosi",
+        ],
     );
-    assert_eq!(
-        markers
-            .iter()
-            .filter(|slug| slug.starts_with("foundation_"))
-            .count(),
-        2,
-        "{markers:?}"
-    );
+}
+
+#[test]
+fn explicitly_requested_prerequisite_ignores_consumer_only_positional_selector() {
+    let ws = workspace();
+    let prepare = ws.path().join("prepare/image.yaml");
+    let contents = fs::read_to_string(&prepare).unwrap();
+    fs::write(
+        prepare,
+        contents.replace(
+            "name: prepare\ndependsOn:",
+            "name: prepare\nmatrix:\n  channel: [stable, edge]\ndependsOn:",
+        ),
+    )
+    .unwrap();
+    let output = tailor(ws.path())
+        .args([
+            "build",
+            "--dry-run",
+            "consumer_stable_amd64_cosi",
+            "prepare",
+        ])
+        .output()
+        .unwrap();
     assert!(
-        markers
-            .iter()
-            .position(|slug| slug.starts_with("foundation_"))
-            .unwrap()
-            < markers
-                .iter()
-                .position(|slug| slug.starts_with("consumer_"))
-                .unwrap(),
-        "{markers:?}"
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_cell_markers(
+        &String::from_utf8(output.stdout).unwrap(),
+        &[
+            "foundation_stable_amd64_cosi",
+            "foundation_edge_amd64_cosi",
+            "prepare_stable_amd64_cosi",
+            "prepare_edge_amd64_cosi",
+            "payload_stable_amd64_cosi",
+            "consumer_stable_amd64_cosi",
+        ],
+    );
+}
+
+#[test]
+fn explicitly_requested_prerequisite_with_different_axes_ignores_consumer_selector() {
+    let ws = workspace();
+    // The default fixture's prepare has no channel axis; only the consumer and payload do.
+    let output = tailor(ws.path())
+        .args([
+            "build",
+            "--dry-run",
+            "consumer",
+            "prepare",
+            "-s",
+            "channel=stable",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_cell_markers(
+        &String::from_utf8(output.stdout).unwrap(),
+        &[
+            "foundation_stable_amd64_cosi",
+            "foundation_edge_amd64_cosi",
+            "prepare_amd64_cosi",
+            "payload_stable_amd64_cosi",
+            "consumer_stable_amd64_cosi",
+        ],
+    );
+}
+
+#[test]
+fn unrelated_explicit_target_still_validates_consumer_selector_axes() {
+    let ws = workspace();
+    let unrelated = ws.path().join("unrelated");
+    fs::create_dir_all(&unrelated).unwrap();
+    fs::write(
+        unrelated.join("image.yaml"),
+        "name: unrelated\nbase: {azureLinux: {version: '3.0', variant: minimal-os}}\nconfig: {os: {hostname: unrelated}}\n",
+    )
+    .unwrap();
+    let output = tailor(ws.path())
+        .args([
+            "build",
+            "--dry-run",
+            "consumer",
+            "unrelated",
+            "-s",
+            "channel=stable",
+        ])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("which image `unrelated` does not declare (axes: arch)"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn input_only_producer_propagates_its_order_only_prerequisite() {
+    let ws = workspace();
+    let consumer = ws.path().join("consumer/image.yaml");
+    let original = fs::read_to_string(&consumer).unwrap();
+    fs::write(
+        consumer,
+        original.replace("dependsOn: [prepare, foundation]\n", ""),
+    )
+    .unwrap();
+    let output = tailor(ws.path())
+        .args(["build", "--dry-run", "consumer", "-s", "channel=stable"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_cell_markers(
+        &String::from_utf8(output.stdout).unwrap(),
+        &[
+            "foundation_stable_amd64_cosi",
+            "foundation_edge_amd64_cosi",
+            "prepare_amd64_cosi",
+            "payload_stable_amd64_cosi",
+            "consumer_stable_amd64_cosi",
+        ],
     );
 }
 
@@ -283,6 +350,16 @@ fn signed_order_only_prerequisite_uses_signed_dry_run_pipeline() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8(output.stdout).unwrap();
+    assert_cell_markers(
+        &stdout,
+        &[
+            "foundation_stable_amd64_cosi",
+            "foundation_edge_amd64_cosi",
+            "prepare_amd64_cosi",
+            "payload_stable_amd64_cosi",
+            "consumer_stable_amd64_cosi",
+        ],
+    );
     assert!(
         stdout.contains("signing profile `test-ca` ready"),
         "{stdout}"

@@ -769,7 +769,10 @@ fn select_node_cells_with_all_enabled(
 ) -> Result<Vec<Cell>, CoreError> {
     let mut chosen = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
-    if apply_selector {
+    // An explicitly named image can also be an order-only prerequisite. In that case the
+    // prerequisite's all-enabled selection must not be narrowed (or rejected) by selectors meant
+    // for another requested image; unrelated requested images still take this selector path.
+    if apply_selector && !all_enabled {
         for cell in cells_selected(target, selector)? {
             seen.insert(cell.slug.as_ref().to_owned());
             chosen.push(cell);
