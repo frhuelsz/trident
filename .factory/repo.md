@@ -51,6 +51,20 @@ Baseline observations to recheck, not assumed current failures:
   failure, not an environment limitation; recheck it on each baseline.
 Do not skip these tests; compare baseline and change results.
 
+`make test` runs the workspace tests with default features, then the all-features client tests;
+it does not run all Trident tests with all features. When a task requires that coverage, run
+`cargo test --locked -p trident --all-features --no-fail-fast` separately and report its result.
+For focused COSI metadata tests, use
+`cargo test --locked -p trident osimage::cosi::metadata::tests::`; a broad `extension` filter
+also selects unrelated extension functional tests. With all features enabled, some tests in
+`crates/trident/src/subsystems/extensions/` need loop devices and mount permissions; if they
+fail, compare the exact failures against the base on the same environment. Do not treat a
+filtered test run as a substitute for required full-suite coverage.
+
+Avoid overlapping Rust validation runs when practical. One parallel run produced a socket test
+permission failure that did not recur in isolated validation; investigate and compare rather
+than assuming a rerun proves the cause.
+
 Tailor (`tools/tailor/`) is a separate Cargo workspace with its own pinned toolchain
 (`tools/tailor/rust-toolchain.toml`); root-workspace Cargo commands and `make check` do not cover
 it. A coder or reviewer changing Tailor runs the Tailor lint row above, not only its tests:
@@ -59,6 +73,14 @@ it. A coder or reviewer changing Tailor runs the Tailor lint row above, not only
 reports four ignored live-network tests; a pass does not mean they ran. When probing mutations in
 a copy of the workspace, also give the copy its own `CARGO_TARGET_DIR`: a shared target kept
 mutated artifacts after the copy was removed.
+
+## COSI metadata
+
+The reader is in `crates/trident/src/osimage/cosi/metadata.rs`; COSI metadata fixtures and
+schemas are in `tests/cosi/metadata_samples/` and `docs/Reference/Composable-OS-Image/`.
+Direct `CosiMetadata` literals also exist in sibling COSI modules. When adding a restricted
+field, check those literals and give the field and its type compatible visibility within the
+`cosi` hierarchy.
 
 ## Rules
 
