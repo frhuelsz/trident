@@ -31,9 +31,9 @@ final_verification_until: 0.85  # re-verifying committed, reviewed work may stil
 | Targeted Tailor tests (task loop) | `cd tools/tailor && cargo +1.98.1 test --locked -p <crate> [--test <target>] [<name>]` |
 | Tailor lint (task loop) | `cd tools/tailor && cargo +1.98.1 fmt --all --check && cargo +1.98.1 clippy --workspace --all-targets --locked -- -D warnings` |
 
-`validate.sh` runs source-only validation that does not need virtual machine images. Tests that
-need images, hardware or the end-to-end environments cannot run in the factory; record the
-acceptance criteria that depend on them as `unverified (environment)` with what a human must run.
+`validate.sh` runs source-only validation that does not need virtual machine images. Probe the
+capabilities required by selected VM or hardware suites; if unavailable, record affected acceptance
+criteria as `unverified (environment)` with what a human must run.
 On a standard hosted runner with a cold build cache, `validate.sh all` takes about 11 minutes;
 give it a timeout of at least 25 minutes and the integration run at least twice the baseline.
 The `all` group runs format, Rust, Go, then Tailor and stops on the first failure (`set -e`).
@@ -43,6 +43,9 @@ run the unreached client check separately:
 `cargo test --locked -p trident-client --all-features --no-fail-fast`.
 
 Baseline observations to recheck, not assumed current failures:
+- Go vet has rejected `logrus.Errorf` using `%w` in
+  `tools/storm/servicing/tests/update.go` during `scripts/cloud-agent/validate.sh go`.
+  Run the check on both base and change; compare the failure rather than disabling vet.
 - Storage tests in `crates/trident/src/subsystems/storage/mod.rs` use a fixture disk path
   that may not exist on a runner. Missing it caused two tests to fail on a hosted runner;
   compare the actual error and environment before classifying a failure.
@@ -60,6 +63,19 @@ it. A coder or reviewer changing Tailor runs the Tailor lint row above, not only
 reports four ignored live-network tests; a pass does not mean they ran. When probing mutations in
 a copy of the workspace, also give the copy its own `CARGO_TARGET_DIR`: a shared target kept
 mutated artifacts after the copy was removed.
+
+## Dependency command tests
+
+`crates/osutils/src/dependencies.rs` owns the command wrapper. Its `arg`/`args` methods borrow
+the builder; use owned `with_*` methods before them or use a mutable builder. For commands whose
+captured output needs protected diagnostics, use `with_redacted_output`: it affects wrapper traces
+and failure reports, not the output returned to callers or arguments and environment. Test both
+normal and protected behavior when changing this path.
+
+For fake executable tests, `crates/osmodifier/src/users.rs` demonstrates a child test process
+with a child-specific `PATH`. It checks a completion marker as well as exit status: libtest can
+exit successfully when an exact selector matches zero tests. This also avoids changing the parent
+test process's environment while other tests run.
 
 ## Rules
 
