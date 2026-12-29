@@ -1324,23 +1324,10 @@ async fn convert(args: &ConvertArgs, engine: &EngineOverride) -> Result<(), AppE
         }
     };
 
-    // Default the output beside the input (its name with the target extension); an explicit `-o` is
-    // resolved against the current directory.
-    let default_name = format!(
-        "{}.{}",
-        input
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("converted"),
-        format_extension(args.to)
-    );
+    let final_output = resolve_convert_output(&input, &cwd, args.output.as_deref(), args.to);
     let input_parent = input
         .parent()
         .map_or_else(|| cwd.clone(), Path::to_path_buf);
-    let final_output = match &args.output {
-        Some(path) => tailor_config::absolutize(path, &cwd),
-        None => input_parent.join(&default_name),
-    };
     let output_parent = final_output
         .parent()
         .map_or_else(|| cwd.clone(), Path::to_path_buf);
@@ -1463,15 +1450,41 @@ async fn convert(args: &ConvertArgs, engine: &EngineOverride) -> Result<(), AppE
     Ok(())
 }
 
+/// Resolve the final destination for a workspace-free convert. Explicit output paths are
+/// interpreted against the current directory and are never rewritten to match the format.
+fn resolve_convert_output(
+    input: &Path,
+    cwd: &Path,
+    explicit_output: Option<&Path>,
+    format: OutputFormat,
+) -> PathBuf {
+    if let Some(path) = explicit_output {
+        return tailor_config::absolutize(path, cwd);
+    }
+
+    let default_name = format!(
+        "{}.{}",
+        input
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or("converted"),
+        format_extension(format)
+    );
+    input
+        .parent()
+        .map_or_else(|| cwd.to_path_buf(), Path::to_path_buf)
+        .join(default_name)
+}
+
 /// The output-file extension for a format (mirrors [`artifact_name`]); `convert` never produces the
 /// directory/`pxe` forms, so every convert format has a real extension.
 fn format_extension(format: OutputFormat) -> &'static str {
     match format {
-        OutputFormat::Cosi => "cosi",
+        OutputFormat::Cosi | OutputFormat::BaremetalImage => "cosi",
         OutputFormat::Vhd | OutputFormat::VhdFixed => "vhd",
         OutputFormat::Vhdx => "vhdx",
         OutputFormat::Qcow2 => "qcow2",
-        OutputFormat::Raw | OutputFormat::BaremetalImage => "raw",
+        OutputFormat::Raw => "raw",
         OutputFormat::Iso => "iso",
         OutputFormat::PxeTar => "tar.gz",
         OutputFormat::PxeDir => "",
@@ -2860,6 +2873,8 @@ mod tests {
         time::{Duration, UNIX_EPOCH},
     };
 
+    use tempfile::TempDir;
+
     use tailor_config::{AzureLinuxBase, BaseSource, OciBase, defaults::default_tool_config};
     use tailor_core::{
         ContainerConfig, ContainerResult, DaemonInfo, ExecError, LocalImage,
@@ -3763,6 +3778,41 @@ toolsDirSources:
         assert_eq!(
             configured.runtime.unwrap().image_cache_dir.as_deref(),
             Some(Path::new("/custom/cache"))
+        );
+    }
+
+    #[test]
+    fn resolve_convert_output_defaults_baremetal_and_other_formats() {
+        let tmp = TempDir::new().unwrap();
+        let input = tmp.path().join("imgs/disk.vhdx");
+
+        assert_eq!(
+            resolve_convert_output(&input, tmp.path(), None, OutputFormat::BaremetalImage),
+            tmp.path().join("imgs/disk.cosi")
+        );
+        assert_eq!(
+            resolve_convert_output(&input, tmp.path(), None, OutputFormat::Cosi),
+            tmp.path().join("imgs/disk.cosi")
+        );
+        assert_eq!(
+            resolve_convert_output(&input, tmp.path(), None, OutputFormat::Raw),
+            tmp.path().join("imgs/disk.raw")
+        );
+    }
+
+    #[test]
+    fn resolve_convert_output_preserves_explicit_path() {
+        let tmp = TempDir::new().unwrap();
+        let input = tmp.path().join("imgs/disk.vhdx");
+
+        assert_eq!(
+            resolve_convert_output(
+                &input,
+                tmp.path(),
+                Some(Path::new("./chosen.bin")),
+                OutputFormat::BaremetalImage
+            ),
+            tmp.path().join("chosen.bin")
         );
     }
 }

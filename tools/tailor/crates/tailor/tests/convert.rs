@@ -47,7 +47,49 @@ fn dry_run_renders_the_convert_invocation() {
             predicate::str::contains("convert")
                 .and(predicate::str::contains("--image-file"))
                 .and(predicate::str::contains("--output-image-format"))
-                .and(predicate::str::contains("--output-image-file")),
+                .and(predicate::str::contains("--output-image-format raw"))
+                .and(predicate::str::contains("--output-image-file"))
+                .and(predicate::str::contains("disk.raw")),
+        );
+}
+
+#[test]
+fn dry_run_baremetal_uses_cosi_output_and_preserves_ic_format() {
+    let (tmp, input) = workspace_with_input();
+    convert_in(tmp.path())
+        .args([
+            "convert",
+            input.to_str().unwrap(),
+            "--to",
+            "baremetal-image",
+            "--dry-run",
+        ])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("--output-image-format baremetal-image")
+                .and(predicate::str::contains("--output-image-file"))
+                .and(predicate::str::contains("disk.cosi")),
+        );
+}
+
+#[test]
+fn dry_run_cosi_keeps_cosi_output_name() {
+    let (tmp, input) = workspace_with_input();
+    convert_in(tmp.path())
+        .args([
+            "convert",
+            input.to_str().unwrap(),
+            "--to",
+            "cosi",
+            "--dry-run",
+        ])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("--output-image-format cosi")
+                .and(predicate::str::contains("--output-image-file"))
+                .and(predicate::str::contains("disk.cosi")),
         );
 }
 
