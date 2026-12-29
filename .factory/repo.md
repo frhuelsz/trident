@@ -20,6 +20,10 @@ Maintained by `factory-analyst`.
 | Full source validation (integration test) | `scripts/cloud-agent/validate.sh all` |
 | Validation groups | `scripts/cloud-agent/validate.sh format`, `rust`, `go` or `tailor` |
 
+When changing Rust tests, run `make check` as well as the targeted test command before handoff.
+Targeted tests do not run the workspace test-target Clippy checks; those checks caught a lint
+regression in test code during integration validation.
+
 `validate.sh` runs source-only validation that does not need virtual machine images. Tests that
 need images, hardware or the end-to-end environments cannot run in the factory; record the
 acceptance criteria that depend on them as `unverified (environment)` with what a human must run.
