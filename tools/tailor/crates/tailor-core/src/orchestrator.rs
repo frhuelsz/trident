@@ -909,7 +909,8 @@ pub fn artifact_name(slug: &str, format: OutputFormat) -> String {
         OutputFormat::Vhd | OutputFormat::VhdFixed => "vhd",
         OutputFormat::Vhdx => "vhdx",
         OutputFormat::Qcow2 => "qcow2",
-        OutputFormat::Raw | OutputFormat::BaremetalImage => "raw",
+        OutputFormat::Raw => "raw",
+        OutputFormat::BaremetalImage => "cosi",
         OutputFormat::Iso => "iso",
         OutputFormat::PxeTar => "tar.gz",
         OutputFormat::PxeDir => return slug.to_owned(),
@@ -970,6 +971,14 @@ mod tests {
     #[test]
     fn published_artifact_name_appends_compression_suffix() {
         // Uncompressed: the plain format extension.
+        assert_eq!(
+            published_artifact_name("img_amd64_baremetal-image", OutputFormat::BaremetalImage, None),
+            "img_amd64_baremetal-image.cosi"
+        );
+        assert_eq!(
+            published_artifact_name("img_amd64_cosi", OutputFormat::Cosi, None),
+            "img_amd64_cosi.cosi"
+        );
         assert_eq!(
             published_artifact_name("img_amd64_vhd", OutputFormat::VhdFixed, None),
             "img_amd64_vhd.vhd"

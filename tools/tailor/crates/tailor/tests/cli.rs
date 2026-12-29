@@ -106,6 +106,31 @@ fn build_accepts_a_cell_slug_as_a_positional() {
 }
 
 #[test]
+fn baremetal_recipe_dry_run_uses_cosi_name_and_baremetal_format() {
+    for operation in ["customize", "convert"] {
+        let image = TempDir::new().unwrap();
+        fs::write(
+            image.path().join("image.yaml"),
+            format!(
+                "name: metal\noperation: {operation}\nmatrix:\n  arch: [amd64]\nbase: {{path: ./base.raw}}\noutputs:\n  - format: baremetal-image\nconfig: {{}}\n"
+            ),
+        )
+        .unwrap();
+
+        tailor()
+            .current_dir(image.path())
+            .args(["build", "--dry-run"])
+            .assert()
+            .success()
+            .stdout(
+                predicate::str::contains(format!("  {operation} \\\n"))
+                    .and(predicate::str::contains("metal_amd64_baremetal-image.cosi"))
+                    .and(predicate::str::contains("--output-image-format baremetal-image")),
+            );
+    }
+}
+
+#[test]
 fn build_rejects_an_unknown_positional_with_a_clear_error() {
     in_dir("workspace")
         .args(["build", "--dry-run", "not-a-real-slug"])
