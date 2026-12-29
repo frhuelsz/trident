@@ -5,10 +5,10 @@ Maintained by `factory-analyst`.
 
 ## Conventions
 
-- `.github/copilot-instructions.md` is the authoritative guide to this repository's conventions:
-  Rust nits (imports, visibility, error handling, logging, tests, serde types, Cargo hygiene),
-  the crate map, "where does this code go", layering rules, code reuse, review etiquette and pull
-  request descriptions. Read the sections relevant to your role before acting.
+- `.github/copilot-instructions.md` currently contains the Copilot PR review instructions
+  (review scope, priorities and feedback format); read it before reviewing. It does not contain a
+  repository conventions guide, crate map or PR-description section. Do not rely on headings that
+  are not present in the current file.
 - `AGENTS.md` files, where present in a directory, add local rules for that directory.
 
 ## Session limit
@@ -31,9 +31,16 @@ final_verification_until: 0.85  # re-verifying committed, reviewed work may stil
 | Targeted Tailor tests (task loop) | `cd tools/tailor && cargo +1.98.1 test --locked -p <crate> [--test <target>] [<name>]` |
 | Tailor lint (task loop) | `cd tools/tailor && cargo +1.98.1 fmt --all --check && cargo +1.98.1 clippy --workspace --all-targets --locked -- -D warnings` |
 
-`validate.sh` runs source-only validation that does not need virtual machine images. Tests that
-need images, hardware or the end-to-end environments cannot run in the factory; record the
-acceptance criteria that depend on them as `unverified (environment)` with what a human must run.
+`validate.sh` runs source-only validation that does not need virtual machine images. In a clean
+checkout, run `make .cargo/config` before Cargo validation; the Makefile defaults to generating a
+local Cargo config that selects the public registry instead of the configured feed. This is local
+preparation, not a tracked source change.
+
+Before Go validation in a clean checkout, run `cd tools && go generate pkg/harpoon/harpoon.go`.
+This generates ignored Harpoon protobuf sources required by Go package resolution; the validation
+script does not generate them. Tests that need images, hardware or the end-to-end environments
+cannot run in the factory; record the acceptance criteria that depend on them as
+`unverified (environment)` with what a human must run.
 On a standard hosted runner with a cold build cache, `validate.sh all` takes about 11 minutes;
 give it a timeout of at least 25 minutes and the integration run at least twice the baseline.
 The `all` group runs format, Rust, Go, then Tailor and stops on the first failure (`set -e`).
@@ -43,6 +50,9 @@ run the unreached client check separately:
 `cargo test --locked -p trident-client --all-features --no-fail-fast`.
 
 Baseline observations to recheck, not assumed current failures:
+- After generating Harpoon protobufs, Go validation failed on base `45a7bf3` with a Go vet `%w`
+  diagnostic at `tools/storm/servicing/tests/update.go:221`. Compare against the target base before
+  classifying this as a change regression; do not treat it as a pass.
 - Storage tests in `crates/trident/src/subsystems/storage/mod.rs` use a fixture disk path
   that may not exist on a runner. Missing it caused two tests to fail at base `8f3b28e`;
   compare the actual error and environment before classifying a failure.
@@ -63,8 +73,6 @@ mutated artifacts after the copy was removed.
 
 ## Rules
 
-- Follow the "Pull request descriptions" section of `.github/copilot-instructions.md` for the
-  final pull request.
 - Documentation under `docs/` is part of the contract; when behaviour changes, update the
   documentation in the same change.
 - Do not modify generated API schema or documentation files by hand; regenerate them with
