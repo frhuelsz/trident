@@ -37,6 +37,9 @@ On a standard hosted runner with a cold build cache, `validate.sh all` takes abo
 give it a timeout of at least 25 minutes and the integration run at least twice the baseline.
 The `all` group runs format, Rust, Go, then Tailor and stops on the first failure (`set -e`).
 If it fails, run each validation group it did not reach separately so all groups are covered.
+Run supplemental Cargo checks after the full validation process has exited rather than concurrently:
+the root and Tailor workspaces share Cargo's package cache, and concurrent runs can block waiting
+for its lock.
 Within Rust, `make test` also stops at the first failing command. If the workspace tests fail,
 run the unreached client check separately:
 `cargo test --locked -p trident-client --all-features --no-fail-fast`.
