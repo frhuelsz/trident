@@ -19,10 +19,7 @@ use trident_api::{
         MountOptions, MountPoint, Partition, PartitionSize, PartitionTableType, PartitionType,
         VerityCorruptionOption, VerityDevice,
     },
-    constants::{
-        internal_params::ENABLE_UKI_SUPPORT, EFI_DEFAULT_BIN_RELATIVE_PATH, ESP_EFI_DIRECTORY,
-        ROOT_MOUNT_POINT_PATH,
-    },
+    constants::{internal_params::ENABLE_UKI_SUPPORT, ROOT_MOUNT_POINT_PATH},
     error::{
         ExecutionEnvironmentMisconfigurationError, InitializationError, InternalError,
         InvalidInputError, ReportError, TridentError, TridentResultExt,
@@ -535,19 +532,10 @@ pub fn execute(
             "Failed to find ESP filesystem in Host Status, validation should have failed if this was the case",
         )))?;
 
-    // Ensure AZLA/AZLB esp scheme is present by copying boot files from fallback location if needed.
-    let azla_esp_path = esp_path.join(ESP_EFI_DIRECTORY).join("AZLA");
-    trace!("Checking for AZLA volume ESP path at {:?}", &azla_esp_path);
-    if !azla_esp_path.exists() {
-        trace!(
-            "AZLA volume ESP path {:?} does not exist, attempting to copy from fallback location",
-            azla_esp_path
-        );
-        let boot_esp_path = esp_path.join(EFI_DEFAULT_BIN_RELATIVE_PATH);
-        esp::replace_boot_files(&boot_esp_path, &azla_esp_path)
-            .structured(InvalidInputError::InvalidBootConfiguration)
-            .message("Failed to copy boot files to AZLA ESP path")?;
-    }
+    // Ensure the initial volume's boot files are present before saving Host Status.
+    esp::bootstrap_azla_from_fallback(esp_path)
+        .structured(InvalidInputError::InvalidBootConfiguration)
+        .message("Failed to bootstrap AZLA from fallback boot files")?;
 
     let datastore_path = host_status.spec.trident.datastore_path.clone();
 
@@ -601,8 +589,10 @@ fn find_history_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use osutils::lsblk::LsBlkOutput;
-    use tempfile::NamedTempFile;
+    use tempfile::{NamedTempFile, TempDir};
+    use trident_api::error::ErrorKind;
 
     // lsblk.json was adding a postCustomization step to the
     // usr-verity configuration in test-images
@@ -634,6 +624,85 @@ mod tests {
     // partuuids in prism_history.json and removing them from the
     // lsblk.json file.
     const LAZY_LSBLK: &str = include_str!("lazy_lsblk.json");
+
+    #[test]
+    fn test_execute_bootstraps_azla_before_persisting_host_status() {
+        let temp = TempDir::new().unwrap();
+        let esp_path = temp.path().join("esp");
+        let datastore_path = esp_path.join("datastore.sqlite");
+        let hs_path = temp.path().join("host-status.yaml");
+
+        let history: Vec<PrismHistoryEntry> = serde_json::from_str(PRISM_HISTORY).unwrap();
+        let lsblk_output: LsBlkOutput = serde_json::from_str(LSBLK).unwrap();
+        let mut host_status = generate_host_status(
+            &history,
+            lsblk_output.blockdevices,
+            &[],
+            &"/dev/sda".to_string(),
+        )
+        .unwrap();
+        host_status
+            .spec
+            .storage
+            .filesystems
+            .iter_mut()
+            .find(|fs| fs.is_esp)
+            .unwrap()
+            .mount_point
+            .as_mut()
+            .unwrap()
+            .path = esp_path.clone();
+        host_status.spec.trident.datastore_path = datastore_path.clone();
+        fs::write(&hs_path, serde_yaml::to_string(&host_status).unwrap()).unwrap();
+
+        // A missing fallback must not persist the status or publish a partial AZLA.
+        fs::create_dir_all(esp_path.join("EFI")).unwrap();
+        let error = execute(Some(&hs_path), &[], &String::new(), None).unwrap_err();
+        assert_eq!(
+            error.kind(),
+            &ErrorKind::InvalidInput(InvalidInputError::InvalidBootConfiguration)
+        );
+        let error_message = format!("{error:?}");
+        assert!(error_message.contains("Failed to bootstrap AZLA from fallback boot files"));
+        assert!(error_message.contains("Failed to read fallback boot directory"));
+        assert!(!datastore_path.exists());
+        assert!(!esp_path.join("EFI/AZLA").exists());
+
+        // Retrying replaces the stale staging directory and persists the status.
+        fs::create_dir_all(esp_path.join("EFI/BOOT")).unwrap();
+        fs::write(esp_path.join("EFI/BOOT/bootx64.efi"), b"fallback").unwrap();
+        execute(Some(&hs_path), &[], &String::new(), None).unwrap();
+        assert_eq!(
+            fs::read(esp_path.join("EFI/AZLA/bootx64.efi")).unwrap(),
+            b"fallback"
+        );
+        assert!(!esp_path.join("EFI/AZLA.bootstrap-tmp").exists());
+        let datastore = DataStore::open(&datastore_path).unwrap();
+        assert_eq!(
+            datastore.host_status().spec.trident.datastore_path,
+            datastore_path
+        );
+        assert_eq!(
+            datastore
+                .host_status()
+                .spec
+                .storage
+                .filesystems
+                .iter()
+                .find(|fs| fs.is_esp)
+                .unwrap()
+                .mount_point_path(),
+            Some(esp_path.as_path())
+        );
+
+        // Existing AZLA contents must not be overwritten on another run.
+        fs::write(esp_path.join("EFI/AZLA/bootx64.efi"), b"existing").unwrap();
+        execute(Some(&hs_path), &[], &String::new(), None).unwrap();
+        assert_eq!(
+            fs::read(esp_path.join("EFI/AZLA/bootx64.efi")).unwrap(),
+            b"existing"
+        );
+    }
 
     #[test]
     fn test_parse_prism_history() {
