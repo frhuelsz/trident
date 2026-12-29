@@ -39,8 +39,10 @@ give it a timeout of at least 25 minutes and the integration run at least twice 
 The `all` group runs format, Rust, Go, then Tailor and stops on the first failure (`set -e`).
 If it fails, run each validation group it did not reach separately so all groups are covered.
 Within Rust, `make test` also stops at the first failing command. If the workspace tests fail,
-run the unreached client check separately:
-`cargo test --locked -p trident-client --all-features --no-fail-fast`.
+run the unreached client check separately only when `trident-client` is in the current workspace:
+`cargo test --locked -p trident-client --all-features --no-fail-fast`. If Cargo reports that the
+package is outside the workspace, record it as not applicable on that revision rather than
+retrying it.
 
 Baseline observations to recheck, not assumed current failures:
 - Storage tests in `crates/trident/src/subsystems/storage/mod.rs` use a fixture disk path
@@ -50,16 +52,21 @@ Baseline observations to recheck, not assumed current failures:
   in `tools/storm/e2e/scenario/uefi_fallback.go` differed from
   `tests/e2e_tests/helpers/uefi_fallback_validation_script.txt`. This was a source/test
   failure, not an environment limitation; recheck it on each baseline.
+- If `python3 .github/skills/factory-tests/select.py check` reports catalog paths with no tracked
+  matches, selection may still work for existing source paths. Recheck on each base, report
+  `check` failures, and use the selector's actual output rather than treating a catalog-check
+  failure as proof that selection is unusable.
 Do not skip these tests; compare baseline and change results.
 
-Tailor (`tools/tailor/`) is a separate Cargo workspace with its own pinned toolchain
+When `tools/tailor/` exists, it is a separate Cargo workspace with its own pinned toolchain
 (`tools/tailor/rust-toolchain.toml`); root-workspace Cargo commands and `make check` do not cover
 it. A coder or reviewer changing Tailor runs the Tailor lint row above, not only its tests:
 `validate.sh tailor` fails on any fmt or clippy finding. Its CLI integration tests live in
 `tools/tailor/crates/tailor/tests/` and its dry-runs need no container daemon. The workspace
 reports four ignored live-network tests; a pass does not mean they ran. When probing mutations in
 a copy of the workspace, also give the copy its own `CARGO_TARGET_DIR`: a shared target kept
-mutated artifacts after the copy was removed.
+mutated artifacts after the copy was removed. If `tools/tailor/` is absent on the current
+revision, `validate.sh tailor` reports not applicable; do not try Tailor-specific commands.
 
 ## Rules
 
