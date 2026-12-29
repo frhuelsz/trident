@@ -3,7 +3,7 @@
 
 //! User management — create/update users, passwords, SSH keys, groups.
 
-use std::{fs, io::Write, os::unix::fs::PermissionsExt, path::Path, process::Command};
+use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 
 use anyhow::{bail, Context, Error};
 use log::{debug, info};
@@ -164,37 +164,20 @@ fn validate_shadow_value(value: &str) -> Result<(), Error> {
 }
 
 fn hash_password(plaintext: &str) -> Result<String, Error> {
-    // Use Dependency::Openssl to resolve the binary path for consistent
-    // detection, but use std::process::Command for stdin piping which
-    // the Dependency Command wrapper doesn't yet support.
-    let openssl_path = Dependency::Openssl
-        .path()
-        .context("openssl is required for password hashing")?;
+    let output = Dependency::Openssl
+        .cmd()
+        .with_arg("passwd")
+        .with_arg("-6")
+        .with_arg("-stdin")
+        .with_stdin(plaintext.as_bytes().to_vec())
+        .raw_output_and_check()
+        .context("openssl passwd failed")?;
 
-    let mut child = Command::new(openssl_path)
-        .args(["passwd", "-6", "-stdin"])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .context("Failed to start openssl passwd")?;
+    decode_password_hash(output.stdout)
+}
 
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(plaintext.as_bytes())
-            .context("Failed to write password to openssl stdin")?;
-    }
-
-    let output = child
-        .wait_with_output()
-        .context("Failed to wait for openssl passwd")?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        bail!("openssl passwd failed: {stderr}");
-    }
-
-    Ok(String::from_utf8(output.stdout)
+fn decode_password_hash(stdout: Vec<u8>) -> Result<String, Error> {
+    Ok(String::from_utf8(stdout)
         .context("openssl passwd produced non-UTF-8 output")?
         .trim()
         .to_string())
@@ -266,38 +249,13 @@ fn update_user_password(ctx: &OsModifierContext, username: &str, hash: &str) -> 
 /// Set password on a newly created user via chpasswd -e (stdin), avoiding
 /// leaking the hash through /proc/cmdline.
 fn set_password_via_chpasswd(username: &str, hash: &str) -> Result<(), Error> {
-    // Use Dependency::Chpasswd to resolve the binary path for consistent
-    // detection, but use std::process::Command for stdin piping which
-    // the Dependency Command wrapper doesn't yet support.
-    let chpasswd_path = Dependency::Chpasswd
-        .path()
-        .context("chpasswd is required for setting user passwords")?;
-
     debug!("Setting password for new user '{username}' via chpasswd");
-    let input = format!("{username}:{hash}\n");
-
-    let mut child = Command::new(chpasswd_path)
-        .arg("-e")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .context("Failed to start chpasswd")?;
-
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(input.as_bytes())
-            .context("Failed to write to chpasswd stdin")?;
-    }
-
-    let output = child
-        .wait_with_output()
-        .context("Failed to wait for chpasswd")?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        bail!("chpasswd failed for '{username}': {stderr}");
-    }
+    Dependency::Chpasswd
+        .cmd()
+        .with_arg("-e")
+        .with_stdin(format!("{username}:{hash}\n").into_bytes())
+        .run_and_check()
+        .with_context(|| format!("chpasswd failed for '{username}'"))?;
     Ok(())
 }
 
@@ -643,4 +601,42 @@ fn atomic_write_file(path: &std::path::Path, content: &str) -> Result<(), Error>
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{decode_password_hash, hash_password};
+
+    #[test]
+    fn hash_password_passes_non_ascii_utf8_to_openssl() {
+        let plaintext = "pässwörd";
+        assert_eq!(plaintext.as_bytes(), b"p\xc3\xa4ssw\xc3\xb6rd",);
+        let hash = hash_password(plaintext).expect("hash password");
+        let mut fields = hash.split('$');
+        assert_eq!(fields.next(), Some(""));
+        assert_eq!(fields.next(), Some("6"));
+        let salt = fields.next().expect("SHA-512 salt");
+
+        // Independently pass the same UTF-8 string as an argument with the
+        // generated salt and compare the resulting hash.
+        let expected = std::process::Command::new("openssl")
+            .args(["passwd", "-6", "-salt", salt, plaintext])
+            .output()
+            .expect("run openssl");
+        assert!(expected.status.success());
+        assert_eq!(hash, String::from_utf8(expected.stdout).unwrap().trim());
+    }
+
+    #[test]
+    fn password_hash_output_is_strict_utf8_and_trimmed() {
+        assert_eq!(
+            decode_password_hash(" \t$6$salt$häshed\n".as_bytes().to_vec()).unwrap(),
+            "$6$salt$häshed"
+        );
+        let error = decode_password_hash(vec![0xff]).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "openssl passwd produced non-UTF-8 output"
+        );
+    }
 }
