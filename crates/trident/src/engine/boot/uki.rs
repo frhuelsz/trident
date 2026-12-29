@@ -30,6 +30,9 @@ const UKI_FILENAME_PREFIX: &str = "vmlinuz-";
 /// Marker in UKI filenames that identifies a staged (not yet finalized) UKI.
 const UKI_STAGED_MARKER: &str = "staged";
 
+/// Suffix for credential files associated with a UKI.
+const UKI_CREDENTIAL_FILE_SUFFIX: &str = ".cred";
+
 /// Temporary name for the UKI file before renaming.
 pub const TMP_UKI_NAME: &str = "vmlinuz-0.efi.staged";
 pub const UKI_DIRECTORY: &str = formatcp!("{ESP_EFI_DIRECTORY}/Linux");
@@ -103,14 +106,15 @@ pub fn stage_uki_on_esp(
     debug!("Staging UKI file at '{}'", dest_path.display());
     fs::copy(&ukis[0], dest_path).context("Failed to copy UKI to the ESP")?;
 
-    // Check if there is an addon directory associated with the UKI and copy it
-    // if it exists. It should be named `<UKI_filename>.extra.d/`
+    // Check if there is an extra.d directory associated with the UKI and copy
+    // its addon and credential files if it exists. It should be named
+    // `<UKI_filename>.extra.d/`.
     let addon_dir = uki::uki_addon_dir(&ukis[0]);
 
     if !addon_dir.exists() {
-        // No addon directory, so we're done.
+        // No extra.d directory, so we're done.
         trace!(
-            "No addon directory found at '{}', skipping addon staging",
+            "No UKI extra.d directory found at '{}', skipping extra.d file staging",
             addon_dir.display()
         );
         return Ok(());
@@ -119,63 +123,63 @@ pub fn stage_uki_on_esp(
     ensure!(
         addon_dir.is_dir(),
         format!(
-            "Expected addon directory '{}' to be a directory",
+            "Expected UKI extra.d path '{}' to be a directory",
             addon_dir.display()
         )
     );
 
     let dest_addon_dir = staging_uki_path.join(TMP_UKI_ADDON_DIR_NAME);
     debug!(
-        "Found UKI addon directory at '{}', staging to '{}'",
+        "Found UKI extra.d directory at '{}', staging files to '{}'",
         addon_dir.display(),
         dest_addon_dir.display()
     );
 
-    // As a sanity check, cleanup the addon staging dir if it already exists
+    // As a sanity check, cleanup the extra.d staging dir if it already exists
     // from a previous failed staging attempt, to avoid accidentally copying
-    // files from a previous addon staging.
+    // files from a previous staging attempt.
     if dest_addon_dir.exists() {
         fs::remove_dir_all(&dest_addon_dir)
-            .context("Failed to clean up existing staged addon directory")?;
+            .context("Failed to clean up existing staged extra.d directory")?;
     }
 
     // Now create it in a clean state.
-    fs::create_dir_all(&dest_addon_dir).context("Failed to create destination addon directory")?;
+    fs::create_dir_all(&dest_addon_dir)
+        .context("Failed to create destination extra.d directory")?;
 
-    // Copy all files from the source addon directory to the destination addon
-    // directory. We expect these to be files with names ending in `.addon.efi`.
-    for entry in fs::read_dir(&addon_dir).context("Failed to read addon directory")? {
-        let entry = entry.context("Failed to read entry in addon directory")?;
+    // Copy addon and credential files from the source extra.d directory to
+    // the destination directory.
+    for entry in fs::read_dir(&addon_dir).context("Failed to read UKI extra.d directory")? {
+        let entry = entry.context("Failed to read entry in UKI extra.d directory")?;
         let path = entry.path();
         if !path.is_file() {
             trace!(
-                "Ignoring non-file entry '{}' in addon directory",
+                "Ignoring non-file entry '{}' in UKI extra.d directory",
                 path.display()
             );
             continue;
         }
 
-        if !path
-            .as_os_str()
-            .as_encoded_bytes()
-            .ends_with(UKI_ADDON_FILE_SUFFIX.as_bytes())
+        let filename = path.as_os_str().as_encoded_bytes();
+        if !filename.ends_with(UKI_ADDON_FILE_SUFFIX.as_bytes())
+            && !filename.ends_with(UKI_CREDENTIAL_FILE_SUFFIX.as_bytes())
         {
             trace!(
-                "Ignoring file '{}' in addon directory that does not end with expected suffix '{UKI_ADDON_FILE_SUFFIX}'",
+                "Ignoring file '{}' in UKI extra.d directory; expected suffix '{UKI_ADDON_FILE_SUFFIX}' or '{UKI_CREDENTIAL_FILE_SUFFIX}'",
                 path.display(),
             );
             continue;
         }
 
         let dest_addon_file =
-            dest_addon_dir.join(path.file_name().context("Failed to get addon file name")?);
+            dest_addon_dir.join(path.file_name().context("Failed to get file name")?);
 
         debug!(
-            "Staging UKI addon file from '{}' to '{}'",
+            "Staging UKI extra.d file from '{}' to '{}'",
             path.display(),
             dest_addon_file.display()
         );
-        fs::copy(&path, &dest_addon_file).context("Failed to copy addon file")?;
+        fs::copy(&path, &dest_addon_file).context("Failed to copy UKI extra.d file")?;
     }
 
     Ok(())
@@ -819,9 +823,9 @@ mod tests {
         .unwrap_err();
     }
 
-    /// Validates that `stage_uki_on_esp` copies both the UKI file and its
-    /// associated addon directory. Only files ending in `.addon.efi` are
-    /// copied; other files in the addon directory are ignored.
+    /// Validates that `stage_uki_on_esp` copies the UKI file and its associated
+    /// addon and credential files. Other files in the extra.d directory are
+    /// ignored.
     #[test]
     fn test_copy_uki_to_esp_with_addon() {
         // Create source EFI/Linux directory and a dummy UKI file
@@ -831,15 +835,17 @@ mod tests {
         let mock_uki_file = src_uki_dir.join("dummy-uki.efi");
         fs::write(&mock_uki_file, b"uki-content").unwrap();
 
-        // Create an addon directory with addon files
+        // Create an extra.d directory with addon and credential files
         let addon_dir = uki::uki_addon_dir(&mock_uki_file);
         fs::create_dir_all(&addon_dir).unwrap();
         fs::write(addon_dir.join("addon1.addon.efi"), b"addon1").unwrap();
         fs::write(addon_dir.join("addon2.addon.efi"), b"addon2").unwrap();
-        // Files without the .addon.efi suffix should be ignored
+        fs::write(addon_dir.join("credentials.cred"), b"credentials").unwrap();
+        // Other files should be ignored
         fs::write(addon_dir.join("not-an-addon.txt"), b"ignored").unwrap();
         fs::write(addon_dir.join("sneaky.efi"), b"ignored").unwrap();
         fs::write(addon_dir.join("README"), b"ignored").unwrap();
+        fs::create_dir_all(addon_dir.join("directory.addon.efi")).unwrap();
 
         let mount_point = tempdir().unwrap();
         prepare_esp_for_uki(mount_point.path(), Path::new(DEFAULT_ESP_MOUNT_POINT_PATH)).unwrap();
@@ -858,7 +864,7 @@ mod tests {
             .join(TMP_UKI_NAME);
         assert_eq!(fs::read(&dest_uki_file).unwrap(), b"uki-content");
 
-        // Check that the addon files were copied to the correct destination
+        // Check that the addon and credential files were copied to the correct destination
         let dest_addon_dir = join_relative(mount_point.path(), DEFAULT_ESP_MOUNT_POINT_PATH)
             .join(UKI_DIRECTORY)
             .join(TMP_UKI_ADDON_DIR_NAME);
@@ -870,11 +876,16 @@ mod tests {
             fs::read(dest_addon_dir.join("addon2.addon.efi")).unwrap(),
             b"addon2"
         );
+        assert_eq!(
+            fs::read(dest_addon_dir.join("credentials.cred")).unwrap(),
+            b"credentials"
+        );
 
-        // Verify files without the .addon.efi suffix were NOT copied
+        // Verify unrelated files and directories were NOT copied
         assert!(!dest_addon_dir.join("not-an-addon.txt").exists());
         assert!(!dest_addon_dir.join("sneaky.efi").exists());
         assert!(!dest_addon_dir.join("README").exists());
+        assert!(!dest_addon_dir.join("directory.addon.efi").exists());
     }
 
     /// Validates that `prepare_esp_for_uki` creates the required ESP
