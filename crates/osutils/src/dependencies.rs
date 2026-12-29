@@ -1,10 +1,10 @@
 use std::{
     borrow::Cow,
     ffi::{OsStr, OsString},
-    io,
+    io::{self, Write},
     os::unix::process::ExitStatusExt,
     path::PathBuf,
-    process::{Command as StdCommand, Output},
+    process::{Command as StdCommand, Output, Stdio},
 };
 
 use log::trace;
@@ -155,6 +155,8 @@ pub enum Dependency {
     #[cfg(test)]
     Echo,
     #[cfg(test)]
+    Cat,
+    #[cfg(test)]
     False,
 }
 
@@ -207,6 +209,7 @@ impl Dependency {
             dependency: *self,
             args: vec![],
             envs: vec![],
+            stdin: None,
         }
     }
 }
@@ -215,6 +218,7 @@ pub struct Command {
     dependency: Dependency,
     args: Vec<OsString>,
     envs: Vec<(OsString, OsString)>,
+    stdin: Option<Vec<u8>>,
 }
 
 impl Command {
@@ -225,6 +229,22 @@ impl Command {
 
     pub fn with_arg<S: AsRef<OsStr>>(mut self, arg: S) -> Self {
         self.arg(arg);
+        self
+    }
+
+    /// Sets the data to write to the command's standard input.
+    ///
+    /// Replaces any stdin data previously set on this command.
+    pub fn stdin(&mut self, data: impl Into<Vec<u8>>) -> &mut Self {
+        self.stdin = Some(data.into());
+        self
+    }
+
+    /// Sets the data to write to the command's standard input.
+    ///
+    /// Replaces any stdin data previously set on this command.
+    pub fn with_stdin(mut self, data: impl Into<Vec<u8>>) -> Self {
+        self.stdin(data);
         self
     }
 
@@ -275,7 +295,7 @@ impl Command {
     }
 
     fn render_command(&self) -> String {
-        if self.args.is_empty() {
+        let command = if self.args.is_empty() {
             self.dependency.to_string()
         } else {
             format!(
@@ -292,6 +312,11 @@ impl Command {
                     .collect::<Vec<_>>()
                     .join(" "),
             )
+        };
+        if self.stdin.is_some() {
+            format!("{command} (with stdin)")
+        } else {
+            command
         }
     }
 
@@ -301,12 +326,51 @@ impl Command {
         cmd.envs(self.envs.clone());
         let rendered_command = self.render_command();
         trace!("Executing '{rendered_command}'");
-        let output = cmd
-            .output()
-            .map_err(|inner| DependencyError::CouldNotExecute {
-                dependency: self.dependency,
-                inner,
-            })?;
+        let output = if let Some(stdin_data) = &self.stdin {
+            cmd.stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            let mut child = cmd
+                .spawn()
+                .map_err(|inner| DependencyError::CouldNotExecute {
+                    dependency: self.dependency,
+                    inner,
+                })?;
+            let child_stdin = child.stdin.take().expect("stdin was configured as piped");
+            let stdin_data = stdin_data.clone();
+            let writer = std::thread::spawn(move || {
+                let mut child_stdin = child_stdin;
+                child_stdin.write_all(&stdin_data)
+            });
+            let output =
+                child
+                    .wait_with_output()
+                    .map_err(|inner| DependencyError::CouldNotExecute {
+                        dependency: self.dependency,
+                        inner,
+                    })?;
+            let write_result = writer
+                .join()
+                .map_err(|_| DependencyError::CouldNotExecute {
+                    dependency: self.dependency,
+                    inner: io::Error::other("stdin writer thread panicked"),
+                })?;
+            if let Err(inner) = write_result {
+                if inner.kind() != io::ErrorKind::BrokenPipe {
+                    return Err(Box::new(DependencyError::CouldNotExecute {
+                        dependency: self.dependency,
+                        inner,
+                    }));
+                }
+            }
+            output
+        } else {
+            cmd.output()
+                .map_err(|inner| DependencyError::CouldNotExecute {
+                    dependency: self.dependency,
+                    inner,
+                })?
+        };
         let output = CommandOutput {
             rendered_command: rendered_command.clone(),
             dependency: self.dependency,
@@ -423,6 +487,17 @@ impl CommandOutput {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{sync::mpsc, thread, time::Duration};
+
+    fn complete_within<T: Send + 'static>(operation: impl FnOnce() -> T + Send + 'static) -> T {
+        let (sender, receiver) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = sender.send(operation());
+        });
+        receiver
+            .recv_timeout(Duration::from_secs(10))
+            .expect("command did not complete within 10 seconds")
+    }
 
     #[test]
     fn test_command() {
@@ -499,5 +574,148 @@ mod tests {
             DependencyError::ExecutionFailed { .. }
         ));
         assert_eq!(output.explain_exit(), "exited with status: 1");
+    }
+
+    #[test]
+    fn test_stdin_methods() {
+        let mut run_command = Dependency::Cat.cmd();
+        run_command.stdin(b"run stdin".to_vec());
+        run_command.run_and_check().unwrap();
+
+        assert_eq!(
+            Dependency::Cat
+                .cmd()
+                .with_stdin(b"output stdin".to_vec())
+                .output_and_check()
+                .unwrap(),
+            "output stdin"
+        );
+        assert_eq!(
+            Dependency::Cat
+                .cmd()
+                .with_stdin(b"raw stdin".to_vec())
+                .raw_output_and_check()
+                .unwrap()
+                .stdout,
+            b"raw stdin"
+        );
+        let output = Dependency::Cat
+            .cmd()
+            .with_stdin(b"unchecked stdin".to_vec())
+            .output()
+            .unwrap();
+        assert!(output.success());
+        assert_eq!(output.output(), "unchecked stdin");
+    }
+
+    #[test]
+    fn test_stdin_empty_and_replacement() {
+        assert_eq!(
+            Dependency::Cat
+                .cmd()
+                .with_stdin(Vec::new())
+                .output_and_check()
+                .unwrap(),
+            ""
+        );
+
+        let mut command = Dependency::Cat.cmd();
+        command.stdin(b"first".to_vec()).stdin(b"second".to_vec());
+        assert_eq!(command.output_and_check().unwrap(), "second");
+        assert_eq!(
+            Dependency::Cat
+                .cmd()
+                .with_stdin(b"first".to_vec())
+                .with_stdin(b"second".to_vec())
+                .output_and_check()
+                .unwrap(),
+            "second"
+        );
+    }
+
+    #[test]
+    fn test_stdin_failure_uses_exit_status() {
+        let output = Dependency::False
+            .cmd()
+            .with_stdin(b"payload".to_vec())
+            .output()
+            .unwrap();
+        assert!(!output.success());
+        assert!(matches!(
+            *output.check().unwrap_err(),
+            DependencyError::ExecutionFailed { .. }
+        ));
+        assert!(matches!(
+            *Dependency::False
+                .cmd()
+                .with_stdin(b"payload".to_vec())
+                .run_and_check()
+                .unwrap_err(),
+            DependencyError::ExecutionFailed { .. }
+        ));
+    }
+
+    #[test]
+    fn test_stdin_rendering_does_not_expose_payload() {
+        let secret = "unique-stdin-secret-271";
+        let without_args = Dependency::Cat.cmd().with_stdin(secret).render_command();
+        assert_eq!(without_args, "cat (with stdin)");
+        assert!(!without_args.contains(secret));
+
+        let mut with_args_command = Dependency::Echo.cmd();
+        with_args_command.arg("-n").stdin(secret);
+        let with_args = with_args_command.render_command();
+        assert_eq!(with_args, "echo -n (with stdin)");
+        assert!(!with_args.contains(secret));
+        assert_eq!(Dependency::Cat.cmd().render_command(), "cat");
+    }
+
+    #[test]
+    fn test_stdin_does_not_deadlock_under_stdout_pressure() {
+        let input = vec![b'x'; 1024 * 1024];
+        let output = complete_within(move || {
+            Dependency::Cat
+                .cmd()
+                .with_stdin(input)
+                .raw_output_and_check()
+        })
+        .unwrap();
+        assert_eq!(output.stdout.len(), 1024 * 1024);
+        assert!(output.stderr.is_empty());
+    }
+
+    #[test]
+    fn test_stdin_does_not_deadlock_under_stderr_pressure() {
+        let input = vec![b'x'; 1024 * 1024];
+        let output = complete_within(move || {
+            let mut command = Dependency::Dd.cmd();
+            command.args(["of=/dev/stderr", "status=none"]).stdin(input);
+            command.raw_output_and_check()
+        })
+        .unwrap();
+        assert!(output.stdout.is_empty());
+        assert_eq!(output.stderr.len(), 1024 * 1024);
+    }
+
+    #[test]
+    fn test_stdin_broken_pipe_does_not_override_exit_status() {
+        let input = vec![b'x'; 1024 * 1024];
+        let result =
+            complete_within(move || Dependency::False.cmd().with_stdin(input).run_and_check());
+        assert!(matches!(
+            *result.unwrap_err(),
+            DependencyError::ExecutionFailed { .. }
+        ));
+    }
+
+    #[test]
+    fn test_stdin_broken_pipe_does_not_override_success_status() {
+        let input = vec![b'x'; 1024 * 1024];
+        let result = complete_within(move || {
+            let mut command = Dependency::Echo.cmd();
+            command.arg("-n").stdin(input);
+            command.run_and_check()
+        });
+        assert!(result.is_ok());
     }
 }
