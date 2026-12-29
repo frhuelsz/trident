@@ -35,17 +35,26 @@ give it a timeout of at least 25 minutes and the integration run at least twice 
 The `all` group runs format, Rust, Go, then Tailor and stops on the first failure (`set -e`).
 If it fails, run each validation group it did not reach separately so all groups are covered.
 Within Rust, `make test` also stops at the first failing command. If the workspace tests fail,
-run the unreached client check separately:
-`cargo test --locked -p trident-client --all-features --no-fail-fast`.
+the `cargo test --all --no-fail-fast` command already attempts all workspace packages. Before
+running any additional package-specific follow-up, confirm that the named package is declared in
+the current workspace (`cargo metadata --no-deps --format-version 1`); do not run the stale
+`trident-client` follow-up unless that package is actually present.
+
+Job state belongs under `.factory-work/` and must never be committed. The current `.gitignore`
+has `.factory-work/` concatenated to the preceding `/tools/virt-deploy-metadata.json` pattern,
+so it does not ignore job state. Until that ignore rule is corrected outside the analyst's allowed
+files, add `.factory-work/` to the local `.git/info/exclude` and verify the working tree does not
+show job files as untracked. Never stage job state, even if it is not ignored.
 
 Baseline observations to recheck, not assumed current failures:
 - Storage tests in `crates/trident/src/subsystems/storage/mod.rs` use a fixture disk path
   that may not exist on a runner. Missing it caused two tests to fail at base `8f3b28e`;
   compare the actual error and environment before classifying a failure.
-- At the same base, `TestUefiFallbackScriptMatchesLegacy` failed because the embedded script
-  in `tools/storm/e2e/scenario/uefi_fallback.go` differed from
-  `tests/e2e_tests/helpers/uefi_fallback_validation_script.txt`. This was a source/test
-  failure, not an environment limitation; recheck it on each baseline.
+- A prior validation reported `TestUefiFallbackScriptMatchesLegacy` failing because the
+  embedded script in `tools/storm/e2e/scenario/uefi_fallback.go` differed from
+  `tests/e2e_tests/helpers/uefi_fallback_validation_script.txt`. Verify that the test and both
+  files exist in the current checkout before treating this as a current check; if absent, record
+  the check as unavailable rather than claiming it passed or failed.
 Do not skip these tests; compare baseline and change results.
 
 ## Rules
