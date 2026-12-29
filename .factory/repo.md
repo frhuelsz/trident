@@ -41,6 +41,19 @@ Baseline observations to recheck, not assumed current failures:
   failure, not an environment limitation; recheck it on each baseline.
 Do not skip these tests; compare baseline and change results.
 
+### Tailor
+
+- Tailor is a separate Cargo workspace. For targeted work run
+  `cd tools/tailor && cargo test -p tailor-core` or
+  `cd tools/tailor && cargo test -p tailor --test cli --test signing --test skip`.
+  The full Tailor validation group copies the workspace to a scratch directory to isolate Cargo
+  configuration; see `scripts/cloud-agent/validate.sh`.
+- The dry-run CLI tests in `tools/tailor/crates/tailor/tests/cli.rs` include synthetic temporary
+  workspaces and need neither a container daemon nor network access. For scheduling changes,
+  assert the ordered cell slugs, including mixed input/`dependsOn` edges and overlaps; use
+  `skip.rs` and `signing.rs` for skip and signing coverage. Core selection tests alone do not
+  prove CLI propagation.
+
 ## Rules
 
 - Follow the "Pull request descriptions" section of `.github/copilot-instructions.md` for the
