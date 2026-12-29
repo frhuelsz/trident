@@ -54,12 +54,14 @@ impl HostConfigBlockDevice {
     pub(super) fn basic_check(&self) -> Result<(), Error> {
         match self {
             Self::Disk(disk) => {
-                ensure!(
-                    disk.device.is_absolute(),
-                    HostConfigurationStaticValidationError::PathNotAbsolute {
-                        path: disk.device.to_string_lossy().to_string(),
-                    }
-                );
+                if disk.selector.is_none() {
+                    ensure!(
+                        disk.device.is_absolute(),
+                        HostConfigurationStaticValidationError::PathNotAbsolute {
+                            path: disk.device.to_string_lossy().to_string(),
+                        }
+                    );
+                }
             }
             Self::Partition(Partition {
                 size: PartitionSize::Fixed(size),
@@ -305,7 +307,12 @@ impl BlkDevKind {
             Self::Disk => Some(vec![(
                 "device",
                 Box::new(|blkdev: &HostConfigBlockDevice| {
-                    Ok(Some(blkdev.unwrap_disk()?.device.as_os_str().as_bytes()))
+                    let disk = blkdev.unwrap_disk()?;
+                    if disk.selector.is_some() {
+                        Ok(None)
+                    } else {
+                        Ok(Some(disk.device.as_os_str().as_bytes()))
+                    }
                 }),
             )]),
             Self::Partition => Some(vec![(

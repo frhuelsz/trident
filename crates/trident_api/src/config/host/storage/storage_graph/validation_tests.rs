@@ -19,9 +19,9 @@ use super::{
 
 use crate::{
     config::{
-        AbVolumePair, AdoptedPartition, Disk, EncryptedVolume, FileSystem, FileSystemSource,
-        MountOptions, MountPoint, NewFileSystemType, Partition, PartitionSize, PartitionTableType,
-        PartitionType, RaidLevel, SoftwareRaidArray,
+        AbVolumePair, AdoptedPartition, Disk, DiskSelectionStrategy, DiskSelector, EncryptedVolume,
+        FileSystem, FileSystemSource, MountOptions, MountPoint, NewFileSystemType, Partition,
+        PartitionSize, PartitionTableType, PartitionType, RaidLevel, SoftwareRaidArray, Storage,
     },
     constants::{DEFAULT_ESP_MOUNT_POINT_PATH, ROOT_MOUNT_POINT_PATH},
     storage_graph::{rules::expected_partition_type, types::BlkDevKind},
@@ -681,6 +681,56 @@ fn test_unique_field_constraint_error() {
             field_name: "device".into(),
             value: "/dev/sda".into()
         }
+    );
+}
+
+#[test]
+fn test_selector_disks_build_graph_without_device_paths() {
+    let make_disk = |disk_id: &str, partition_id: &str| Disk {
+        id: disk_id.into(),
+        selector: Some(DiskSelector {
+            strategy: DiskSelectionStrategy::SmallestFit,
+        }),
+        partitions: vec![Partition {
+            id: partition_id.into(),
+            ..generic_partition()
+        }],
+        ..Default::default()
+    };
+    let storage = Storage {
+        disks: vec![
+            make_disk("disk1", "partition1"),
+            make_disk("disk2", "partition2"),
+        ],
+        ..Default::default()
+    };
+
+    storage.build_graph().unwrap();
+}
+
+#[test]
+fn test_device_disk_requires_absolute_path() {
+    let storage = Storage {
+        disks: vec![Disk {
+            id: "disk-relative".into(),
+            device: "relative/path".into(),
+            selector: None,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+
+    let error = storage.build_graph().unwrap_err();
+    assert!(
+        matches!(
+            error,
+            StorageGraphBuildError::BasicCheckFailed {
+                ref node_id,
+                ref body,
+                ..
+            } if node_id == "disk-relative" && body.contains("relative/path")
+        ),
+        "got {error:?}"
     );
 }
 

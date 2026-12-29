@@ -173,7 +173,25 @@ impl Storage {
         &self,
         require_root_mount_point: bool,
     ) -> Result<StorageGraph, HostConfigurationStaticValidationError> {
-        // Check basic constraints
+        // Check disk targets before any other storage validation so target
+        // errors are reported consistently, independent of graph validity.
+        for disk in &self.disks {
+            let has_device = !disk.device.as_os_str().is_empty();
+            let has_selector = disk.selector.is_some();
+            if has_device == has_selector {
+                return Err(HostConfigurationStaticValidationError::InvalidDiskTarget {
+                    disk_id: disk.id.clone(),
+                });
+            }
+
+            if has_selector && !disk.adopted_partitions.is_empty() {
+                return Err(
+                    HostConfigurationStaticValidationError::SelectorWithAdoptedPartitions {
+                        disk_id: disk.id.clone(),
+                    },
+                );
+            }
+        }
 
         if let Some(encryption) = &self.encryption {
             encryption.validate()?;
@@ -549,7 +567,7 @@ mod tests {
 
     use self::{
         abupdate::AbVolumePair,
-        disks::PartitionTableType,
+        disks::{DiskSelectionStrategy, DiskSelector, PartitionTableType},
         encryption::EncryptedVolume,
         filesystem::{FileSystemSource, MountOptions, MountPoint},
         filesystem_types::NewFileSystemType,
@@ -747,6 +765,80 @@ mod tests {
             }),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn test_validate_disk_without_target_precedes_other_storage_errors() {
+        let storage = Storage {
+            disks: vec![Disk {
+                id: "disk-no-target".into(),
+                ..Default::default()
+            }],
+            encryption: Some(Encryption {
+                recovery_key_url: Some(Url::parse("https://example.com/key").unwrap()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+
+        assert_eq!(
+            storage.validate(false).unwrap_err(),
+            HostConfigurationStaticValidationError::InvalidDiskTarget {
+                disk_id: "disk-no-target".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn test_validate_disk_with_both_targets() {
+        let storage = Storage {
+            disks: vec![Disk {
+                id: "disk-both-targets".into(),
+                device: "/dev/sda".into(),
+                selector: Some(DiskSelector {
+                    strategy: DiskSelectionStrategy::SmallestFit,
+                }),
+                ..Default::default()
+            }],
+            encryption: Some(Encryption {
+                recovery_key_url: Some(Url::parse("https://example.com/key").unwrap()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+
+        assert_eq!(
+            storage.validate(false).unwrap_err(),
+            HostConfigurationStaticValidationError::InvalidDiskTarget {
+                disk_id: "disk-both-targets".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn test_validate_selector_with_adopted_partitions_precedes_graph_validation() {
+        let storage = Storage {
+            disks: vec![Disk {
+                id: "disk-selector-adopted".into(),
+                selector: Some(DiskSelector {
+                    strategy: DiskSelectionStrategy::SmallestFit,
+                }),
+                adopted_partitions: vec![AdoptedPartition {
+                    id: "adopted".into(),
+                    match_label: Some("label".into()),
+                    match_uuid: Some(uuid::Uuid::nil()),
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        assert_eq!(
+            storage.validate(false).unwrap_err(),
+            HostConfigurationStaticValidationError::SelectorWithAdoptedPartitions {
+                disk_id: "disk-selector-adopted".into(),
+            }
+        );
     }
 
     fn get_verity_storage() -> Storage {
