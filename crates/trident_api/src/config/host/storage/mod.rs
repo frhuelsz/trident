@@ -173,6 +173,24 @@ impl Storage {
         &self,
         require_root_mount_point: bool,
     ) -> Result<StorageGraph, HostConfigurationStaticValidationError> {
+        // Validate disk targets before encryption or graph validation.
+        for disk in &self.disks {
+            let has_device = !disk.device.as_os_str().is_empty();
+            let has_selector = disk.selector.is_some();
+            if has_device == has_selector {
+                return Err(HostConfigurationStaticValidationError::InvalidDiskTarget {
+                    disk_id: disk.id.to_string(),
+                });
+            }
+            if has_selector && !disk.adopted_partitions.is_empty() {
+                return Err(
+                    HostConfigurationStaticValidationError::SelectorWithAdoptedPartitions {
+                        disk_id: disk.id.to_string(),
+                    },
+                );
+            }
+        }
+
         // Check basic constraints
 
         if let Some(encryption) = &self.encryption {
@@ -549,7 +567,7 @@ mod tests {
 
     use self::{
         abupdate::AbVolumePair,
-        disks::PartitionTableType,
+        disks::{DiskSelector, PartitionTableType},
         encryption::EncryptedVolume,
         filesystem::{FileSystemSource, MountOptions, MountPoint},
         filesystem_types::NewFileSystemType,
@@ -1031,6 +1049,101 @@ mod tests {
     #[test]
     fn test_validate2() {
         Storage::default().validate(false).unwrap();
+    }
+
+    #[test]
+    fn test_build_graph_with_two_selector_disks() {
+        let storage = Storage {
+            disks: vec![
+                Disk {
+                    id: "disk1".into(),
+                    selector: Some(DiskSelector::default()),
+                    partition_table_type: PartitionTableType::Gpt,
+                    partitions: vec![Partition {
+                        id: "partition1".into(),
+                        partition_type: PartitionType::LinuxGeneric,
+                        size: PartitionSize::Fixed(4096.into()),
+                        uuid: None,
+                        label: None,
+                    }],
+                    ..Default::default()
+                },
+                Disk {
+                    id: "disk2".into(),
+                    selector: Some(DiskSelector::default()),
+                    partition_table_type: PartitionTableType::Gpt,
+                    partitions: vec![Partition {
+                        id: "partition2".into(),
+                        partition_type: PartitionType::LinuxGeneric,
+                        size: PartitionSize::Fixed(4096.into()),
+                        uuid: None,
+                        label: None,
+                    }],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+
+        storage.build_graph().unwrap();
+    }
+
+    #[test]
+    fn test_validate_disk_targets_precede_other_storage_validation() {
+        let mut no_target = get_storage();
+        no_target.disks[0].device = PathBuf::new();
+        no_target.disks[0].selector = None;
+        no_target.encryption.as_mut().unwrap().recovery_key_url =
+            Some(Url::parse("https://example.com/recovery.key").unwrap());
+        assert_eq!(
+            no_target.validate(false).unwrap_err(),
+            HostConfigurationStaticValidationError::InvalidDiskTarget {
+                disk_id: "disk1".into()
+            }
+        );
+
+        let mut both_targets = get_storage();
+        both_targets.disks[0].selector = Some(DiskSelector::default());
+        both_targets.encryption.as_mut().unwrap().recovery_key_url =
+            Some(Url::parse("https://example.com/recovery.key").unwrap());
+        assert_eq!(
+            both_targets.validate(false).unwrap_err(),
+            HostConfigurationStaticValidationError::InvalidDiskTarget {
+                disk_id: "disk1".into()
+            }
+        );
+    }
+
+    #[test]
+    fn test_validate_selector_without_adopted_partitions() {
+        let mut storage = get_storage();
+        storage.disks[0].device = PathBuf::new();
+        storage.disks[0].selector = Some(DiskSelector::default());
+
+        storage.validate(false).unwrap();
+    }
+
+    #[test]
+    fn test_validate_selector_rejects_adopted_partitions() {
+        let storage = Storage {
+            disks: vec![Disk {
+                id: "selected".into(),
+                selector: Some(DiskSelector::default()),
+                adopted_partitions: vec![AdoptedPartition {
+                    id: "adopted".into(),
+                    match_uuid: None,
+                    match_label: None,
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert_eq!(
+            storage.validate(false).unwrap_err(),
+            HostConfigurationStaticValidationError::SelectorWithAdoptedPartitions {
+                disk_id: "selected".into()
+            }
+        );
 
         let mut storage = Storage {
             disks: vec![

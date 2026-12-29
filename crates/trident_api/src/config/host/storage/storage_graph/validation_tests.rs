@@ -19,9 +19,9 @@ use super::{
 
 use crate::{
     config::{
-        AbVolumePair, AdoptedPartition, Disk, EncryptedVolume, FileSystem, FileSystemSource,
-        MountOptions, MountPoint, NewFileSystemType, Partition, PartitionSize, PartitionTableType,
-        PartitionType, RaidLevel, SoftwareRaidArray,
+        AbVolumePair, AdoptedPartition, Disk, DiskSelector, EncryptedVolume, FileSystem,
+        FileSystemSource, MountOptions, MountPoint, NewFileSystemType, Partition, PartitionSize,
+        PartitionTableType, PartitionType, RaidLevel, SoftwareRaidArray,
     },
     constants::{DEFAULT_ESP_MOUNT_POINT_PATH, ROOT_MOUNT_POINT_PATH},
     storage_graph::{rules::expected_partition_type, types::BlkDevKind},
@@ -680,6 +680,60 @@ fn test_unique_field_constraint_error() {
             kind: BlkDevKind::Disk,
             field_name: "device".into(),
             value: "/dev/sda".into()
+        }
+    );
+}
+
+#[test]
+fn test_selector_disks_bypass_absolute_path_and_device_uniqueness() {
+    let mut builder = StorageGraphBuilder::default();
+
+    let disk1 = Disk {
+        id: "disk1".into(),
+        device: Path::new("").into(),
+        selector: Some(DiskSelector::default()),
+        partition_table_type: PartitionTableType::Gpt,
+        partitions: vec![generic_partition()],
+        ..Default::default()
+    };
+    builder.add_node((&disk1).into());
+    builder.add_node((&disk1.partitions[0]).into());
+
+    let disk2 = Disk {
+        id: "disk2".into(),
+        device: Path::new("").into(),
+        selector: Some(DiskSelector::default()),
+        partition_table_type: PartitionTableType::Gpt,
+        partitions: vec![Partition {
+            id: "partition2".into(),
+            ..generic_partition()
+        }],
+        ..Default::default()
+    };
+    builder.add_node((&disk2).into());
+    builder.add_node((&disk2.partitions[0]).into());
+
+    builder.build().unwrap();
+}
+
+#[test]
+fn test_fixed_disk_still_requires_absolute_device_path() {
+    let mut builder = StorageGraphBuilder::default();
+    let disk = Disk {
+        selector: None,
+        id: "disk".into(),
+        device: "relative/device".into(),
+        partition_table_type: PartitionTableType::Gpt,
+        ..Default::default()
+    };
+    builder.add_node((&disk).into());
+
+    assert_eq!(
+        builder.build().unwrap_err(),
+        StorageGraphBuildError::BasicCheckFailed {
+            node_id: "disk".into(),
+            kind: BlkDevKind::Disk,
+            body: "Path 'relative/device' must be absolute".into()
         }
     );
 }

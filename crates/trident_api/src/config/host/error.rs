@@ -58,6 +58,12 @@ pub enum HostConfigurationStaticValidationError {
     #[error("Failed to find expected mount point '{mount_point_path}'")]
     ExpectedMountPointNotFound { mount_point_path: String },
 
+    #[error("Disk '{disk_id}' must specify exactly one of device or selector")]
+    InvalidDiskTarget { disk_id: String },
+
+    #[error("Disk '{disk_id}' uses a selector and cannot adopt partitions")]
+    SelectorWithAdoptedPartitions { disk_id: String },
+
     #[error(
         "Extension image path '{path}' is invalid; valid directories to place this extension image are: {valid_directories}"
     )]
