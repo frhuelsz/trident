@@ -52,6 +52,49 @@ fn dry_run_renders_the_convert_invocation() {
 }
 
 #[test]
+fn baremetal_image_dry_run_uses_cosi_staging_output() {
+    let (tmp, input) = workspace_with_input();
+    convert_in(tmp.path())
+        .args([
+            "convert",
+            input.to_str().unwrap(),
+            "--to",
+            "baremetal-image",
+            "--dry-run",
+        ])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("--output-image-format baremetal-image")
+                .and(predicate::str::contains("--output-image-file"))
+                .and(predicate::str::contains(".tailor-convert-"))
+                .and(predicate::str::contains("disk.cosi")),
+        );
+}
+
+#[test]
+fn baremetal_image_dry_run_stages_explicit_output_name_in_its_parent() {
+    let (tmp, input) = workspace_with_input();
+    convert_in(tmp.path())
+        .args([
+            "convert",
+            input.to_str().unwrap(),
+            "--to",
+            "baremetal-image",
+            "--output",
+            "artifacts/custom.ext",
+            "--dry-run",
+        ])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("--output-image-format baremetal-image")
+                .and(predicate::str::contains("artifacts/.tailor-convert-"))
+                .and(predicate::str::contains("custom.cosi")),
+        );
+}
+
+#[test]
 fn dry_run_honors_arch_and_container_overrides() {
     let (tmp, input) = workspace_with_input();
     convert_in(tmp.path())

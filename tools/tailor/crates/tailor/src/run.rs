@@ -1324,23 +1324,12 @@ async fn convert(args: &ConvertArgs, engine: &EngineOverride) -> Result<(), AppE
         }
     };
 
-    // Default the output beside the input (its name with the target extension); an explicit `-o` is
-    // resolved against the current directory.
-    let default_name = format!(
-        "{}.{}",
-        input
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("converted"),
-        format_extension(args.to)
-    );
+    // Default the output beside the input; an explicit `-o` is resolved against the current
+    // directory.
     let input_parent = input
         .parent()
         .map_or_else(|| cwd.clone(), Path::to_path_buf);
-    let final_output = match &args.output {
-        Some(path) => tailor_config::absolutize(path, &cwd),
-        None => input_parent.join(&default_name),
-    };
+    let final_output = convert_final_output(&input, args.output.as_deref(), &cwd, args.to);
     let output_parent = final_output
         .parent()
         .map_or_else(|| cwd.clone(), Path::to_path_buf);
@@ -1463,19 +1452,26 @@ async fn convert(args: &ConvertArgs, engine: &EngineOverride) -> Result<(), AppE
     Ok(())
 }
 
-/// The output-file extension for a format (mirrors [`artifact_name`]); `convert` never produces the
-/// directory/`pxe` forms, so every convert format has a real extension.
-fn format_extension(format: OutputFormat) -> &'static str {
-    match format {
-        OutputFormat::Cosi => "cosi",
-        OutputFormat::Vhd | OutputFormat::VhdFixed => "vhd",
-        OutputFormat::Vhdx => "vhdx",
-        OutputFormat::Qcow2 => "qcow2",
-        OutputFormat::Raw | OutputFormat::BaremetalImage => "raw",
-        OutputFormat::Iso => "iso",
-        OutputFormat::PxeTar => "tar.gz",
-        OutputFormat::PxeDir => "",
+/// Select the final destination for a standalone convert. Keep explicit paths authoritative and
+/// use the shared artifact naming policy for defaults so it matches recipe artifacts.
+fn convert_final_output(
+    input: &Path,
+    output: Option<&Path>,
+    cwd: &Path,
+    format: OutputFormat,
+) -> PathBuf {
+    if let Some(output) = output {
+        return tailor_config::absolutize(output, cwd);
     }
+
+    let input_stem = input
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("converted");
+    let input_parent = input
+        .parent()
+        .map_or_else(|| cwd.to_path_buf(), Path::to_path_buf);
+    input_parent.join(core::artifact_name(input_stem, format))
 }
 
 /// Synthesize the single `Cell` for a workspace-free convert: a local-file base, `operation: convert`,
@@ -2866,6 +2862,72 @@ mod tests {
         testing::{FakeExecutor, FakeResolver},
     };
     use tokio_util::sync::CancellationToken;
+
+    #[test]
+    fn convert_final_output_uses_shared_artifact_name_and_input_stem() {
+        let cwd = Path::new("/workspace");
+
+        assert_eq!(
+            convert_final_output(
+                &cwd.join("imgs/disk.vhdx"),
+                None,
+                cwd,
+                OutputFormat::BaremetalImage
+            ),
+            cwd.join("imgs/disk.cosi")
+        );
+        assert_eq!(
+            convert_final_output(
+                &cwd.join("imgs/disk"),
+                None,
+                cwd,
+                OutputFormat::BaremetalImage
+            ),
+            cwd.join("imgs/disk.cosi")
+        );
+        assert_eq!(
+            convert_final_output(
+                &cwd.join("imgs/disk.backup.vhdx"),
+                None,
+                cwd,
+                OutputFormat::BaremetalImage
+            ),
+            cwd.join("imgs/disk.backup.cosi")
+        );
+    }
+
+    #[test]
+    fn convert_final_output_preserves_explicit_output_paths() {
+        let cwd = Path::new("/workspace");
+        let input = cwd.join("imgs/disk.vhdx");
+        assert_eq!(
+            convert_final_output(
+                &input,
+                Some(Path::new("artifacts/custom.ext")),
+                cwd,
+                OutputFormat::BaremetalImage
+            ),
+            cwd.join("artifacts/custom.ext")
+        );
+        assert_eq!(
+            convert_final_output(
+                &input,
+                Some(Path::new("artifacts/custom")),
+                cwd,
+                OutputFormat::BaremetalImage
+            ),
+            cwd.join("artifacts/custom")
+        );
+        assert_eq!(
+            convert_final_output(
+                &input,
+                Some(Path::new("artifacts/custom.backup.ext")),
+                cwd,
+                OutputFormat::BaremetalImage
+            ),
+            cwd.join("artifacts/custom.backup.ext")
+        );
+    }
 
     #[derive(Debug, Clone, Default)]
     struct MockRuntime {
