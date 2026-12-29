@@ -4,7 +4,7 @@ use std::{
 };
 
 use anyhow::{anyhow, Context, Error};
-use log::trace;
+use log::{trace, warn};
 use uuid::Uuid;
 
 use osutils::{
@@ -62,6 +62,16 @@ fn inner_initial_host_status(
     disk_information: &SfDisk,
     root_blk_device: &BlockDevice,
 ) -> Result<HostStatus, Error> {
+    inner_initial_host_status_with_warning(disk_information, root_blk_device, |message| {
+        warn!("{message}")
+    })
+}
+
+fn inner_initial_host_status_with_warning(
+    disk_information: &SfDisk,
+    root_blk_device: &BlockDevice,
+    mut warning: impl FnMut(&str),
+) -> Result<HostStatus, Error> {
     let disk_name = "disk-0".to_string();
     // Construct the HostStatus disk UUID struct
     let mut disk_uuids: HashMap<BlockDeviceId, Uuid> = HashMap::new();
@@ -85,6 +95,8 @@ fn inner_initial_host_status(
         ("usr-b", PartitionType::Usr, None),
         // Note: this doesn't seem to be present in images today
         ("hash-b", PartitionType::UsrVerity, None),
+        ("hash-sig-a", PartitionType::UsrVeritySig, None),
+        ("hash-sig-b", PartitionType::UsrVeritySig, None),
         // Note: this doesn't seem to be present in images today
         ("oem", PartitionType::LinuxGeneric, None),
         ("root", PartitionType::Root, None),
@@ -154,7 +166,9 @@ fn inner_initial_host_status(
     // created, return error.
     let missing_partitions: Vec<_> = expected_partition_info
         .iter()
-        .filter(|k| k.2.is_none())
+        .filter(|(label, _, partition)| {
+            partition.is_none() && !matches!(*label, "hash-sig-a" | "hash-sig-b")
+        })
         .map(|(label, _, _)| *label)
         .collect();
     if !missing_partitions.is_empty() {
@@ -162,6 +176,42 @@ fn inner_initial_host_status(
             "Missing partition labels found on root disk: {:#?}",
             missing_partitions
         ));
+    }
+
+    let has_hash_sig_a = expected_partition_info
+        .iter()
+        .any(|(label, _, partition)| *label == "hash-sig-a" && partition.is_some());
+    let has_hash_sig_b = expected_partition_info
+        .iter()
+        .any(|(label, _, partition)| *label == "hash-sig-b" && partition.is_some());
+    match (has_hash_sig_a, has_hash_sig_b) {
+        (true, false) => warning(
+            "Incomplete usr-verity signature partition layout; missing 'hash-sig-b' on root disk",
+        ),
+        (false, true) => warning(
+            "Incomplete usr-verity signature partition layout; missing 'hash-sig-a' on root disk",
+        ),
+        _ => {}
+    }
+
+    let mut volume_pairs = vec![
+        AbVolumePair {
+            id: "usr-data".to_string(),
+            volume_a_id: "usr-a".to_string(),
+            volume_b_id: "usr-b".to_string(),
+        },
+        AbVolumePair {
+            id: "usr-hash".to_string(),
+            volume_a_id: "hash-a".to_string(),
+            volume_b_id: "hash-b".to_string(),
+        },
+    ];
+    if has_hash_sig_a && has_hash_sig_b {
+        volume_pairs.push(AbVolumePair {
+            id: "usr-hash-sig".to_string(),
+            volume_a_id: "hash-sig-a".to_string(),
+            volume_b_id: "hash-sig-b".to_string(),
+        });
     }
 
     Ok(HostStatus {
@@ -222,20 +272,7 @@ fn inner_initial_host_status(
                     hash_device_id: "usr-hash".to_string(),
                     ..Default::default()
                 }],
-                ab_update: Some(AbUpdate {
-                    volume_pairs: vec![
-                        AbVolumePair {
-                            id: "usr-data".to_string(),
-                            volume_a_id: "usr-a".to_string(),
-                            volume_b_id: "usr-b".to_string(),
-                        },
-                        AbVolumePair {
-                            id: "usr-hash".to_string(),
-                            volume_a_id: "hash-a".to_string(),
-                            volume_b_id: "hash-b".to_string(),
-                        },
-                    ],
-                }),
+                ab_update: Some(AbUpdate { volume_pairs }),
                 ..Default::default()
             },
             ..Default::default()
@@ -261,11 +298,17 @@ mod tests {
     };
     use sysdefs::{osuuid::OsUuid, partition_types::DiscoverablePartitionType};
 
+    #[derive(Clone, Copy)]
     enum TestPartitions {
         Correct,
         MissingOne,
         ExtraOne,
         Duplicate,
+        SignatureA,
+        SignatureB,
+        SignatureBoth,
+        DuplicateSignature,
+        ExtraSignature,
     }
     fn create_sfpart(
         label: String,
@@ -371,6 +414,56 @@ mod tests {
                     9,
                 ));
             }
+            TestPartitions::SignatureA
+            | TestPartitions::SignatureB
+            | TestPartitions::SignatureBoth
+            | TestPartitions::DuplicateSignature
+            | TestPartitions::ExtraSignature => {
+                if matches!(
+                    test_partitions,
+                    TestPartitions::SignatureA
+                        | TestPartitions::SignatureBoth
+                        | TestPartitions::DuplicateSignature
+                ) {
+                    partitions.push(create_sfpart(
+                        "hash-sig-a".to_string(),
+                        &PathBuf::from("/dev/sda12"),
+                        DiscoverablePartitionType::UsrVeritySig,
+                        "123e4567-e89b-12d3-a456-426614174008",
+                        8,
+                    ));
+                }
+                if matches!(
+                    test_partitions,
+                    TestPartitions::SignatureB | TestPartitions::SignatureBoth
+                ) {
+                    partitions.push(create_sfpart(
+                        "hash-sig-b".to_string(),
+                        &PathBuf::from("/dev/sda13"),
+                        DiscoverablePartitionType::UsrVeritySig,
+                        "123e4567-e89b-12d3-a456-426614174009",
+                        9,
+                    ));
+                }
+                if matches!(test_partitions, TestPartitions::DuplicateSignature) {
+                    partitions.push(create_sfpart(
+                        "hash-sig-a".to_string(),
+                        &PathBuf::from("/dev/sda13"),
+                        DiscoverablePartitionType::UsrVeritySig,
+                        "123e4567-e89b-12d3-a456-426614174009",
+                        9,
+                    ));
+                }
+                if matches!(test_partitions, TestPartitions::ExtraSignature) {
+                    partitions.push(create_sfpart(
+                        "hash-sig-c".to_string(),
+                        &PathBuf::from("/dev/sda12"),
+                        DiscoverablePartitionType::UsrVeritySig,
+                        "123e4567-e89b-12d3-a456-426614174008",
+                        8,
+                    ));
+                }
+            }
         };
 
         SfDisk {
@@ -406,14 +499,23 @@ mod tests {
         }
     }
 
+    fn create_initial_host_status_with_warnings(sfdisk: &SfDisk) -> (HostStatus, Vec<String>) {
+        let mut warnings = Vec::new();
+        let status =
+            inner_initial_host_status_with_warning(sfdisk, &create_blk_device(), |message| {
+                warnings.push(message.to_string())
+            })
+            .unwrap();
+        (status, warnings)
+    }
+
     #[test]
     fn test_inner_initial_host_status_success() {
         let sfdisk = create_sfdisk("efi-system", TestPartitions::Correct);
-        let blkdevice = create_blk_device();
-        // Run
-        let init_host_status = inner_initial_host_status(&sfdisk, &blkdevice).unwrap();
+        let (init_host_status, warnings) = create_initial_host_status_with_warnings(&sfdisk);
 
         init_host_status.spec.validate().unwrap();
+        assert!(warnings.is_empty());
 
         assert_eq!(
             init_host_status.spec.storage.disks[0].partitions[0].label,
@@ -443,6 +545,129 @@ mod tests {
             init_host_status.spec.storage.disks[0].partitions[6].label,
             Some("root".to_string())
         );
+        assert!(init_host_status.spec.storage.disks[0]
+            .partitions
+            .iter()
+            .all(|partition| !matches!(partition.id.as_str(), "hash-sig-a" | "hash-sig-b")));
+        assert_eq!(
+            init_host_status
+                .spec
+                .storage
+                .ab_update
+                .as_ref()
+                .unwrap()
+                .volume_pairs
+                .len(),
+            2
+        );
+    }
+
+    #[test]
+    fn test_inner_initial_host_status_both_signature_partitions() {
+        let sfdisk = create_sfdisk("efi-system", TestPartitions::SignatureBoth);
+        let (init_host_status, warnings) = create_initial_host_status_with_warnings(&sfdisk);
+
+        init_host_status.spec.validate().unwrap();
+        assert!(warnings.is_empty());
+        let partitions = &init_host_status.spec.storage.disks[0].partitions;
+        for label in ["hash-sig-a", "hash-sig-b"] {
+            let partition = partitions
+                .iter()
+                .find(|partition| partition.id == label)
+                .unwrap();
+            assert_eq!(partition.partition_type, PartitionType::UsrVeritySig);
+        }
+        assert_eq!(
+            init_host_status
+                .spec
+                .storage
+                .ab_update
+                .as_ref()
+                .unwrap()
+                .volume_pairs,
+            vec![
+                AbVolumePair {
+                    id: "usr-data".to_string(),
+                    volume_a_id: "usr-a".to_string(),
+                    volume_b_id: "usr-b".to_string(),
+                },
+                AbVolumePair {
+                    id: "usr-hash".to_string(),
+                    volume_a_id: "hash-a".to_string(),
+                    volume_b_id: "hash-b".to_string(),
+                },
+                AbVolumePair {
+                    id: "usr-hash-sig".to_string(),
+                    volume_a_id: "hash-sig-a".to_string(),
+                    volume_b_id: "hash-sig-b".to_string(),
+                }
+            ]
+        );
+    }
+
+    #[test]
+    fn test_inner_initial_host_status_signature_a_without_b() {
+        assert_one_sided_signature_layout(TestPartitions::SignatureA, "hash-sig-a", "hash-sig-b");
+    }
+
+    #[test]
+    fn test_inner_initial_host_status_signature_b_without_a() {
+        assert_one_sided_signature_layout(TestPartitions::SignatureB, "hash-sig-b", "hash-sig-a");
+    }
+
+    fn assert_one_sided_signature_layout(
+        layout: TestPartitions,
+        present_label: &str,
+        missing_label: &str,
+    ) {
+        let sfdisk = create_sfdisk("efi-system", layout);
+        let (init_host_status, warnings) = create_initial_host_status_with_warnings(&sfdisk);
+
+        init_host_status.spec.validate().unwrap();
+        assert_eq!(
+            warnings,
+            vec![format!(
+                "Incomplete usr-verity signature partition layout; missing '{missing_label}' on root disk"
+            )]
+        );
+        let partitions = &init_host_status.spec.storage.disks[0].partitions;
+        assert!(partitions
+            .iter()
+            .any(|partition| partition.id == present_label));
+        assert!(!partitions
+            .iter()
+            .any(|partition| partition.id == missing_label));
+        assert_eq!(
+            init_host_status
+                .spec
+                .storage
+                .ab_update
+                .as_ref()
+                .unwrap()
+                .volume_pairs
+                .len(),
+            2
+        );
+    }
+
+    #[test]
+    fn test_inner_initial_host_status_duplicate_signature_part() {
+        let sfdisk = create_sfdisk("efi-system", TestPartitions::DuplicateSignature);
+        assert!(inner_initial_host_status(&sfdisk, &create_blk_device())
+            .unwrap_err()
+            .root_cause()
+            .to_string()
+            .contains("Multiple identical partition labels found on root disk: 'hash-sig-a'"));
+    }
+
+    #[test]
+    fn test_inner_initial_host_status_extra_signature_part() {
+        let sfdisk = create_sfdisk("efi-system", TestPartitions::ExtraSignature);
+        assert!(inner_initial_host_status(&sfdisk, &create_blk_device())
+            .unwrap_err()
+            .root_cause()
+            .to_string()
+            .contains("Unexpected partition label 'hash-sig-c' found on root disk"));
     }
 
     #[test]
