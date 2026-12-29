@@ -83,7 +83,18 @@ this protocol; everything else applies unchanged.
 - **Checkpoint in a Copilot cloud agent session.** Use the issue comment, as in every other
   runtime: a cloud session's progress reports do not reliably reach the pull request description
   while the session runs. After writing the comment, read it back once to confirm the marker; if
-  the write fails, record that in the final report rather than retrying indefinitely.
+  the write fails, record that in the final report rather than retrying indefinitely. Some sessions
+  (for example one started by assigning the issue) have no way to comment at all; record that once
+  in `status.md` and continue. A help request then goes in the final pull request description,
+  under a first line that says the factory needs help.
+- **Final pull request description.** Where the progress-reporting tool sets the pull request
+  description, the supervisor's last report must carry the complete description (see "Pull
+  request description"), validation section included. Nothing updates it after the session ends.
+- **Clean working tree at the end.** A runtime may commit whatever is left in the working tree
+  when the session ends, under a generic message. Before the final report the supervisor runs
+  `git status`: every remaining change is either committed under the rules above, with the
+  `factory: ` / `factory(agents): ` split, or reverted. Never leave a change you chose not to
+  publish in the tree.
 - **Verification by factory agents.** Some runtimes tell the main agent not to re-run builds,
   linters or tests on work a custom agent has completed. That rule is about the supervisor
   repeating work itself. It does not apply to `factory-quality` and `factory-tester`, whose role
@@ -302,6 +313,10 @@ task, it records it as a forwarded finding naming that task; that is progress, n
 - Distinguish a check that failed from a check that did not run, and say why it did not run.
 - A timeout is reported as a timeout, with the limit and the step, never as a pass or a code
   failure.
+- Environment facts (tool versions, paths, revisions) are copied from command output, never
+  retyped. When a recorded fact disagrees with what you observe, re-check it and correct the
+  record; never change the environment to match the record, and never install or switch
+  toolchains beyond what `.factory/repo.md` prescribes.
 - Never weaken, skip or delete a test, threshold or check to make something pass. If a check is
   wrong, say so with evidence and let the supervisor decide.
 

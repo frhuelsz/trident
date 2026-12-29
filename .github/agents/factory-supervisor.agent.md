@@ -89,6 +89,10 @@ Follow the stages in `factory-protocol`:
    `factory(agents): `. Then add a short "Factory configuration updates" section to the pull
    request description, separate from the description of the product change. If the retrospective fails, the job is still delivered; record why
    in the checkpoint.
+   Finally, run `git status`: commit (with the right prefix) or revert every remaining change, so
+   nothing is left for the runtime to sweep up. Then publish the final pull request description
+   in full, validation section included (in a cloud session, your last progress report carries
+   it), and re-read it once.
 
 ## Deciding, not deferring
 
