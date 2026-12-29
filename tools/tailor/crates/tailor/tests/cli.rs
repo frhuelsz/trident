@@ -10,10 +10,11 @@
 //!   list append, `$set`/`$replace`/`$remove`/`$include`, parameter interpolation, base override,
 //!   rpm sources, opaque IC passthrough).
 
-use std::path::PathBuf;
+use std::{fs, path::PathBuf};
 
 use assert_cmd::Command;
 use predicates::prelude::*;
+use tempfile::TempDir;
 
 fn fixtures() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
@@ -460,6 +461,120 @@ fn explain_prints_the_merge_order_with_reasons() {
                 .and(predicate::str::contains("edition=pro"))
                 .and(predicate::str::contains("$include")), // pro splices a storage layout
         );
+}
+
+#[test]
+fn explain_accepts_an_exact_cell_slug() {
+    in_dir("matrix")
+        .args(["explain", "gizmo_pro_arm64_edge_raw"])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains(
+                "cell  gizmo_pro_arm64_edge_raw   (arch=arm64, channel=edge, edition=pro)",
+            )
+            .and(predicate::str::contains("by-edition/pro.yaml"))
+            .and(predicate::str::contains("by-arch/arm64.yaml"))
+            .and(predicate::str::contains("by-channel/edge.yaml")),
+        );
+}
+
+#[test]
+fn explain_exact_slug_with_matching_select_and_config_succeeds() {
+    in_dir("matrix")
+        .args([
+            "explain",
+            "gizmo_pro_arm64_edge_raw",
+            "-s",
+            "edition=pro,arch=arm64,channel=edge",
+            "--with-config",
+        ])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("merge order")
+                .and(predicate::str::contains("gizmo-pro"))
+                .and(predicate::str::contains("boot-edge-aa64")),
+        );
+}
+
+#[test]
+fn explain_exact_slug_rejects_a_contradictory_axis_select() {
+    in_dir("matrix")
+        .args(["explain", "gizmo_pro_arm64_edge_raw", "-s", "arch=amd64"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("no cells match the selection"));
+}
+
+#[test]
+fn explain_image_succeeds_when_all_fragment_cells_are_skipped() {
+    let tmp = TempDir::new().unwrap();
+    let mut init = tailor();
+    init.current_dir(tmp.path())
+        .args(["init", "gadget", "advanced"])
+        .assert()
+        .success();
+
+    for variant in ["minimal", "full"] {
+        let fragment = tmp
+            .path()
+            .join("gadget/by-variant")
+            .join(format!("{variant}.yaml"));
+        let original = fs::read_to_string(&fragment).unwrap();
+        fs::write(&fragment, format!("skip: true\n{original}")).unwrap();
+    }
+
+    let mut cmd = tailor();
+    cmd.current_dir(tmp.path())
+        .args(["explain", "gadget"])
+        .assert()
+        .success()
+        .stdout(predicate::str::is_empty());
+}
+
+#[test]
+fn explain_exact_slug_does_not_widen_to_a_sibling_cell() {
+    in_dir("matrix")
+        .args([
+            "explain",
+            "gizmo_pro_arm64_edge_raw",
+            "--cell",
+            "gizmo_pro_amd64_edge_raw",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("no cells match the selection"));
+}
+
+#[test]
+fn explain_exact_slug_with_both_slugs_prints_only_the_positional() {
+    in_dir("matrix")
+        .args([
+            "explain",
+            "gizmo_pro_arm64_edge_raw",
+            "--cell",
+            "gizmo_pro_arm64_edge_raw",
+            "--cell",
+            "gizmo_pro_amd64_edge_raw",
+        ])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("gizmo_pro_arm64_edge_raw")
+                .and(predicate::str::contains("gizmo_pro_amd64_edge_raw").not()),
+        );
+}
+
+#[test]
+fn explain_rejects_an_unknown_positional_with_build_style_error() {
+    in_dir("matrix")
+        .args(["explain", "not-a-real-slug"])
+        .assert()
+        .failure()
+        .stderr(predicate::eq(
+            "error: no matching image or cell slug: `not-a-real-slug` (run `tailor slugs` to list cells)\n",
+        ));
 }
 
 #[test]

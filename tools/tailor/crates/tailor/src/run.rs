@@ -152,7 +152,7 @@ pub(crate) async fn dispatch(cli: Cli) -> Result<(), AppError> {
             image,
             select,
             with_config,
-        } => explain(&workspace, &image, &selector(&select, &[])?, with_config),
+        } => explain(&workspace, &image, &select, with_config),
         Command::Matrix(args) => matrix(
             &workspace,
             &args.images,
@@ -520,14 +520,36 @@ fn stale_exports(
 fn explain(
     workspace: &Workspace,
     name: &str,
-    selector: &Selector,
+    select: &crate::cli::SelectArgs,
     with_config: bool,
 ) -> Result<(), AppError> {
-    let targets = build_targets(workspace, std::slice::from_ref(&name.to_owned()))?;
+    let all_members = all_member_targets(workspace)?;
+    let (image_names, positional_slugs) =
+        classify_build_positionals(std::slice::from_ref(&name.to_owned()), &all_members)?;
+    let targets = build_targets(workspace, &image_names)?;
     let target = targets
         .first()
         .ok_or_else(|| AppError::Message(format!("unknown image `{name}`")))?;
-    let cells = cells_selected(target, selector)?;
+    let user_selector = selector(select, &[])?;
+    let cells = if let Some(positional_slug) = positional_slugs.first() {
+        let mut combined_slugs = select.cell.clone();
+        combined_slugs.push(positional_slug.clone());
+        let combined_selector = Selector::parse(&select.select, &combined_slugs, &[])?;
+        cells_selected(target, &combined_selector)?
+            .into_iter()
+            .filter(|cell| {
+                cell.slug.as_ref() == positional_slug.as_str() && user_selector.matches(cell)
+            })
+            .collect::<Vec<_>>()
+    } else {
+        cells_selected(target, &user_selector)?
+    };
+    if !positional_slugs.is_empty() && cells.is_empty() {
+        return Err(CoreError::NoCellsSelected {
+            image: target.name().to_owned(),
+        }
+        .into());
+    }
 
     // One merge plan per axis-cell (outputs don't change fragment selection), in first-seen order.
     let mut seen: BTreeSet<BTreeMap<String, String>> = BTreeSet::new();
