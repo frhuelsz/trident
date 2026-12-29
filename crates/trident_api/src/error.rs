@@ -957,32 +957,32 @@ impl Debug for TridentError {
         }
 
         writeln!(f, "\nContext:")?;
-        writeln!(
-            f,
-            "    0: {} at {}:{}",
-            self.0.kind,
-            self.0.location.file(),
-            self.0.location.line()
-        )?;
 
-        let mut index = 1;
-        for (context, location) in self.0.context.iter() {
-            for (j, line) in context.split('\n').enumerate() {
-                if j == 0 {
-                    write!(f, "{index: >5}: ")?;
-                } else {
-                    f.write_str("\n       ")?;
-                }
-                f.write_str(line)?;
-            }
-            writeln!(f, " at {}:{}", location.file(), location.line())?;
-            index += 1;
+        let mut source_chain: Vec<&dyn std::error::Error> = Vec::new();
+        let mut source = self
+            .0
+            .source
+            .as_ref()
+            .map(|source| source.as_ref() as &dyn std::error::Error);
+        while let Some(error) = source {
+            source_chain.push(error);
+            source = error.source();
         }
 
-        if let Some(ref source) = self.0.source {
-            let mut source: Option<&dyn std::error::Error> = Some(source.as_ref());
-            while let Some(e) = source {
-                for (i, line) in e.to_string().split('\n').enumerate() {
+        // Keep the historical output byte-for-byte for short, context-free chains.
+        let largest_index = self.0.context.len() + source_chain.len();
+        if self.0.context.is_empty() && largest_index < 10 {
+            writeln!(
+                f,
+                "    0: {} at {}:{}",
+                self.0.kind,
+                self.0.location.file(),
+                self.0.location.line()
+            )?;
+
+            for (offset, error) in source_chain.into_iter().enumerate() {
+                let index = offset + 1;
+                for (i, line) in error.to_string().split('\n').enumerate() {
                     if i == 0 {
                         write!(f, "{index: >5}: ")?;
                     } else {
@@ -991,9 +991,49 @@ impl Debug for TridentError {
                     f.write_str(line)?;
                 }
                 f.write_char('\n')?;
-                source = e.source();
-                index += 1;
             }
+            return Ok(());
+        }
+
+        let width = 4 + largest_index.to_string().len();
+        let continuation = " ".repeat(width + 2);
+        let mut write_entry =
+            |index: usize, text: &str, suffix: Option<String>| -> std::fmt::Result {
+                for (i, line) in text.split('\n').enumerate() {
+                    if i == 0 {
+                        write!(f, "{index: >width$}: ")?;
+                    } else {
+                        write!(f, "\n{continuation}")?;
+                    }
+                    f.write_str(line)?;
+                }
+                if let Some(suffix) = suffix {
+                    f.write_str(&suffix)?;
+                }
+                f.write_char('\n')
+            };
+
+        for (index, (context, location)) in self.0.context.iter().rev().enumerate() {
+            write_entry(
+                index,
+                context,
+                Some(format!(" at {}:{}", location.file(), location.line())),
+            )?;
+        }
+
+        let kind_index = self.0.context.len();
+        write_entry(
+            kind_index,
+            &self.0.kind.to_string(),
+            Some(format!(
+                " at {}:{}",
+                self.0.location.file(),
+                self.0.location.line()
+            )),
+        )?;
+
+        for (offset, error) in source_chain.into_iter().enumerate() {
+            write_entry(kind_index + offset + 1, &error.to_string(), None)?;
         }
         Ok(())
     }
@@ -1114,6 +1154,199 @@ mod tests {
     #[test]
     fn test_error_debug() {
         let error = Err::<(), _>(anyhow::anyhow!("z"))
+            .structured(InternalError::Internal("w"))
+            .message("x\ny")
+            .message("new context")
+            .unwrap_err();
+        let (oldest, oldest_location) = &error.0.context[0];
+        let (newest, newest_location) = &error.0.context[1];
+        assert_eq!(
+            format!("{error:?}"),
+            format!(
+                "Trident failed due to an internal error\n\nContext:\n    0: {newest} at {}:{}\n    1: x\n       y at {}:{}\n    2: Internal error: w at {}:{}\n    3: z\n",
+                newest_location.file(),
+                newest_location.line(),
+                oldest_location.file(),
+                oldest_location.line(),
+                error.0.location.file(),
+                error.0.location.line(),
+            ),
+        );
+        assert_eq!(newest, "new context");
+        assert_eq!(oldest, "x\ny");
+    }
+
+    #[test]
+    fn test_error_debug_issue_example() {
+        let error = Err::<(), _>(anyhow::anyhow!("z"))
+            .context("x\ny")
+            .structured(InternalError::Internal("w"))
+            .message("some message")
+            .unwrap_err();
+        let (context, context_location) = &error.0.context[0];
+        assert_eq!(
+            format!("{error:?}"),
+            format!(
+                "Trident failed due to an internal error\n\nContext:\n    0: some message at {}:{}\n    1: Internal error: w at {}:{}\n    2: x\n       y\n    3: z\n",
+                context_location.file(),
+                context_location.line(),
+                error.0.location.file(),
+                error.0.location.line(),
+            ),
+        );
+        assert_eq!(context, "some message");
+    }
+
+    fn make_debug_error(context_count: usize, source_count: usize) -> TridentError {
+        let source = if source_count == 0 {
+            None
+        } else {
+            let mut source = anyhow::anyhow!("source-0");
+            for index in 1..source_count {
+                source = source.context(format!("source-{index}"));
+            }
+            Some(source)
+        };
+        let mut error = TridentError(Box::new(TridentErrorInner {
+            kind: ErrorKind::Internal(InternalError::Internal("w")),
+            location: Location::caller(),
+            source,
+            context: Vec::new(),
+        }));
+        for index in 0..context_count {
+            error
+                .0
+                .context
+                .push((format!("context-{index}").into(), Location::caller()));
+        }
+        error
+    }
+
+    fn expected_entry(index: usize, width: usize, text: &str, suffix: &str) -> String {
+        let mut output = String::new();
+        for (line_index, line) in text.split('\n').enumerate() {
+            if line_index == 0 {
+                write!(&mut output, "{index: >width$}: ").unwrap();
+            } else {
+                write!(&mut output, "\n{}", " ".repeat(width + 2)).unwrap();
+            }
+            output.push_str(line);
+        }
+        output.push_str(suffix);
+        output.push('\n');
+        output
+    }
+
+    fn expected_new_debug(error: &TridentError) -> String {
+        let mut entries: Vec<(String, String)> = error
+            .0
+            .context
+            .iter()
+            .rev()
+            .map(|(text, location)| {
+                (
+                    text.to_string(),
+                    format!(" at {}:{}", location.file(), location.line()),
+                )
+            })
+            .collect();
+        entries.push((
+            error.0.kind.to_string(),
+            format!(
+                " at {}:{}",
+                error.0.location.file(),
+                error.0.location.line()
+            ),
+        ));
+        let mut source = error
+            .0
+            .source
+            .as_ref()
+            .map(|source| source.as_ref() as &dyn std::error::Error);
+        while let Some(cause) = source {
+            entries.push((cause.to_string(), String::new()));
+            source = cause.source();
+        }
+
+        let largest_index = entries.len() - 1;
+        let width = 4 + largest_index.to_string().len();
+        let mut output = String::from("Trident failed due to an internal error\n\nContext:\n");
+        for (index, (text, suffix)) in entries.iter().enumerate() {
+            output.push_str(&expected_entry(index, width, text, suffix));
+        }
+        output
+    }
+
+    fn expected_legacy_debug(error: &TridentError) -> String {
+        let mut output = format!(
+            "Trident failed due to an internal error\n\nContext:\n    0: {} at {}:{}\n",
+            error.0.kind,
+            error.0.location.file(),
+            error.0.location.line()
+        );
+        let mut source = error
+            .0
+            .source
+            .as_ref()
+            .map(|source| source.as_ref() as &dyn std::error::Error);
+        let mut index = 1;
+        while let Some(cause) = source {
+            for (line_index, line) in cause.to_string().split('\n').enumerate() {
+                if line_index == 0 {
+                    write!(&mut output, "{index: >5}: ").unwrap();
+                } else {
+                    output.push_str("\n       ");
+                }
+                output.push_str(line);
+            }
+            output.push('\n');
+            source = cause.source();
+            index += 1;
+        }
+        output
+    }
+
+    #[test]
+    fn test_error_debug_index_width_boundaries() {
+        for (contexts, sources) in [
+            (7, 2),
+            (7, 3),
+            (97, 2),
+            (97, 3),
+            (0, 9),
+            (0, 10),
+            (0, 99),
+            (0, 100),
+        ] {
+            let error = make_debug_error(contexts, sources);
+            let expected = if contexts == 0 && sources == 9 {
+                expected_legacy_debug(&error)
+            } else {
+                expected_new_debug(&error)
+            };
+            assert_eq!(format!("{error:?}"), expected);
+        }
+    }
+
+    #[test]
+    fn test_error_debug_trailing_newlines_align_and_keep_locations() {
+        let mut error = make_debug_error(2, 1);
+        error.0.context[0].0 = "a\n".into();
+        error.0.context[1].0 = "a\n\n".into();
+        error.0.kind = ErrorKind::Internal(InternalError::Internal("kind\n"));
+        error.0.source = Some(anyhow::anyhow!("source\n\n"));
+
+        let actual = format!("{error:?}");
+        assert_eq!(actual, expected_new_debug(&error));
+        assert!(actual.contains("a\n        at "));
+        assert!(actual.contains("a\n       \n        at "));
+        assert!(actual.contains("source\n       \n       \n"));
+        assert!(actual.contains("kind\n        at "));
+    }
+
+    #[test]
+    fn test_error_debug_no_context_compatibility() {
+        let error = Err::<(), _>(anyhow::anyhow!("z"))
             .context("x\ny")
             .structured(InternalError::Internal("w"))
             .unwrap_err();
@@ -1125,5 +1358,25 @@ mod tests {
                 error.0.location.line(),
             ),
         );
+
+        let error = TridentError(Box::new(TridentErrorInner {
+            kind: ErrorKind::Internal(InternalError::Internal("w\nx")),
+            location: Location::caller(),
+            source: None,
+            context: Vec::new(),
+        }));
+        assert_eq!(
+            format!("{error:?}"),
+            format!(
+                "Trident failed due to an internal error\n\nContext:\n    0: Internal error: w\nx at {}:{}\n",
+                error.0.location.file(),
+                error.0.location.line(),
+            ),
+        );
+
+        for sources in 0..10 {
+            let error = make_debug_error(0, sources);
+            assert_eq!(format!("{error:?}"), expected_legacy_debug(&error));
+        }
     }
 }
