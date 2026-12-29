@@ -98,10 +98,14 @@ def load_catalog(path: Path) -> dict:
         files = sorted(folder.rglob("*.y*ml")) if folder.is_dir() else []
         if kind in data:
             if files:
-                problems.append(f"'{kind}' is defined in {path.name} and in {kind}/; use one")
+                problems.append(
+                    f"'{kind}' is defined in {path.name} and in {kind}/; use one"
+                )
             continue
         if not files:
-            problems.append(f"no {kind}: define '{kind}' in {path.name} or add {kind}/<id>.yaml files")
+            problems.append(
+                f"no {kind}: define '{kind}' in {path.name} or add {kind}/<id>.yaml files"
+            )
             continue
         items = []
         for f in files:
@@ -147,8 +151,11 @@ def structural_errors(cat: dict) -> list[str]:
         errors.append(
             f"schema_version must be {SCHEMA_VERSION}, got {cat.get('schema_version')!r}"
         )
-    shape = [f"'{key}' must be a list" for key in ("suites", "areas", "rules")
-             if not isinstance(cat.get(key), list)]
+    shape = [
+        f"'{key}' must be a list"
+        for key in ("suites", "areas", "rules")
+        if not isinstance(cat.get(key), list)
+    ]
     if shape:
         return errors + shape
 
@@ -172,8 +179,17 @@ def structural_errors(cat: dict) -> list[str]:
             "suite",
             s,
             {"id", "kind", "description", "requires"},
-            {"id", "kind", "description", "run", "pipeline", "sources", "requires",
-             "minutes", "behaviours"},
+            {
+                "id",
+                "kind",
+                "description",
+                "run",
+                "pipeline",
+                "sources",
+                "requires",
+                "minutes",
+                "behaviours",
+            },
         )
         if not isinstance(s, dict):
             continue
@@ -189,8 +205,12 @@ def structural_errors(cat: dict) -> list[str]:
         seen["suite"].add(s.get("id"))
 
     for a in cat["areas"]:
-        where = check_obj("area", a, {"id", "description", "paths"},
-                          {"id", "description", "paths", "behaviours"})
+        where = check_obj(
+            "area",
+            a,
+            {"id", "description", "paths"},
+            {"id", "description", "paths", "behaviours"},
+        )
         if not isinstance(a, dict):
             continue
         if not a.get("paths"):
@@ -245,7 +265,9 @@ def staleness_errors(cat: dict, files: list[str]) -> list[str]:
     for s in cat["suites"]:
         for p in s.get("sources") or []:
             if not any_match(p):
-                errors.append(f"suite '{s['id']}': source '{p}' matches no tracked file")
+                errors.append(
+                    f"suite '{s['id']}': source '{p}' matches no tracked file"
+                )
     for p in cat.get("ignore") or []:
         if not any_match(p):
             errors.append(f"ignore: '{p}' matches no tracked file")
@@ -273,7 +295,9 @@ def probe() -> dict[str, bool]:
         "node": _ok(["node", "--version"]),
         "protoc": _ok(["protoc", "--version"]),
         "docker": _ok(["docker", "info"]),
-        "network": _ok(["git", "ls-remote", "--heads", "https://github.com/git/git.git", "master"]),
+        "network": _ok(
+            ["git", "ls-remote", "--heads", "https://github.com/git/git.git", "master"]
+        ),
         "root": os.geteuid() == 0 or _ok(["sudo", "-n", "true"]),
         "kvm": kvm.exists() and os.access(kvm, os.R_OK | os.W_OK),
         "libvirt": _ok(["virsh", "-c", "qemu:///system", "list"]),
@@ -293,7 +317,9 @@ def select(cat: dict, paths: list[str], capabilities: set[str]) -> dict:
     area_hits: dict[str, list[str]] = {}
     unmapped = []
     for path in paths:
-        hit = [a["id"] for a in cat["areas"] if any(matches(p, path) for p in a["paths"])]
+        hit = [
+            a["id"] for a in cat["areas"] if any(matches(p, path) for p in a["paths"])
+        ]
         for a in hit:
             area_hits.setdefault(a, []).append(path)
         if not hit and not any(matches(p, path) for p in ignore):
@@ -324,36 +350,46 @@ def select(cat: dict, paths: list[str], capabilities: set[str]) -> dict:
     for sid, entry in chosen.items():
         s = suites[sid]
         missing = [c for c in s.get("requires") or [] if c not in capabilities]
-        result.append({
-            "id": sid,
-            "level": entry["level"],
-            "runnable_here": not missing,
-            "missing": missing,
-            "run": s.get("run"),
-            "pipeline": s.get("pipeline"),
-            "minutes": s.get("minutes"),
-            "reasons": entry["reasons"],
-        })
+        result.append(
+            {
+                "id": sid,
+                "level": entry["level"],
+                "runnable_here": not missing,
+                "missing": missing,
+                "run": s.get("run"),
+                "pipeline": s.get("pipeline"),
+                "minutes": s.get("minutes"),
+                "reasons": entry["reasons"],
+            }
+        )
     result.sort(key=lambda r: (r["level"] != "must", not r["runnable_here"], r["id"]))
     return {
         "areas": {a: sorted(p) for a, p in sorted(area_hits.items())},
         "unmapped": sorted(unmapped),
         "suites": result,
-        "blocking_gaps": [r["id"] for r in result if r["level"] == "must" and not r["runnable_here"]],
+        "blocking_gaps": [
+            r["id"] for r in result if r["level"] == "must" and not r["runnable_here"]
+        ],
     }
 
 
 def changed_paths(root: Path, base: str, head: str | None) -> list[str]:
     rng = f"{base}...{head}" if head else base
     out = subprocess.run(
-        ["git", "diff", "--name-only", rng], cwd=root, check=True,
-        capture_output=True, text=True,
+        ["git", "diff", "--name-only", rng],
+        cwd=root,
+        check=True,
+        capture_output=True,
+        text=True,
     ).stdout
     paths = set(line for line in out.splitlines() if line)
     if head is None:
         extra = subprocess.run(
-            ["git", "ls-files", "--others", "--exclude-standard"], cwd=root, check=True,
-            capture_output=True, text=True,
+            ["git", "ls-files", "--others", "--exclude-standard"],
+            cwd=root,
+            check=True,
+            capture_output=True,
+            text=True,
         ).stdout
         paths.update(line for line in extra.splitlines() if line)
     return sorted(paths)
@@ -363,13 +399,18 @@ def render_markdown(sel: dict) -> str:
     lines = ["| Suite | Level | Runs here | Why |", "|---|---|---|---|"]
     for s in sel["suites"]:
         here = "yes" if s["runnable_here"] else f"no (needs {', '.join(s['missing'])})"
-        lines.append(f"| `{s['id']}` | {s['level']} | {here} | {'; '.join(s['reasons'])} |")
+        lines.append(
+            f"| `{s['id']}` | {s['level']} | {here} | {'; '.join(s['reasons'])} |"
+        )
     if sel["unmapped"]:
         lines += ["", "Changed paths no catalog area covers:"]
         lines += [f"- `{p}`" for p in sel["unmapped"]]
     if sel["blocking_gaps"]:
-        lines += ["", "Must-run suites this environment cannot run: "
-                  + ", ".join(f"`{s}`" for s in sel["blocking_gaps"])]
+        lines += [
+            "",
+            "Must-run suites this environment cannot run: "
+            + ", ".join(f"`{s}`" for s in sel["blocking_gaps"]),
+        ]
     return "\n".join(lines)
 
 
@@ -377,25 +418,39 @@ def render_markdown(sel: dict) -> str:
 
 
 def repo_root() -> Path:
-    out = subprocess.run(["git", "rev-parse", "--show-toplevel"], check=True,
-                         capture_output=True, text=True).stdout.strip()
+    out = subprocess.run(
+        ["git", "rev-parse", "--show-toplevel"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
     return Path(out)
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__,
-                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("--catalog", help=f"catalog path (default {DEFAULT_CATALOG})")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("check", help="validate the catalog")
     sub.add_parser("probe", help="detect this environment's capabilities")
     sp = sub.add_parser("select", help="select suites for a change")
     src = sp.add_mutually_exclusive_group(required=True)
-    src.add_argument("--base", help="base revision; changed paths come from git diff base...head")
-    src.add_argument("--paths", nargs="+", help="explicit paths (for example planned at design time)")
-    sp.add_argument("--head", help="head revision (default: working tree, including untracked files)")
-    sp.add_argument("--capabilities",
-                    help="comma-separated capabilities available; default: probe this environment")
+    src.add_argument(
+        "--base", help="base revision; changed paths come from git diff base...head"
+    )
+    src.add_argument(
+        "--paths", nargs="+", help="explicit paths (for example planned at design time)"
+    )
+    sp.add_argument(
+        "--head",
+        help="head revision (default: working tree, including untracked files)",
+    )
+    sp.add_argument(
+        "--capabilities",
+        help="comma-separated capabilities available; default: probe this environment",
+    )
     sp.add_argument("--format", choices=("json", "markdown"), default="json")
     sub.add_parser("self-test", help="run this script's tests")
     args = ap.parse_args(argv)
@@ -420,8 +475,10 @@ def main(argv: list[str] | None = None) -> int:
         print("\n".join(f"error: {e}" for e in errors), file=sys.stderr)
         return 1
     if args.cmd == "check":
-        print(f"ok: {len(cat['suites'])} suites, {len(cat['areas'])} areas, "
-              f"{len(cat['rules'])} rules")
+        print(
+            f"ok: {len(cat['suites'])} suites, {len(cat['areas'])} areas, "
+            f"{len(cat['rules'])} rules"
+        )
         return 0
 
     if args.capabilities is not None:
@@ -449,11 +506,28 @@ def self_test() -> int:
         "schema_version": 1,
         "always": ["lint"],
         "suites": [
-            {"id": "lint", "kind": "lint", "description": "d", "run": "make lint", "requires": []},
-            {"id": "unit", "kind": "unit", "description": "d", "run": "make test",
-             "requires": ["rust"], "sources": ["src/**/*.rs"]},
-            {"id": "vm", "kind": "e2e", "description": "d", "pipeline": "ci.yml",
-             "requires": ["kvm", "vm-image"]},
+            {
+                "id": "lint",
+                "kind": "lint",
+                "description": "d",
+                "run": "make lint",
+                "requires": [],
+            },
+            {
+                "id": "unit",
+                "kind": "unit",
+                "description": "d",
+                "run": "make test",
+                "requires": ["rust"],
+                "sources": ["src/**/*.rs"],
+            },
+            {
+                "id": "vm",
+                "kind": "e2e",
+                "description": "d",
+                "pipeline": "ci.yml",
+                "requires": ["kvm", "vm-image"],
+            },
         ],
         "areas": [
             {"id": "core", "description": "d", "paths": ["src/**"]},
@@ -461,7 +535,12 @@ def self_test() -> int:
         ],
         "rules": [
             {"areas": ["core"], "must": ["unit"], "reason": "core logic"},
-            {"areas": ["boot"], "must": ["vm"], "should": ["unit"], "reason": "boots a VM"},
+            {
+                "areas": ["boot"],
+                "must": ["vm"],
+                "should": ["unit"],
+                "reason": "boots a VM",
+            },
         ],
         "ignore": ["docs/**"],
     }
@@ -488,9 +567,13 @@ def self_test() -> int:
             bad["suites"][2].pop("pipeline")
             bad["extra"] = 1
             errs = "\n".join(structural_errors(bad))
-            for needle in ("unknown capability 'kvmm'", "unknown suite 'nope'",
-                           "unknown area 'ghost'", "needs 'run' or 'pipeline'",
-                           "unknown top-level key 'extra'"):
+            for needle in (
+                "unknown capability 'kvmm'",
+                "unknown suite 'nope'",
+                "unknown area 'ghost'",
+                "needs 'run' or 'pipeline'",
+                "unknown top-level key 'extra'",
+            ):
                 self.assertIn(needle, errs)
 
         def test_schema_version(self):
@@ -501,13 +584,17 @@ def self_test() -> int:
             sel = select(sample, ["src/boot/x.rs", "docs/a.md", "README.md"], {"rust"})
             by = {s["id"]: s for s in sel["suites"]}
             self.assertEqual(by["lint"]["level"], "must")
-            self.assertEqual(by["unit"]["level"], "must")  # must from core beats should from boot
+            self.assertEqual(
+                by["unit"]["level"], "must"
+            )  # must from core beats should from boot
             self.assertEqual(by["vm"]["level"], "must")
             self.assertFalse(by["vm"]["runnable_here"])
             self.assertEqual(by["vm"]["missing"], ["kvm", "vm-image"])
             self.assertEqual(sel["blocking_gaps"], ["vm"])
             self.assertEqual(sel["unmapped"], ["README.md"])
-            self.assertEqual(sel["areas"], {"boot": ["src/boot/x.rs"], "core": ["src/boot/x.rs"]})
+            self.assertEqual(
+                sel["areas"], {"boot": ["src/boot/x.rs"], "core": ["src/boot/x.rs"]}
+            )
 
         def test_select_runnable(self):
             sel = select(sample, ["src/boot/x.rs"], {"rust", "kvm", "vm-image"})
@@ -521,7 +608,9 @@ def self_test() -> int:
 
         def test_schema_and_script_agree(self):
             schema = json.loads(SCHEMA_PATH.read_text())
-            self.assertEqual(schema["properties"]["schema_version"]["const"], SCHEMA_VERSION)
+            self.assertEqual(
+                schema["properties"]["schema_version"]["const"], SCHEMA_VERSION
+            )
             for cap in UNPROBEABLE:
                 self.assertIn(cap, schema_capabilities())
 
@@ -544,12 +633,16 @@ def self_test() -> int:
                 self.assertEqual(structural_errors(cat), [])
                 for kind in SPLIT_KINDS:
                     key = lambda i: i["id"]
-                    self.assertEqual(sorted(cat[kind], key=key), sorted(sample[kind], key=key))
+                    self.assertEqual(
+                        sorted(cat[kind], key=key), sorted(sample[kind], key=key)
+                    )
 
                 (root / "areas" / "group0" / "extra.yaml").write_text(
-                    yaml.safe_dump({"id": "extra", "description": "d", "paths": ["x"]}))
+                    yaml.safe_dump({"id": "extra", "description": "d", "paths": ["x"]})
+                )
                 (root / "areas" / "group0" / "Bad_Name.yaml").write_text(
-                    yaml.safe_dump({"description": "d", "paths": ["x"]}))
+                    yaml.safe_dump({"description": "d", "paths": ["x"]})
+                )
                 (root / "suites" / "lint.yml").write_text("id: lint")
                 with self.assertRaises(CatalogError) as ctx:
                     load_catalog(root / "catalog.yaml")
@@ -565,14 +658,29 @@ def self_test() -> int:
                 (root / "catalog.yaml").write_text(yaml.safe_dump(sample))
                 with self.assertRaises(CatalogError) as ctx:
                     load_catalog(root / "catalog.yaml")
-                self.assertIn("'suites' is defined in catalog.yaml and in suites/", str(ctx.exception))
+                self.assertIn(
+                    "'suites' is defined in catalog.yaml and in suites/",
+                    str(ctx.exception),
+                )
 
         def test_changed_paths_includes_untracked(self):
             with tempfile.TemporaryDirectory() as d:
-                run = lambda *a: subprocess.run(a, cwd=d, check=True, capture_output=True)
+                run = lambda *a: subprocess.run(
+                    a, cwd=d, check=True, capture_output=True
+                )
                 run("git", "init", "-q")
-                run("git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q",
-                    "--allow-empty", "-m", "base")
+                run(
+                    "git",
+                    "-c",
+                    "user.email=t@t",
+                    "-c",
+                    "user.name=t",
+                    "commit",
+                    "-q",
+                    "--allow-empty",
+                    "-m",
+                    "base",
+                )
                 Path(d, "new.rs").write_text("x")
                 self.assertEqual(changed_paths(Path(d), "HEAD", None), ["new.rs"])
 
