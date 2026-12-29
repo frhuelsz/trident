@@ -11,6 +11,13 @@ Maintained by `factory-analyst`.
   request descriptions. Read the sections relevant to your role before acting.
 - `AGENTS.md` files, where present in a directory, add local rules for that directory.
 
+## Session limit
+
+```
+session_limit_minutes: 59   # Copilot cloud agent session; other runtimes may override
+stop_new_work_at: 0.7       # start no new rework loop or task after this fraction
+```
+
 ## Build, test and validate
 
 | Purpose | Command |

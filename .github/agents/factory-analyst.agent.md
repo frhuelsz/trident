@@ -78,6 +78,9 @@ Then read the current `.factory/` in full.
 - Review churn: findings that came up repeatedly, or rounds that did not converge, that a role
   instruction could prevent.
 - Mistakes that reached a later stage than they should have.
+- Claims that do not match the evidence: a report or outcome saying "reviewed", "verified" or
+  "ready" for a commit that was not reviewed or integrated. Report every one as a finding.
+- Time: how close the session came to its limit, and which loops consumed it.
 - Stale or wrong statements in `.factory/` that this job contradicted.
 
 ## Where an improvement belongs

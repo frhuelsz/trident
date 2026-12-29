@@ -103,6 +103,10 @@ with a written reason. Escalate to a human only for the cases listed in `factory
 following its "Asking for help" steps.
 
 Record every material decision, with its reason, in the decision log in `status.md`.
+Record the session start time and the elapsed minutes in `status.md` at every stage transition,
+and apply the session limit in `factory-protocol` ("Cost and time discipline" and "Pausing at
+the session limit"). Never report work as reviewed or integrated unless the evidence covers the
+exact commit you delivered.
 
 ## Keep the work safe
 

@@ -323,6 +323,10 @@ task, it records it as a forwarded finding naming that task; that is progress, n
   retyped. When a recorded fact disagrees with what you observe, re-check it and correct the
   record; never change the environment to match the record, and never install or switch
   toolchains beyond what `.factory/repo.md` prescribes.
+- Every status or outcome claim matches recorded evidence. "Reviewed" means a quality approval of
+  that exact change (the commit or diff that was delivered); "integrated" or "verified" means a
+  tester pass on that commit. If later changes were made after the approval or the pass, say so
+  and do not claim either. The analyst reports any mismatch as a finding.
 - Never weaken, skip or delete a test, threshold or check to make something pass. If a check is
   wrong, say so with evidence and let the supervisor decide.
 
@@ -336,6 +340,28 @@ task, it records it as a forwarded finding naming that task; that is progress, n
   finish.
 - Send the output of long commands to a log under `.factory-work/<job>/logs/` and read it there.
 - Keep subagent prompts self-contained and short: point at files instead of pasting them.
+- **Session limit.** `.factory/repo.md` may set `session_limit_minutes` (how long one session can
+  run) and `stop_new_work_at` (a fraction of it, default 0.7); the runtime may override both, and
+  with no limit set this rule does not apply. The supervisor records the session's start time and
+  the elapsed minutes in `status.md` at every stage transition. Past the stop point, start no new
+  rework loop, task or scope extension: finish the step in progress, then either deliver (if
+  everything delivered is reviewed and integrated) or pause (see "Pausing at the session limit").
+
+## Pausing at the session limit
+
+A pause is a normal end of a session, not a help request:
+
+1. Commit and push the work branch, so nothing is lost.
+2. Update the checkpoint with `stage: paused (session limit)`, exactly what is done and verified,
+   what is committed but not yet reviewed or integrated (with the commits), and the next action.
+   Where the session cannot write the checkpoint comment, put the same pause note at the top of
+   the final pull request description.
+3. Stop. Leave a pull request the runtime already opened as it is (a draft stays a draft); do not
+   mark anything ready and do not open a new one.
+
+The next session resumes from the checkpoint. If the same job reaches the limit a second time,
+ask for help instead: the job is probably too large for one session and needs splitting, and the
+request should propose the split.
 
 ## Commits, pushes and branches
 
