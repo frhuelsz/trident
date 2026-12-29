@@ -4,7 +4,7 @@ use std::path::Path;
 
 use anyhow::{anyhow, ensure, Context, Error};
 
-use osutils::container;
+use osutils::{container, sysfs};
 use sysdefs::arch::SystemArchitecture;
 use trident_api::{
     constants::ESP_EFI_DIRECTORY,
@@ -55,11 +55,33 @@ pub(super) fn validate_configuration(ctx: &EngineContext) -> Result<(), TridentE
         }
     }
     if ctx.servicing_type == ServicingType::AbUpdate {
+        validate_overlay_index(ctx, sysfs::overlay_index_enabled)
+            .structured(InvalidInputError::InvalidBootConfiguration)?;
         let esp_path = container::get_host_relative_path(ctx.esp_mount_path.clone())?;
         validate_transition(ctx, &esp_path)
             .structured(InvalidInputError::InvalidBootConfiguration)?;
     }
     Ok(())
+}
+
+fn validate_overlay_index(
+    ctx: &EngineContext,
+    read_index: impl FnOnce() -> Result<bool, Error>,
+) -> Result<(), Error> {
+    if ctx.servicing_type != ServicingType::AbUpdate
+        || !ctx.host_os_release.get_distro().is_acl()
+        || !ctx.bootloader().is_some_and(Bootloader::uses_mshv)
+    {
+        return Ok(());
+    }
+
+    if read_index()? {
+        Err(anyhow!(
+            "OverlayFS index is enabled; boot with overlay.index=off"
+        ))
+    } else {
+        Ok(())
+    }
 }
 
 /// Requires an A/B candidate's MSHV metadata to match the retained boot tree.
@@ -90,7 +112,7 @@ fn validate_transition(ctx: &EngineContext, esp_path: &Path) -> Result<(), Error
 mod tests {
     use super::*;
 
-    use std::fs;
+    use std::{cell::Cell, fs};
 
     use tempfile::TempDir;
 
@@ -192,5 +214,137 @@ mod tests {
             ctx.servicing_type = ServicingType::RuntimeUpdate;
             EspSubsystem.validate_host_config(&ctx).unwrap();
         }
+    }
+
+    #[test]
+    fn overlay_index_probe_matrix() {
+        let acl_os_release = OsRelease {
+            id: Some(AZURE_LINUX_DISTRO_ID.into()),
+            variant_id: Some(AZURE_CONTAINER_LINUX_VARIANT_ID.into()),
+            ..Default::default()
+        };
+        let servicing_types = [
+            ServicingType::CleanInstall,
+            ServicingType::RuntimeUpdate,
+            ServicingType::AbUpdate,
+        ];
+        let bootloaders = [
+            BootloaderType::EfitreeloaderMshvSystemdBoot,
+            BootloaderType::SystemdBoot,
+        ];
+
+        for servicing_type in servicing_types {
+            for acl in [false, true] {
+                for bootloader_type in &bootloaders {
+                    let calls = Cell::new(0);
+                    let ctx = EngineContext {
+                        servicing_type,
+                        host_os_release: if acl {
+                            acl_os_release.clone()
+                        } else {
+                            OsRelease::default()
+                        },
+                        bootloader: Some(Bootloader::new(bootloader_type.clone(), None)),
+                        ..Default::default()
+                    };
+
+                    let result = validate_overlay_index(&ctx, || {
+                        calls.set(calls.get() + 1);
+                        Ok(true)
+                    });
+                    let should_fail = servicing_type == ServicingType::AbUpdate
+                        && acl
+                        && bootloader_type == &BootloaderType::EfitreeloaderMshvSystemdBoot;
+                    assert_eq!(result.is_err(), should_fail);
+                    assert_eq!(
+                        calls.get(),
+                        usize::from(should_fail),
+                        "unexpected probe calls for servicing={servicing_type:?}, acl={acl}, bootloader={bootloader_type:?}"
+                    );
+                }
+            }
+        }
+
+        for rollback_type in [
+            ServicingType::ManualRollbackAb,
+            ServicingType::ManualRollbackRuntime,
+        ] {
+            let calls = Cell::new(0);
+            let ctx = EngineContext {
+                servicing_type: rollback_type,
+                host_os_release: acl_os_release.clone(),
+                bootloader: Some(Bootloader::new(
+                    BootloaderType::EfitreeloaderMshvSystemdBoot,
+                    None,
+                )),
+                ..Default::default()
+            };
+            assert!(validate_overlay_index(&ctx, || {
+                calls.set(calls.get() + 1);
+                Ok(true)
+            })
+            .is_ok());
+            assert_eq!(calls.get(), 0);
+        }
+    }
+
+    #[test]
+    fn overlay_index_probe_preserves_errors_and_rejects_enabled_index() {
+        let ctx = EngineContext {
+            servicing_type: ServicingType::AbUpdate,
+            host_os_release: OsRelease {
+                id: Some(AZURE_LINUX_DISTRO_ID.into()),
+                variant_id: Some(AZURE_CONTAINER_LINUX_VARIANT_ID.into()),
+                ..Default::default()
+            },
+            bootloader: Some(Bootloader::new(
+                BootloaderType::EfitreeloaderMshvSystemdBoot,
+                None,
+            )),
+            ..Default::default()
+        };
+
+        let io_error = validate_overlay_index(&ctx, || {
+            Err(std::io::Error::new(std::io::ErrorKind::NotFound, "missing index").into())
+        })
+        .unwrap_err();
+        assert!(io_error.is::<std::io::Error>());
+
+        let invalid_error =
+            validate_overlay_index(&ctx, || Err(anyhow!("invalid parameter"))).unwrap_err();
+        assert_eq!(invalid_error.to_string(), "invalid parameter");
+
+        assert!(validate_overlay_index(&ctx, || Ok(false)).is_ok());
+
+        let enabled_error = validate_overlay_index(&ctx, || Ok(true)).unwrap_err();
+        assert!(
+            enabled_error.to_string().contains("overlay.index=off"),
+            "unexpected enabled-index error: {enabled_error}"
+        );
+
+        let mapped = validate_overlay_index(&ctx, || Err(anyhow!("invalid parameter")))
+            .structured(InvalidInputError::InvalidBootConfiguration)
+            .unwrap_err();
+        assert_eq!(mapped.subkind(), Some("invalid-boot-configuration"));
+        assert!(format!("{mapped:?}").contains("invalid parameter"));
+    }
+
+    #[test]
+    fn streamed_acl_mshv_ab_update_never_reads_overlay_index() {
+        let ctx = EngineContext {
+            is_stream_image: true,
+            servicing_type: ServicingType::AbUpdate,
+            host_os_release: OsRelease {
+                id: Some(AZURE_LINUX_DISTRO_ID.into()),
+                variant_id: Some(AZURE_CONTAINER_LINUX_VARIANT_ID.into()),
+                ..Default::default()
+            },
+            bootloader: Some(Bootloader::new(
+                BootloaderType::EfitreeloaderMshvSystemdBoot,
+                None,
+            )),
+            ..Default::default()
+        };
+        assert!(validate_configuration(&ctx).is_ok());
     }
 }
