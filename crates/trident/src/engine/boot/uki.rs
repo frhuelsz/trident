@@ -30,6 +30,9 @@ const UKI_FILENAME_PREFIX: &str = "vmlinuz-";
 /// Marker in UKI filenames that identifies a staged (not yet finalized) UKI.
 const UKI_STAGED_MARKER: &str = "staged";
 
+/// Suffix for encrypted systemd credential files staged alongside UKI addons.
+const UKI_CREDENTIAL_FILE_SUFFIX: &str = ".cred";
+
 /// Temporary name for the UKI file before renaming.
 pub const TMP_UKI_NAME: &str = "vmlinuz-0.efi.staged";
 pub const UKI_DIRECTORY: &str = formatcp!("{ESP_EFI_DIRECTORY}/Linux");
@@ -142,8 +145,8 @@ pub fn stage_uki_on_esp(
     // Now create it in a clean state.
     fs::create_dir_all(&dest_addon_dir).context("Failed to create destination addon directory")?;
 
-    // Copy all files from the source addon directory to the destination addon
-    // directory. We expect these to be files with names ending in `.addon.efi`.
+    // Copy accepted UKI extra files from the source addon directory to the
+    // destination: UKI addons (`.addon.efi`) and encrypted credentials (`.cred`).
     for entry in fs::read_dir(&addon_dir).context("Failed to read addon directory")? {
         let entry = entry.context("Failed to read entry in addon directory")?;
         let path = entry.path();
@@ -155,13 +158,12 @@ pub fn stage_uki_on_esp(
             continue;
         }
 
-        if !path
-            .as_os_str()
-            .as_encoded_bytes()
-            .ends_with(UKI_ADDON_FILE_SUFFIX.as_bytes())
+        let filename = path.as_os_str().as_encoded_bytes();
+        if !filename.ends_with(UKI_ADDON_FILE_SUFFIX.as_bytes())
+            && !filename.ends_with(UKI_CREDENTIAL_FILE_SUFFIX.as_bytes())
         {
             trace!(
-                "Ignoring file '{}' in addon directory that does not end with expected suffix '{UKI_ADDON_FILE_SUFFIX}'",
+                "Ignoring file '{}' in addon directory that does not end with expected suffix '{UKI_ADDON_FILE_SUFFIX}' or '{UKI_CREDENTIAL_FILE_SUFFIX}'",
                 path.display(),
             );
             continue;
@@ -171,11 +173,11 @@ pub fn stage_uki_on_esp(
             dest_addon_dir.join(path.file_name().context("Failed to get addon file name")?);
 
         debug!(
-            "Staging UKI addon file from '{}' to '{}'",
+            "Staging UKI extra file from '{}' to '{}'",
             path.display(),
             dest_addon_file.display()
         );
-        fs::copy(&path, &dest_addon_file).context("Failed to copy addon file")?;
+        fs::copy(&path, &dest_addon_file).context("Failed to copy UKI extra file")?;
     }
 
     Ok(())
@@ -820,8 +822,8 @@ mod tests {
     }
 
     /// Validates that `stage_uki_on_esp` copies both the UKI file and its
-    /// associated addon directory. Only files ending in `.addon.efi` are
-    /// copied; other files in the addon directory are ignored.
+    /// associated addon directory. Files ending in `.addon.efi` or `.cred`
+    /// are copied; other files in the addon directory are ignored.
     #[test]
     fn test_copy_uki_to_esp_with_addon() {
         // Create source EFI/Linux directory and a dummy UKI file
@@ -836,7 +838,8 @@ mod tests {
         fs::create_dir_all(&addon_dir).unwrap();
         fs::write(addon_dir.join("addon1.addon.efi"), b"addon1").unwrap();
         fs::write(addon_dir.join("addon2.addon.efi"), b"addon2").unwrap();
-        // Files without the .addon.efi suffix should be ignored
+        fs::write(addon_dir.join("mycred.cred"), b"credential-content").unwrap();
+        // Files without an accepted suffix should be ignored.
         fs::write(addon_dir.join("not-an-addon.txt"), b"ignored").unwrap();
         fs::write(addon_dir.join("sneaky.efi"), b"ignored").unwrap();
         fs::write(addon_dir.join("README"), b"ignored").unwrap();
@@ -870,8 +873,12 @@ mod tests {
             fs::read(dest_addon_dir.join("addon2.addon.efi")).unwrap(),
             b"addon2"
         );
+        assert_eq!(
+            fs::read(dest_addon_dir.join("mycred.cred")).unwrap(),
+            b"credential-content"
+        );
 
-        // Verify files without the .addon.efi suffix were NOT copied
+        // Verify files without an accepted suffix were NOT copied.
         assert!(!dest_addon_dir.join("not-an-addon.txt").exists());
         assert!(!dest_addon_dir.join("sneaky.efi").exists());
         assert!(!dest_addon_dir.join("README").exists());
