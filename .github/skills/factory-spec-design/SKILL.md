@@ -37,6 +37,8 @@ Quality bar:
 
 - Every acceptance criterion is observable and names how to verify it, without prescribing the
   implementation.
+- Check concrete expected values derived from existing fixtures or current behaviour against their
+  source or an observation before specifying them.
 - Reproduce first. Every behaviour the request describes, and every example it gives, becomes an
   acceptance criterion verified through the entry point the request names (the command, API call,
   output or screen the user sees), not through an internal helper. When the request names several

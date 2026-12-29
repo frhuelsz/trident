@@ -36,7 +36,9 @@ Review the task's current changes in the working tree (`git diff` against the la
 new files) against the task, the design and the spec, using `factory-review`:
 
 1. Read the coder's report `.factory-work/<job>/tasks/task-<id>.md`, then the diff.
-2. Check correctness, design adherence, territory and conventions.
+2. Check correctness, design adherence, territory and conventions. Resolve discrepancies between
+   the coder report, tests and acceptance criteria before approving; do not silently substitute
+   a different expected result.
 3. Read every new or changed test with skepticism. Run the relevant tests yourself.
 4. Run mutation probes on the important behaviour, and restore the code exactly afterwards.
 5. In round 2 or later, first re-check each earlier finding.

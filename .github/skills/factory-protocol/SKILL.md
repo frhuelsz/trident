@@ -126,11 +126,12 @@ file, this protocol and the runtime's own rules.
 The job id is `issue-<number>` for an issue, or a short kebab-case slug otherwise.
 
 **Job state is never committed.** The factory's working files for a job live in
-`.factory-work/<job>/`, which the repository's `.gitignore` ignores. At intake the supervisor
-confirms that `git check-ignore .factory-work/` succeeds; if it does not (for example in a
-repository that has not adopted the factory yet), it adds the line to `.git/info/exclude` for
-this job and records that the `.gitignore` entry is missing. Never `git add` anything under
-`.factory-work/`, never force-add it, and check `git status` before every commit.
+`.factory-work/<job>/`. At intake the supervisor confirms that a file path for the actual job is
+ignored, not just the directory path, using `git check-ignore ".factory-work/$job/status.md"`
+with `job` set to the job id. If it is not (for example when the repository ignore entry is missing
+or malformed), add `.factory-work/` to `.git/info/exclude` for this job and record the problem.
+Recheck the file path after adding the fallback. Never `git add` anything under `.factory-work/`,
+never force-add it, and check `git status` before every commit.
 
 Working files in `.factory-work/<job>/`:
 
