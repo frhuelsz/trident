@@ -10,7 +10,8 @@ use ratatui::{
     widgets::{Block, Borders, Clear, List, ListItem, Paragraph, Wrap},
     Frame,
 };
-use textwrap::{self, Options, WordSeparator, WordSplitter, WrapAlgorithm};
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 use crate::APPLICATION_NAME;
 
@@ -182,19 +183,14 @@ fn log_window<'a>(lines: &[Line<'a>], width: u16, height: u16, scroll: usize) ->
     if width == 0 || height == 0 {
         return Vec::new();
     }
-    // Greedy wrapping without inserted hyphens keeps each rendered row a slice of the source.
     let columns = usize::from(width);
-    let options = Options::new(columns)
-        .wrap_algorithm(WrapAlgorithm::FirstFit)
-        .word_separator(WordSeparator::AsciiSpace)
-        .word_splitter(WordSplitter::NoHyphenation);
     let row_counts = lines
         .iter()
         .map(|line| {
             if line.width() <= columns {
                 1
             } else {
-                textwrap::wrap(&line.to_string(), &options).len()
+                wrapped_ranges(&line.to_string(), columns).len()
             }
         })
         .collect::<Vec<_>>();
@@ -220,18 +216,12 @@ fn log_window<'a>(lines: &[Line<'a>], width: u16, height: u16, scroll: usize) ->
             continue;
         }
         let text = line.to_string();
-        let mut position = 0;
-        for row in textwrap::wrap(&text, &options) {
-            let start = position
-                + text[position..]
-                    .find(row.as_ref())
-                    .expect("invariant: unhyphenated rows are source substrings");
-            position = start + row.len();
+        for range in wrapped_ranges(&text, columns) {
             if skip > 0 {
                 skip -= 1;
                 continue;
             }
-            rows.push(styled_slice(line, start..position));
+            rows.push(styled_slice(line, range));
             if rows.len() == visible_rows {
                 return rows;
             }
@@ -240,7 +230,43 @@ fn log_window<'a>(lines: &[Line<'a>], width: u16, height: u16, scroll: usize) ->
     rows
 }
 
-/// Reapplies the original span colors to a wrapped row, whose byte boundaries come from textwrap.
+/// Returns contiguous source ranges, preferring whitespace after text without dropping it.
+/// A grapheme wider than the viewport is emitted intact on a row of its own.
+fn wrapped_ranges(text: &str, columns: usize) -> Vec<Range<usize>> {
+    let mut ranges = Vec::new();
+    let mut start = 0;
+    while start < text.len() {
+        let mut end = start;
+        let mut width = 0;
+        let mut saw_text = false;
+        let mut whitespace_end = None;
+        for (offset, grapheme) in text[start..].grapheme_indices(true) {
+            let grapheme_width = UnicodeWidthStr::width(grapheme);
+            if width + grapheme_width > columns {
+                if end == start {
+                    end = start + grapheme.len();
+                } else if let Some(boundary) = whitespace_end {
+                    end = boundary;
+                }
+                break;
+            }
+            width += grapheme_width;
+            end = start + offset + grapheme.len();
+            if grapheme.chars().all(char::is_whitespace) {
+                if saw_text {
+                    whitespace_end = Some(end);
+                }
+            } else {
+                saw_text = true;
+            }
+        }
+        ranges.push(start..end);
+        start = end;
+    }
+    ranges
+}
+
+/// Reapplies the original span colors to a wrapped row at grapheme byte boundaries.
 fn styled_slice<'a>(line: &Line<'a>, range: Range<usize>) -> Line<'a> {
     let mut position = 0;
     let spans = line
@@ -911,6 +937,117 @@ mod tests {
         let oldest = log_window(slice::from_ref(&line), 2, 1, usize::MAX);
         assert!(oldest[0].to_string().starts_with('é'));
         assert_eq!(oldest[0].spans[0].style.fg, Some(COLOR_ERROR));
+    }
+
+    /// Whitespace is source content, even when it falls exactly at a row boundary.
+    #[test]
+    fn wrapped_log_rows_preserve_indentation_and_spaces() {
+        let text = "    configuration:  a  verylongword   end  ";
+        let line = Line::raw(text);
+        for width in [3, 5, 8, 12] {
+            let rows = log_window(slice::from_ref(&line), width, 100, 0);
+            assert_eq!(rows.iter().map(Line::to_string).collect::<String>(), text);
+            assert!(rows
+                .iter()
+                .all(|row| UnicodeWidthStr::width(row.to_string().as_str()) <= width.into()));
+        }
+
+        let line = Line::raw("   abcdefgh");
+        let rows = log_window(&[line], 5, 10, 0);
+        assert_eq!(
+            rows.iter().map(Line::to_string).collect::<Vec<_>>(),
+            ["   ab", "cdefg", "h"]
+        );
+        let rows = log_window(&[Line::raw("ab  cd")], 4, 10, 0);
+        assert_eq!(
+            rows.iter().map(Line::to_string).collect::<Vec<_>>(),
+            ["ab  ", "cd"]
+        );
+    }
+
+    /// Extended graphemes stay whole and occupy their display width, even on tiny viewports.
+    #[test]
+    fn wrapped_log_rows_respect_grapheme_display_width() {
+        for emoji in ["👍🏽", "👩‍💻"] {
+            assert_eq!(UnicodeWidthStr::width(emoji), 2);
+            let text = format!("abc{emoji}z");
+            let rows = log_window(&[Line::raw(text.clone())], 4, 10, 0);
+            assert_eq!(
+                rows.iter().map(Line::to_string).collect::<Vec<_>>(),
+                ["abc", format!("{emoji}z").as_str()]
+            );
+            assert_eq!(rows.iter().map(Line::to_string).collect::<String>(), text);
+            assert!(rows
+                .iter()
+                .all(|row| UnicodeWidthStr::width(row.to_string().as_str()) <= 4));
+
+            let rows = log_window(&[Line::raw(format!("{emoji}x"))], 1, 10, 0);
+            assert_eq!(
+                rows.iter().map(Line::to_string).collect::<Vec<_>>(),
+                [emoji, "x"]
+            );
+        }
+        let rows = log_window(&[Line::raw("abcdefghij")], 4, 10, 0);
+        assert_eq!(
+            rows.iter().map(Line::to_string).collect::<Vec<_>>(),
+            ["abcd", "efgh", "ij"]
+        );
+    }
+
+    /// A wrapped row may contain slices from differently styled original spans.
+    #[test]
+    fn wrapped_log_rows_keep_each_span_style() {
+        let red = Style::default().fg(Color::Red).add_modifier(Modifier::BOLD);
+        let blue = Style::default().fg(Color::Blue);
+        let line_style = Style::default().bg(Color::Black);
+        let line = Line::from(vec![
+            Span::styled("abc", red),
+            Span::styled("de  fgh", blue),
+        ])
+        .style(line_style);
+        let rows = log_window(&[line], 5, 10, 0);
+        assert_eq!(
+            rows.iter().map(Line::to_string).collect::<Vec<_>>(),
+            ["abcde", "  fgh"]
+        );
+        assert_eq!(rows[0].style, line_style);
+        assert_eq!(rows[0].spans[0], Span::styled("abc", red));
+        assert_eq!(rows[0].spans[1], Span::styled("de", blue));
+        assert_eq!(rows[1].spans[0], Span::styled("  fgh", blue));
+
+        // Grapheme boundaries are computed over the whole line, not individual spans.
+        let line = Line::from(vec![Span::styled("👍", red), Span::styled("🏽x", blue)]);
+        let rows = log_window(&[line], 2, 10, 0);
+        assert_eq!(
+            rows.iter().map(Line::to_string).collect::<Vec<_>>(),
+            ["👍🏽", "x"]
+        );
+        assert_eq!(rows[0].spans[0].style, red);
+        assert_eq!(rows[0].spans[1].style, blue);
+    }
+
+    /// Paging is measured in the same wrapped rows returned to the caller.
+    #[test]
+    fn wrapped_log_rows_window_at_oldest_and_latest() {
+        let lines = [Line::raw("  abcdefgh  xyz"), Line::raw("last")];
+        let all = log_window(&lines, 4, 20, 0);
+        let text = all.iter().map(Line::to_string).collect::<Vec<_>>();
+        assert_eq!(text, ["  ab", "cdef", "gh  ", "xyz", "last"]);
+        let latest = log_window(&lines, 4, 2, 0);
+        let middle = log_window(&lines, 4, 2, 2);
+        let oldest = log_window(&lines, 4, 2, usize::MAX);
+        assert_eq!(
+            latest.iter().map(Line::to_string).collect::<Vec<_>>(),
+            text[3..]
+        );
+        assert_eq!(
+            middle.iter().map(Line::to_string).collect::<Vec<_>>(),
+            text[1..3]
+        );
+        assert_eq!(
+            oldest.iter().map(Line::to_string).collect::<Vec<_>>(),
+            text[..2]
+        );
     }
 
     /// Compact layouts retain the application heading and available actions.
