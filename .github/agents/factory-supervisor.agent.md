@@ -120,8 +120,12 @@ Follow the stages in `factory-protocol`:
    validation table included: not the task checklist that earlier reports carried, which would
    replace it. In a cloud session, also end your final report with the description
    under `Pull request description (use verbatim)` (see "Runtime differences").
-11. **Ready for review.** After the last commit, wait for the pull request's checks and review
-   threads and handle them as "Ready for review" in `factory-protocol` describes
+11. **Ready for review.** First re-verify the retrospective's head as step 13 in
+   `factory-protocol` describes: if its commits touch the test catalog, a suite, a preparation
+   script or anything else a build, test or gate reads, re-run the selector on the whole change
+   and run every `must` suite that is newly selected or whose command or preparation changed;
+   revert the retrospective commit behind any failure. Then wait for the pull request's checks and
+   review threads and handle them as "Ready for review" in `factory-protocol` describes
    (`factory-check ready --pr <n>`). Fix real findings through the task loop (then repeat this
    step, since the head changed), reply to every thread, and mark the pull request ready for
    review only when the check passes. Then check again for checks that only start once a pull

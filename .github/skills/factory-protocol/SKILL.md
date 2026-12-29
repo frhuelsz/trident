@@ -312,9 +312,15 @@ intake -> baseline -> spec -> design -> design review -> reference tests -> refe
    "Factory configuration updates" section to the pull request description listing them. The
    retrospective never changes product code and never blocks delivery: if it fails, the job is
    still delivered and the supervisor records why.
-13. **Ready for review (supervisor).** After the last commit, the supervisor waits for the pull
+13. **Ready for review (supervisor).** First the supervisor re-verifies the head the
+   retrospective produced. The retrospective changes no product code, but it may change what
+   verification means (the test catalog, a suite's command, a preparation script). If its commits
+   touch anything a build, a test, a suite or a factory gate reads, the supervisor runs the
+   selector again on the whole change and runs, on the new head, every `must` suite that is newly
+   selected or whose command or preparation changed. If one fails, revert the retrospective commit
+   that caused it rather than changing the product, and record why. Then it waits for the pull
    request's checks and review threads and marks it ready for review only as "Ready for review"
-   below describes.
+   below describes. The delivered evidence names the final head.
 
 ## Ready
 
