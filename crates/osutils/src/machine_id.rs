@@ -4,9 +4,12 @@ use anyhow::{ensure, Context, Error};
 use sha2::{Digest, Sha384};
 use uuid::Uuid;
 
+use sysdefs::osuuid::OsUuid;
+
 const MACHINE_ID_FILE: &str = "/etc/machine-id";
 const BOOT_ID_FILE: &str = "/proc/sys/kernel/random/boot_id";
 const PROC_STAT_FILE: &str = "/proc/stat";
+const PRODUCT_UUID_FILE: &str = "/sys/class/dmi/id/product_uuid";
 
 #[derive(Debug, Clone, Copy)]
 pub struct MachineId(u128);
@@ -76,6 +79,18 @@ pub fn boot_id() -> Result<String, Error> {
     MachineId::boot_id()
 }
 
+/// Reads the local DMI product UUID, preserving non-UUID values as relaxed strings.
+pub fn product_uuid() -> Result<OsUuid, Error> {
+    product_uuid_inner(PRODUCT_UUID_FILE)
+}
+
+fn product_uuid_inner(path: impl AsRef<Path>) -> Result<OsUuid, Error> {
+    let path = path.as_ref();
+    let contents = fs::read_to_string(path)
+        .with_context(|| format!("Failed to read product UUID from '{}'", path.display()))?;
+    Ok(OsUuid::from(contents.trim()))
+}
+
 /// Returns the current boot's start time as Unix epoch seconds, read from
 /// `/proc/stat`'s `btime` line - the same absolute wall-clock boot
 /// timestamp `systemctl show -p KernelTimestamp` exposes, but read directly
@@ -115,6 +130,45 @@ fn boot_time_inner(path: impl AsRef<Path>) -> Result<i64, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn product_uuid_inner_trims_and_parses_uuid() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("product_uuid");
+        fs::write(&path, " \t550e8400-e29b-41d4-a716-446655440000\n").unwrap();
+
+        assert_eq!(
+            product_uuid_inner(&path).unwrap(),
+            OsUuid::Uuid(Uuid::parse_str("550e8400-e29b-41d4-a716-446655440000").unwrap())
+        );
+    }
+
+    #[test]
+    fn product_uuid_inner_preserves_trimmed_relaxed_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("product_uuid");
+        for (contents, expected) in [(" \tvendor-id\n", "vendor-id"), (" \n\t", "")] {
+            fs::write(&path, contents).unwrap();
+            assert_eq!(
+                product_uuid_inner(&path).unwrap(),
+                OsUuid::Relaxed(expected.to_string())
+            );
+        }
+    }
+
+    #[test]
+    fn product_uuid_inner_reports_read_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("missing-product-uuid");
+
+        let error = product_uuid_inner(&path).unwrap_err();
+        assert!(error.to_string().contains("Failed to read product UUID"));
+        assert!(error.to_string().contains(&path.display().to_string()));
+        assert_eq!(
+            error.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::NotFound
+        );
+    }
 
     #[test]
     fn boot_time_inner_parses_btime_line() {
