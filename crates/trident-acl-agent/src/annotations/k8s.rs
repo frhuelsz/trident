@@ -15,7 +15,7 @@
 //! after a dropped or failed watch; that is governed entirely by
 //! `kube::runtime::watcher`'s built-in `default_backoff()`.
 
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use anyhow::{Context, Error};
 use futures::{stream::BoxStream, StreamExt, TryStreamExt};
@@ -30,9 +30,13 @@ use kube::{
     },
     Api, Client, Config, Error as KubeError,
 };
+use log::warn;
 use reqwest::StatusCode;
 use serde_json::json;
 use thiserror::Error;
+
+use osutils::dmi;
+use sysdefs::osuuid::OsUuid;
 
 use crate::core::config::KubernetesConfig;
 
@@ -41,6 +45,8 @@ use crate::core::config::KubernetesConfig;
 /// typical apiserver request-timeout defaults (~300s) while avoiding
 /// reconnect churn on an otherwise-healthy watch.
 const WATCH_TIMEOUT_SECS: u32 = 290;
+
+type UuidReader = Arc<dyn Fn() -> Result<OsUuid, Error> + Send + Sync>;
 
 #[derive(Debug, Error)]
 pub enum K8sClientError {
@@ -59,6 +65,8 @@ pub struct NodeClient {
     api: Api<Node>,
     poll_interval: Duration,
     cluster_url: String,
+    validate_node_uuid: bool,
+    uuid_reader: UuidReader,
 }
 
 impl NodeClient {
@@ -70,6 +78,8 @@ impl NodeClient {
             api: Api::all(client),
             poll_interval: config.watch_poll_interval,
             cluster_url,
+            validate_node_uuid: config.validate_node_uuid,
+            uuid_reader: Arc::new(dmi::get_product_uuid),
         })
     }
 
@@ -78,7 +88,8 @@ impl NodeClient {
     }
 
     pub async fn get_node(&self, name: &str) -> Result<Node, K8sClientError> {
-        self.api.get(name).await.map_err(map_kube_error)
+        let node = self.api.get(name).await.map_err(map_kube_error)?;
+        verify_get_result(node, name, self.validate_node_uuid, || (self.uuid_reader)())
     }
 
     pub async fn patch_node_labels(
@@ -142,12 +153,96 @@ impl NodeClient {
         let watcher_config = watcher::Config::default()
             .fields(&format!("metadata.name={name}"))
             .timeout(timeout_secs);
-
+        let validate_node_uuid = self.validate_node_uuid;
+        let read_uuid = self.uuid_reader.clone();
         watcher::watcher(self.api.clone(), watcher_config)
             .default_backoff()
             .touched_objects()
             .map_err(map_watch_error)
+            .and_then(move |node| {
+                futures::future::ready(verify_watch_result(node, &name, validate_node_uuid, || {
+                    read_uuid()
+                }))
+            })
             .boxed()
+    }
+}
+
+fn verify_node_identity(
+    node: &Node,
+    name: &str,
+    local_uuid: Result<OsUuid, anyhow::Error>,
+) -> Result<(), K8sClientError> {
+    let local_uuid = match local_uuid {
+        Ok(uuid) => uuid.to_string(),
+        Err(error) => {
+            warn!("Could not read local product UUID for Node '{name}'; skipping identity validation: {error:#}");
+            return Ok(());
+        }
+    };
+    if local_uuid.trim().is_empty() {
+        return Ok(());
+    }
+
+    let Some(node_uuid) = node
+        .status
+        .as_ref()
+        .and_then(|status| status.node_info.as_ref())
+        .map(|node_info| node_info.system_uuid.as_str())
+        .filter(|node_uuid| !node_uuid.is_empty())
+    else {
+        return Ok(());
+    };
+
+    if node_uuid.eq_ignore_ascii_case(&local_uuid) {
+        Ok(())
+    } else {
+        warn!(
+            "Kubernetes Node '{name}' systemUUID does not match local product UUID; treating Node as gone"
+        );
+        Err(K8sClientError::NodeGone)
+    }
+}
+
+fn verify_get_result<F>(
+    node: Node,
+    name: &str,
+    enabled: bool,
+    read_uuid: F,
+) -> Result<Node, K8sClientError>
+where
+    F: FnOnce() -> Result<OsUuid, Error>,
+{
+    verify_node_if_enabled(&node, name, enabled, read_uuid)?;
+    Ok(node)
+}
+
+fn verify_watch_result<F>(
+    node: Node,
+    name: &str,
+    enabled: bool,
+    read_uuid: F,
+) -> Result<Node, K8sClientError>
+where
+    F: FnOnce() -> Result<OsUuid, Error>,
+{
+    verify_node_if_enabled(&node, name, enabled, read_uuid)?;
+    Ok(node)
+}
+
+fn verify_node_if_enabled<F>(
+    node: &Node,
+    name: &str,
+    enabled: bool,
+    read_uuid: F,
+) -> Result<(), K8sClientError>
+where
+    F: FnOnce() -> Result<OsUuid, Error>,
+{
+    if enabled {
+        verify_node_identity(node, name, read_uuid())
+    } else {
+        Ok(())
     }
 }
 
@@ -207,6 +302,291 @@ async fn load_client_config(config: &KubernetesConfig) -> Result<Config, Error> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use mockito::Server;
+
+    fn node_with_uuid(system_uuid: &str) -> Node {
+        serde_json::from_value(json!({"status": {"nodeInfo": {"systemUUID": system_uuid}}}))
+            .unwrap()
+    }
+
+    fn local_uuid(value: &str) -> OsUuid {
+        OsUuid::from(value)
+    }
+
+    fn test_client(server_url: &str, enabled: bool, uuid_reader: UuidReader) -> NodeClient {
+        let client_config = Config::new(server_url.parse().unwrap());
+        let client = Client::try_from(client_config).unwrap();
+        NodeClient {
+            api: Api::all(client),
+            poll_interval: Duration::from_secs(290),
+            cluster_url: server_url.to_string(),
+            validate_node_uuid: enabled,
+            uuid_reader,
+        }
+    }
+
+    fn node_value(system_uuid: &str) -> serde_json::Value {
+        json!({
+            "apiVersion": "v1",
+            "kind": "Node",
+            "metadata": {"name": "node-a", "resourceVersion": "1"},
+            "status": {"nodeInfo": {"systemUUID": system_uuid}}
+        })
+    }
+
+    #[test]
+    fn node_identity_skips_unavailable_or_empty_values() {
+        let node = node_with_uuid("different");
+        assert!(verify_node_identity(&node, "node-a", Err(Error::msg("unavailable"))).is_ok());
+        assert!(verify_node_identity(&node, "node-a", Ok(local_uuid(" \t "))).is_ok());
+        assert!(verify_node_identity(&Node::default(), "node-a", Ok(local_uuid("local"))).is_ok());
+
+        let mut no_node_info = node.clone();
+        no_node_info.status = Some(Default::default());
+        assert!(verify_node_identity(&no_node_info, "node-a", Ok(local_uuid("local"))).is_ok());
+
+        assert!(
+            verify_node_identity(&node_with_uuid(""), "node-a", Ok(local_uuid("local"))).is_ok()
+        );
+    }
+
+    #[test]
+    fn node_identity_compares_ascii_case_insensitively_without_trimming_nonempty_local_uuid() {
+        assert!(verify_node_identity(
+            &node_with_uuid("1234-ABCD"),
+            "node-a",
+            Ok(local_uuid("1234-abcd"))
+        )
+        .is_ok());
+        assert!(matches!(
+            verify_node_identity(&node_with_uuid("ABC"), "node-a", Ok(local_uuid(" ABC "))),
+            Err(K8sClientError::NodeGone)
+        ));
+        assert!(verify_node_identity(
+            &node_with_uuid("1234-abcd"),
+            "node-a",
+            Ok(local_uuid("1234-ABCD"))
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn node_identity_mismatch_and_node_whitespace_are_node_gone() {
+        for node_uuid in ["other", "  ABC  ", "   "] {
+            assert!(matches!(
+                verify_node_identity(&node_with_uuid(node_uuid), "node-a", Ok(local_uuid("ABC"))),
+                Err(K8sClientError::NodeGone)
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn get_node_method_uses_validation_and_reader_only_when_enabled() {
+        let mut server = Server::new_async().await;
+        let get_mock = server
+            .mock("GET", "/api/v1/nodes/node-a")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(node_value("other").to_string())
+            .expect(1)
+            .create_async()
+            .await;
+        let reads = Arc::new(AtomicUsize::new(0));
+        let read_count = reads.clone();
+        let client = test_client(
+            &server.url(),
+            true,
+            Arc::new(move || {
+                read_count.fetch_add(1, Ordering::SeqCst);
+                Ok(local_uuid("uuid"))
+            }),
+        );
+        assert!(matches!(
+            client.get_node("node-a").await,
+            Err(K8sClientError::NodeGone)
+        ));
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+        get_mock.assert();
+
+        let mut server = Server::new_async().await;
+        let get_mock = server
+            .mock("GET", "/api/v1/nodes/node-a")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(node_value("other").to_string())
+            .expect(1)
+            .create_async()
+            .await;
+        let reads = Arc::new(AtomicUsize::new(0));
+        let read_count = reads.clone();
+        let client = test_client(
+            &server.url(),
+            false,
+            Arc::new(move || {
+                read_count.fetch_add(1, Ordering::SeqCst);
+                Ok(local_uuid("uuid"))
+            }),
+        );
+        assert!(client.get_node("node-a").await.is_ok());
+        assert_eq!(reads.load(Ordering::SeqCst), 0);
+        get_mock.assert();
+    }
+
+    #[tokio::test]
+    async fn watch_node_method_verifies_each_delivery_and_skips_when_disabled() {
+        let mut server = Server::new_async().await;
+        let list_mock = server
+            .mock("GET", "/api/v1/nodes")
+            .match_query(mockito::Matcher::Any)
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(
+                json!({
+                    "apiVersion": "v1",
+                    "kind": "NodeList",
+                    "metadata": {"resourceVersion": "1"},
+                    "items": [node_value("UUID"), node_value("uuid")]
+                })
+                .to_string(),
+            )
+            .expect(1)
+            .create_async()
+            .await;
+        let watch_mock = server
+            .mock("GET", "/api/v1/nodes")
+            .match_query(mockito::Matcher::Regex("watch".to_string()))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(format!(
+                "{{\"type\":\"ADDED\",\"object\":{}}}\n{{\"type\":\"MODIFIED\",\"object\":{}}}\n",
+                node_value("UUID"),
+                node_value("uuid")
+            ))
+            .expect(1)
+            .create_async()
+            .await;
+        let reads = Arc::new(AtomicUsize::new(0));
+        let read_count = reads.clone();
+        let client = test_client(
+            &server.url(),
+            true,
+            Arc::new(move || {
+                read_count.fetch_add(1, Ordering::SeqCst);
+                Ok(local_uuid("uUiD"))
+            }),
+        );
+        let deliveries = client
+            .watch_node("node-a".to_string())
+            .take(3)
+            .collect::<Vec<_>>()
+            .await;
+        assert_eq!(deliveries.len(), 3);
+        assert!(
+            deliveries.iter().all(|delivery| delivery.is_ok()),
+            "{deliveries:?}"
+        );
+        assert_eq!(reads.load(Ordering::SeqCst), 3);
+        list_mock.assert();
+        watch_mock.assert();
+
+        let mut server = Server::new_async().await;
+        let list_mock = server
+            .mock("GET", "/api/v1/nodes")
+            .match_query(mockito::Matcher::Any)
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(
+                json!({
+                    "apiVersion": "v1",
+                    "kind": "NodeList",
+                    "metadata": {"resourceVersion": "1"},
+                    "items": [node_value("other")]
+                })
+                .to_string(),
+            )
+            .expect(1)
+            .create_async()
+            .await;
+        let reads = Arc::new(AtomicUsize::new(0));
+        let read_count = reads.clone();
+        let client = test_client(
+            &server.url(),
+            false,
+            Arc::new(move || {
+                read_count.fetch_add(1, Ordering::SeqCst);
+                Ok(local_uuid("UUID"))
+            }),
+        );
+        let deliveries = client
+            .watch_node("node-a".to_string())
+            .take(1)
+            .collect::<Vec<_>>()
+            .await;
+        assert_eq!(deliveries.len(), 1);
+        assert!(deliveries[0].is_ok());
+        assert_eq!(reads.load(Ordering::SeqCst), 0);
+        list_mock.assert();
+    }
+
+    #[tokio::test]
+    async fn watch_node_method_reports_mismatching_watch_event_as_node_gone() {
+        let mut server = Server::new_async().await;
+        let list_mock = server
+            .mock("GET", "/api/v1/nodes")
+            .match_query(mockito::Matcher::Any)
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(
+                json!({
+                    "apiVersion": "v1",
+                    "kind": "NodeList",
+                    "metadata": {"resourceVersion": "1"},
+                    "items": [node_value("UUID")]
+                })
+                .to_string(),
+            )
+            .expect(1)
+            .create_async()
+            .await;
+        let watch_mock = server
+            .mock("GET", "/api/v1/nodes")
+            .match_query(mockito::Matcher::Regex("watch".to_string()))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(format!(
+                "{{\"type\":\"ADDED\",\"object\":{}}}\n",
+                node_value("different")
+            ))
+            .expect(1)
+            .create_async()
+            .await;
+        let reads = Arc::new(AtomicUsize::new(0));
+        let read_count = reads.clone();
+        let client = test_client(
+            &server.url(),
+            true,
+            Arc::new(move || {
+                read_count.fetch_add(1, Ordering::SeqCst);
+                Ok(local_uuid("uuid"))
+            }),
+        );
+
+        let deliveries = client
+            .watch_node("node-a".to_string())
+            .take(2)
+            .collect::<Vec<_>>()
+            .await;
+
+        assert_eq!(deliveries.len(), 2);
+        assert!(deliveries[0].is_ok());
+        assert!(matches!(deliveries[1], Err(K8sClientError::NodeGone)));
+        assert_eq!(reads.load(Ordering::SeqCst), 2);
+        list_mock.assert();
+        watch_mock.assert();
+    }
 
     fn error_response(code: u16) -> ErrorResponse {
         ErrorResponse {
