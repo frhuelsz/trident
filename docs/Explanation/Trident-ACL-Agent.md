@@ -352,10 +352,12 @@ on-node troubleshooting without running the full orchestrator loop.
 
 `--validate-connection nebraska` is the one place
 `TRIDENT_ACL_AGENT_NEBRASKA_ENDPOINT`, `TRIDENT_ACL_AGENT_NEBRASKA_APP_ID`,
-and `TRIDENT_ACL_AGENT_NEBRASKA_TRACK` are used: it issues a real
-update-check query against the configured endpoint/app id/track and reports
-whether the Omaha server is reachable. They default to deliberately invalid
-values (`https://nebraska.example.invalid/v1/update`, an all-zero UUID, and
+and `TRIDENT_ACL_AGENT_NEBRASKA_TRACK` are used: it sends an app-only Omaha
+connectivity request, with no update check, ping, or events. A well-formed
+response with the matching app counts as reachable, regardless of app status;
+transport errors or malformed and unexpected responses fail the check. These
+variables default to deliberately invalid values
+(`https://nebraska.example.invalid/v1/update`, an all-zero UUID, and
 `unspecified`, respectively) so this check fails loudly unless a deployment
 sets them. Since these variables otherwise play no role in the
 annotation-driven flow, there's no reason to add them to the service's

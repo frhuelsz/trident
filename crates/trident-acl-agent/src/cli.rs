@@ -42,9 +42,9 @@ pub enum ConnectionTarget {
     /// socket. Connecting is sufficient - no RPC call is needed, since the
     /// connection itself fails immediately if nothing is listening.
     Tridentd,
-    /// Validates reachability of the Nebraska/Omaha server by issuing a real
-    /// update-check query. Any well-formed Omaha response (including "no
-    /// update available") counts as success - only a network/transport
-    /// failure is treated as unreachable.
+    /// Validates Nebraska/Omaha connectivity with an app-only request (no
+    /// update check, ping, or events). A well-formed response with the
+    /// matching app succeeds regardless of app status; transport or protocol
+    /// errors fail.
     Nebraska,
 }
