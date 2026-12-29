@@ -1868,6 +1868,46 @@ impl<'de> DeserializeSeed<'de> for IdentityCaptureSeed<'_> {
     }
 }
 
+fn first_object_end_offset(raw_request: &str) -> Option<usize> {
+    let bytes = raw_request.as_bytes();
+    let start = bytes.iter().position(|byte| !byte.is_ascii_whitespace())?;
+    if bytes[start] != b'{' {
+        return None;
+    }
+
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+
+    for (index, &byte) in bytes.iter().enumerate().skip(start) {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                in_string = false;
+            }
+            continue;
+        }
+
+        match byte {
+            b'"' => in_string = true,
+            b'{' | b'[' => depth += 1,
+            b'}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(index + 1);
+                }
+            }
+            b']' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+
+    None
+}
+
 fn extract_invalid_request_identity(raw_request: &str) -> Option<(Uuid, String, Operation)> {
     let mut capture = IdentityCapture::default();
     let mut deserializer = serde_json::Deserializer::from_str(raw_request);
@@ -1878,6 +1918,12 @@ fn extract_invalid_request_identity(raw_request: &str) -> Option<(Uuid, String, 
     let _ = seed.deserialize(&mut deserializer);
     if !capture.map_complete || capture.duplicate {
         return None;
+    }
+
+    if let Some(first_object_end) = first_object_end_offset(raw_request) {
+        if raw_request[first_object_end..].contains('{') {
+            return None;
+        }
     }
 
     let node_update_id = Uuid::parse_str(capture.node_update_id.as_deref()?).ok()?;
@@ -3685,6 +3731,32 @@ mod tests {
         assert_eq!(invalid.operation_id, "raw-op");
         assert_eq!(invalid.operation, Operation::Rollback);
         assert!(snapshot.request.is_none());
+    }
+
+    #[test]
+    fn snapshot_rejects_complete_second_json_object() {
+        let node_update_id = Uuid::new_v4();
+        let raw = format!(
+            r#"{{"nodeUpdateId":"{node_update_id}","operationId":"raw-op","operation":"rollback"}}{{"operationId":"second-op"}}"#
+        );
+
+        let snapshot = snapshot_for_request(&raw);
+
+        assert!(snapshot.request.is_none());
+        assert!(snapshot.invalid_request.is_none());
+    }
+
+    #[test]
+    fn snapshot_rejects_second_object_after_invalid_trailing_text() {
+        let node_update_id = Uuid::new_v4();
+        let raw = format!(
+            r#"{{"nodeUpdateId":"{node_update_id}","operationId":"raw-op","operation":"rollback"}} trailing junk {{"operationId":"second-op"}}"#
+        );
+
+        let snapshot = snapshot_for_request(&raw);
+
+        assert!(snapshot.request.is_none());
+        assert!(snapshot.invalid_request.is_none());
     }
 
     #[test]
