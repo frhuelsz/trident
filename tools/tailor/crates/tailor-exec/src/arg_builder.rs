@@ -835,6 +835,56 @@ mod tests {
     }
 
     #[test]
+    fn baremetal_customize_args_keep_format_token_and_cosi_filename() {
+        let mut cell = sample_cell(
+            Operation::Customize,
+            BaseSource::Path {
+                path: "/base.raw".into(),
+                arch: None,
+            },
+        );
+        cell.output.format = OutputFormat::BaremetalImage;
+        let context = sample_context();
+
+        let args = build_ic_args(&cell, &context).unwrap();
+
+        assert_eq!(args[0], SUBCOMMAND_CUSTOMIZE);
+        assert!(
+            args.windows(2)
+                .any(|pair| { pair == [FLAG_OUTPUT_IMAGE_FORMAT, "baremetal-image"] })
+        );
+        assert!(
+            args.windows(2)
+                .any(|pair| { pair == [FLAG_OUTPUT_IMAGE_FILE, "/host/out/sample_cosi.cosi"] })
+        );
+    }
+
+    #[test]
+    fn baremetal_convert_args_keep_format_token_and_cosi_filename() {
+        let mut cell = sample_cell(
+            Operation::Convert,
+            BaseSource::Path {
+                path: "/base.raw".into(),
+                arch: None,
+            },
+        );
+        cell.output.format = OutputFormat::BaremetalImage;
+        let context = sample_context();
+
+        let args = build_ic_args(&cell, &context).unwrap();
+
+        assert_eq!(args[0], SUBCOMMAND_CONVERT);
+        assert!(
+            args.windows(2)
+                .any(|pair| { pair == [FLAG_OUTPUT_IMAGE_FORMAT, "baremetal-image"] })
+        );
+        assert!(
+            args.windows(2)
+                .any(|pair| { pair == [FLAG_OUTPUT_IMAGE_FILE, "/host/out/sample_cosi.cosi"] })
+        );
+    }
+
+    #[test]
     fn run_command_carries_the_docker_prelude() {
         let cell = sample_cell(
             Operation::Customize,

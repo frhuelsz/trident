@@ -1202,6 +1202,37 @@ mod tests {
         assert!(result.logs.contains("sample_cosi"));
     }
 
+    #[tokio::test]
+    async fn baremetal_dry_run_uses_cosi_staging_and_published_names() {
+        let executor = IcExecutor::new(NoopRuntime);
+        let mut cell = dry_run_cell();
+        cell.output.format = OutputFormat::BaremetalImage;
+        cell.output.compression = Some(Compression::Zstd);
+
+        let result = executor
+            .execute(&cell, &dry_run_context(), CancellationToken::new())
+            .await
+            .expect("dry-run must not require a container engine");
+
+        assert!(
+            result
+                .logs
+                .contains("--output-image-format baremetal-image")
+        );
+        assert!(
+            result
+                .logs
+                .contains("--output-image-file /host/out/sample_cosi.cosi"),
+            "staging name must use .cosi:\n{}",
+            result.logs
+        );
+        assert_eq!(
+            result.artifact_path,
+            PathBuf::from("/out/sample_cosi.cosi.zst")
+        );
+        assert!(!result.logs.contains("sample_cosi.raw"));
+    }
+
     #[derive(Debug)]
     struct MockSigner;
 
