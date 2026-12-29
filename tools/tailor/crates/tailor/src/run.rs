@@ -1473,7 +1473,7 @@ async fn build(
     let mut scheduled: BTreeSet<String> = BTreeSet::new();
     let mut order_only_prerequisites: BTreeSet<String> = BTreeSet::new();
     for node in ordered.iter().rev() {
-        if false {
+        if order_only_prerequisites.contains(node.name()) {
             for (owner, slug) in positional_slugs
                 .iter()
                 .filter(|(owner, _)| owner == node.name())
