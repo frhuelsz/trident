@@ -67,6 +67,41 @@ pub struct OsRelease {
 }
 
 impl OsRelease {
+    /// An empty OS release, used when no release metadata is available.
+    pub const EMPTY: Self = Self {
+        name: None,
+        id: None,
+        id_like: None,
+        pretty_name: None,
+        cpe_name: None,
+        variant: None,
+        variant_id: None,
+        version: None,
+        version_id: None,
+        version_codename: None,
+        build_id: None,
+        image_id: None,
+        image_version: None,
+        release_type: None,
+        home_url: None,
+        documentation_url: None,
+        support_url: None,
+        bug_report_url: None,
+        privacy_policy_url: None,
+        support_end: None,
+        logo: None,
+        ansi_color: None,
+        ansi_color_reverse: None,
+        vendor_name: None,
+        vendor_url: None,
+        experiment: None,
+        experiment_url: None,
+        default_hostname: None,
+        architecture: None,
+        sysext_level: None,
+        confext_level: None,
+    };
+
     /// Reads the contents of /etc/os-release and parses it into an OsRelease struct.
     pub fn read() -> Result<Self, Error> {
         Ok(Self::parse(
@@ -87,6 +122,9 @@ impl OsRelease {
     /// Returns the distribution of the host.
     pub fn get_distro(&self) -> Distro {
         match self.id.as_deref() {
+            Some("azurelinux") if self.variant_id.as_deref() == Some("azurecontainerlinux") => {
+                Distro::AzureContainerLinux
+            }
             Some("mariner") | Some("azurelinux") => Distro::AzureLinux(
                 self.version_id
                     .as_deref()
@@ -102,6 +140,7 @@ impl OsRelease {
                     })
                     .unwrap_or_default(),
             ),
+            Some("ubuntu") => Distro::Ubuntu,
             _ => Distro::Other,
         }
     }
@@ -256,10 +295,16 @@ impl ExtensionRelease {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Distro {
     AzureLinux(AzureLinuxRelease),
+    AzureContainerLinux,
+    Ubuntu,
     Other,
 }
 
 impl Distro {
+    pub fn is_acl(&self) -> bool {
+        self == &Distro::AzureContainerLinux
+    }
+
     pub fn is_azl2(&self) -> bool {
         self == &Distro::AzureLinux(AzureLinuxRelease::AzL2)
     }
@@ -281,6 +326,177 @@ pub enum AzureLinuxRelease {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_empty_os_release() {
+        assert_eq!(OsRelease::EMPTY, OsRelease::default());
+        assert_eq!(OsRelease::EMPTY.get_distro(), Distro::Other);
+    }
+
+    #[test]
+    fn test_get_distro_classification() {
+        let cases = [
+            (
+                OsRelease {
+                    id: Some("azurelinux".to_string()),
+                    variant_id: Some("azurecontainerlinux".to_string()),
+                    version_id: Some("2.0".to_string()),
+                    ..OsRelease::default()
+                },
+                Distro::AzureContainerLinux,
+            ),
+            (
+                OsRelease {
+                    id: Some("azurelinux".to_string()),
+                    variant_id: Some("azurecontainerlinux".to_string()),
+                    version_id: Some("3.0".to_string()),
+                    ..OsRelease::default()
+                },
+                Distro::AzureContainerLinux,
+            ),
+            (
+                OsRelease {
+                    id: Some("azurelinux".to_string()),
+                    variant_id: Some("azurecontainerlinux".to_string()),
+                    version_id: Some("unknown".to_string()),
+                    ..OsRelease::default()
+                },
+                Distro::AzureContainerLinux,
+            ),
+            (
+                OsRelease {
+                    id: Some("azurelinux".to_string()),
+                    variant_id: Some("azurecontainerlinux".to_string()),
+                    ..OsRelease::default()
+                },
+                Distro::AzureContainerLinux,
+            ),
+            (
+                OsRelease {
+                    id: Some("azurelinux".to_string()),
+                    version_id: Some("2.0".to_string()),
+                    ..OsRelease::default()
+                },
+                Distro::AzureLinux(AzureLinuxRelease::AzL2),
+            ),
+            (
+                OsRelease {
+                    id: Some("azurelinux".to_string()),
+                    variant_id: Some("other".to_string()),
+                    version_id: Some("2.0".to_string()),
+                    ..OsRelease::default()
+                },
+                Distro::AzureLinux(AzureLinuxRelease::AzL2),
+            ),
+            (
+                OsRelease {
+                    id: Some("mariner".to_string()),
+                    version_id: Some("3.0".to_string()),
+                    ..OsRelease::default()
+                },
+                Distro::AzureLinux(AzureLinuxRelease::AzL3),
+            ),
+            (
+                OsRelease {
+                    id: Some("mariner".to_string()),
+                    variant_id: Some("azurecontainerlinux".to_string()),
+                    version_id: Some("2.0".to_string()),
+                    ..OsRelease::default()
+                },
+                Distro::AzureLinux(AzureLinuxRelease::AzL2),
+            ),
+            (
+                OsRelease {
+                    id: Some("azurelinux".to_string()),
+                    version_id: Some("unknown".to_string()),
+                    ..OsRelease::default()
+                },
+                Distro::AzureLinux(AzureLinuxRelease::Other),
+            ),
+            (
+                OsRelease {
+                    id: Some("mariner".to_string()),
+                    ..OsRelease::default()
+                },
+                Distro::AzureLinux(AzureLinuxRelease::Other),
+            ),
+            (
+                OsRelease {
+                    id: Some("ubuntu".to_string()),
+                    id_like: Some("azurelinux".to_string()),
+                    variant_id: Some("azurecontainerlinux".to_string()),
+                    version_id: Some("3.0".to_string()),
+                    ..OsRelease::default()
+                },
+                Distro::Ubuntu,
+            ),
+            (
+                OsRelease {
+                    id: Some("other".to_string()),
+                    id_like: Some("ubuntu".to_string()),
+                    ..OsRelease::default()
+                },
+                Distro::Other,
+            ),
+            (
+                OsRelease {
+                    id: Some("other".to_string()),
+                    id_like: Some("azurelinux".to_string()),
+                    version_id: Some("2.0".to_string()),
+                    ..OsRelease::default()
+                },
+                Distro::Other,
+            ),
+            (OsRelease::default(), Distro::Other),
+        ];
+
+        for (os_release, expected) in cases {
+            assert_eq!(os_release.get_distro(), expected, "{os_release:?}");
+        }
+    }
+
+    #[test]
+    fn test_parse_acl_and_ubuntu_distro() {
+        let acl_release =
+            OsRelease::parse("ID=azurelinux\nVARIANT_ID=azurecontainerlinux\nVERSION_ID=3.0\n");
+        assert_eq!(acl_release.get_distro(), Distro::AzureContainerLinux);
+
+        let ubuntu_release = OsRelease::parse("ID=ubuntu\nID_LIKE=azurelinux\nVERSION_ID=3.0\n");
+        assert_eq!(ubuntu_release.get_distro(), Distro::Ubuntu);
+    }
+
+    #[test]
+    fn test_distro_helpers_are_exclusive() {
+        let cases = [
+            (
+                Distro::AzureLinux(AzureLinuxRelease::Other),
+                false,
+                false,
+                false,
+            ),
+            (
+                Distro::AzureLinux(AzureLinuxRelease::AzL2),
+                false,
+                true,
+                false,
+            ),
+            (
+                Distro::AzureLinux(AzureLinuxRelease::AzL3),
+                false,
+                false,
+                true,
+            ),
+            (Distro::AzureContainerLinux, true, false, false),
+            (Distro::Ubuntu, false, false, false),
+            (Distro::Other, false, false, false),
+        ];
+
+        for (distro, is_acl, is_azl2, is_azl3) in cases {
+            assert_eq!(distro.is_acl(), is_acl, "{distro:?}");
+            assert_eq!(distro.is_azl2(), is_azl2, "{distro:?}");
+            assert_eq!(distro.is_azl3(), is_azl3, "{distro:?}");
+        }
+    }
 
     #[test]
     fn test_parse_azl2() {
