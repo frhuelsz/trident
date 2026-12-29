@@ -1,0 +1,18 @@
+schemaVersion: 1
+
+previewFeatures:
+  - signing
+
+toolchains:
+  default: ic
+  entries:
+    - name: ic
+      container: registry.example/imagecustomizer
+      version: "2.0.0"
+
+signing:
+  default: test-ca
+  profiles:
+    test-ca:
+      backend: local-test-ca
+

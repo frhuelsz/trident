@@ -1,0 +1,17 @@
+name: consumer
+dependsOn: [prepare, foundation, skip-order-only]
+
+matrix:
+  channel: [stable, edge]
+
+outputs:
+  - format: cosi
+
+base:
+  azureLinux:
+    version: "3.0"
+    variant: minimal-os
+
+config:
+  os:
+    hostname: consumer

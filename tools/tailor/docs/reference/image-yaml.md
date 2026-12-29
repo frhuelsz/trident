@@ -233,6 +233,21 @@ optional only when the producer declares a single output.
 they contribute nothing to this image's fingerprint. Use it when an image must run after another but
 references none of its output. (An `image` base or input already implies the edge — don't restate it.)
 
+When `tailor build <consumer>` selects an image, tailor schedules the transitive dependency closure
+before the consumer. Each image named through `dependsOn` contributes all of its enabled cells,
+independent of the consumer's `-s/--select` or `--cell` filter; a fragment-level `skip` still excludes
+cells; the consumer's skip-pin does not unskip a matching prerequisite cell. Explicitly requesting
+the prerequisite with a matching `-s` or `--cell` does. Base and `inputs:` dependencies instead
+contribute only the producer cell paired to each selected consumer cell. A required paired cell is
+retained even when its fragment is skipped or the consumer's selector would otherwise exclude it. If
+an image is both explicitly requested and a prerequisite, its selected cells are combined with any
+dependency-required cells without scheduling a cell twice. Producers are built before their
+consumers, and signing is applied only to targets with cells in the resulting build schedule.
+
+An image marked `skip: true` is not pulled in solely as an order-only `dependsOn` prerequisite.
+Naming it explicitly still builds it, and a paired artifact dependency still schedules its required
+producer cell.
+
 ### Embedding an artifact with `inputs:`
 
 To consume a producer's artifact *inside* `config:` (e.g. as an IC `additionalFiles` source or a

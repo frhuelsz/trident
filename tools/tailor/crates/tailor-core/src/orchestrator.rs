@@ -702,17 +702,19 @@ pub fn cells_selected(target: &Arc<Target>, selector: &Selector) -> Result<Vec<C
     Ok(drop_skipped(matched, selector))
 }
 
-/// How a build run chooses each node's cells. The user `selector` applies only to explicitly
-/// **requested** targets; a target pulled in purely as a transitive producer instead builds exactly
-/// the cells a downstream consumer `required` (by slug). This prevents a `-s/--cell` selection meant
-/// for a consumer from excluding a producer's paired cell — or erroring because the producer lacks
-/// the selected axis (`meta/docs/2026-09-09-inter-image-dependencies.md` §4).
+/// How a build run chooses each node's cells. The user selector applies to explicitly requested
+/// targets; explicit `dependsOn` prerequisites build all non-skipped cells; base/input producers build
+/// exactly the paired cells a downstream consumer requires. This prevents a consumer's `-s/--cell`
+/// selection from excluding a required producer cell or erroring because the producer lacks the
+/// selected axis (`meta/docs/2026-09-09-inter-image-dependencies.md` §4).
 pub struct BuildSelection<'a> {
     /// The user's cell selection.
     pub selector: &'a Selector,
     /// Names of explicitly requested targets; empty means "every target is requested" (the selector
     /// applies everywhere, preserving the plain single-image behavior).
     pub requested: BTreeSet<String>,
+    /// Targets reached through an explicit `dependsOn` edge; all their non-skipped cells build.
+    pub all_enabled: BTreeSet<String>,
     /// Per-target set of cell slugs a downstream consumer requires — always built regardless of the
     /// selector or a cell's `skip`.
     pub required: BTreeMap<String, BTreeSet<String>>,
@@ -725,6 +727,7 @@ impl<'a> BuildSelection<'a> {
         Self {
             selector,
             requested: BTreeSet::new(),
+            all_enabled: BTreeSet::new(),
             required: BTreeMap::new(),
         }
     }
@@ -732,23 +735,25 @@ impl<'a> BuildSelection<'a> {
     /// This target's build cells under this selection.
     pub fn cells_for(&self, target: &Arc<Target>) -> Result<Vec<Cell>, CoreError> {
         let apply_selector = self.requested.is_empty() || self.requested.contains(target.name());
+        let all_enabled = self.all_enabled.contains(target.name()) && !target.definition.skip;
         select_node_cells(
             target,
             self.selector,
             apply_selector,
+            all_enabled,
             self.required.get(target.name()),
         )
     }
 }
 
-/// Choose a node's cells: the `selector`-matched cells (only when `apply_selector` — i.e. the node
-/// was explicitly requested) unioned with any dependency-`required` cells (looked up by slug and
-/// always included, even when `skip`ped or excluded by the selector). A pure transitive producer is
-/// built with `apply_selector = false`, so a consumer's `-s` selection never filters it.
+/// Choose a node's cells: selector matches for explicitly requested targets, every non-skipped cell
+/// for explicit `dependsOn` prerequisites, and dependency-required slugs (always included, even when
+/// skipped or excluded by the selector). Producer cells are deduplicated by slug.
 pub fn select_node_cells(
     target: &Arc<Target>,
     selector: &Selector,
     apply_selector: bool,
+    all_enabled: bool,
     required: Option<&BTreeSet<String>>,
 ) -> Result<Vec<Cell>, CoreError> {
     let mut chosen = Vec::new();
@@ -757,6 +762,17 @@ pub fn select_node_cells(
         for cell in cells_selected(target, selector)? {
             seen.insert(cell.slug.as_ref().to_owned());
             chosen.push(cell);
+        }
+    }
+    if all_enabled {
+        // A consumer's axis or slug selector must not pin a skipped prerequisite cell just because
+        // the prerequisite shares the same coordinate. Explicitly requested prerequisite cells were
+        // already admitted above through `cells_selected`; this pass is only the all-enabled role.
+        let no_selector_pin = Selector::default();
+        for cell in drop_skipped(cells(target)?, &no_selector_pin) {
+            if seen.insert(cell.slug.as_ref().to_owned()) {
+                chosen.push(cell);
+            }
         }
     }
     if let Some(required) = required {

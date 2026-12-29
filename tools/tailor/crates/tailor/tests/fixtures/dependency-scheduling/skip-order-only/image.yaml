@@ -1,0 +1,16 @@
+name: skip-order-only
+skip: true
+signing: true
+dependsOn: [skip-tail]
+
+matrix:
+  channel: [stable, edge]
+
+base:
+  azureLinux:
+    version: "3.0"
+    variant: minimal-os
+
+config:
+  os:
+    hostname: skip-order-only

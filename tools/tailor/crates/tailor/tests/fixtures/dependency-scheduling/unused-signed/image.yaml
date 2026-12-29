@@ -1,0 +1,14 @@
+name: unused-signed
+signing: true
+
+matrix:
+  channel: [stable, edge]
+
+base:
+  azureLinux:
+    version: "3.0"
+    variant: minimal-os
+
+config:
+  os:
+    hostname: unused-signed

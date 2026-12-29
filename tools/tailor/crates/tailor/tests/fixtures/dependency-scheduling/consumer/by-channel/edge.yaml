@@ -1,0 +1,4 @@
+base:
+  $set:
+    image: unused-signed
+    output: cosi

@@ -1,0 +1,16 @@
+name: base-consumer
+
+matrix:
+  channel: [stable, edge]
+
+outputs:
+  - format: cosi
+
+base:
+  image: base-producer
+  output: cosi
+  cell: { flavor: spicy }
+
+config:
+  os:
+    hostname: base-consumer

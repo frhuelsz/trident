@@ -1,0 +1,24 @@
+name: input-consumer
+
+inputs:
+  - name: payload
+    image: paired
+    output: cosi
+
+matrix:
+  channel: [stable, edge]
+
+outputs:
+  - format: cosi
+
+base:
+  azureLinux:
+    version: "3.0"
+    variant: minimal-os
+
+config:
+  os:
+    hostname: input-consumer
+    additionalFiles:
+      - source: "${inputs.payload}"
+        destination: /payload.cosi
