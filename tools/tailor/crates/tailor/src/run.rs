@@ -1469,6 +1469,27 @@ async fn build(
         let apply_selector = requested.contains(node.name());
         let node_cells =
             select_node_cells(node, &selection, apply_selector, required.get(node.name()))?;
+        // `dependsOn` is order-only: every enabled prerequisite cell must run, independently of
+        // this node's selector. Keep fragment skips by using the normal empty-selector path.
+        if !node_cells.is_empty() {
+            for dependency in &node.definition.depends_on {
+                let prerequisite = all_members
+                    .iter()
+                    .find(|member| member.name() == dependency)
+                    .ok_or_else(|| {
+                        AppError::Message(format!(
+                            "dependsOn image `{dependency}` for `{}` is not a workspace member",
+                            node.name()
+                        ))
+                    })?;
+                for cell in cells_selected(prerequisite, &Selector::default())? {
+                    required
+                        .entry(dependency.clone())
+                        .or_default()
+                        .insert(cell.slug.as_ref().to_owned());
+                }
+            }
+        }
         for cell in &node_cells {
             for (producer, slug) in imagedep::required_producers(cell, &all_members)? {
                 required.entry(producer).or_default().insert(slug);
@@ -1501,7 +1522,13 @@ async fn build(
             .get_or_insert_with(Runtime::default)
             .build_dir_base = Some(output_dir.join(TAILOR_STATE_DIR).join(BUILD_DIR));
     }
-    let signing = signing_requirements(&targets, tool.signing.as_ref())?;
+    let mut scheduled_targets = Vec::new();
+    for target in &ordered {
+        if !build_selection.cells_for(target)?.is_empty() {
+            scheduled_targets.push(Arc::clone(target));
+        }
+    }
+    let signing = signing_requirements(&scheduled_targets, tool.signing.as_ref())?;
     ensure_signing_preview(&tool, &signing)?;
     // Build one signer per required profile (a shared CA per build); `signer_for` resolves a cell to
     // its signer via the image name (meta/docs/2026-06-29-signing.md §6). Empty when nothing signs.
