@@ -122,6 +122,33 @@ pub(crate) struct CosiMetadata {
     /// Compression information.
     #[serde(default)]
     pub compression: Option<CompressionInfo>,
+
+    /// Bundled system and configuration extensions.
+    #[serde(default)]
+    pub(super) extensions: Option<Extensions>,
+}
+
+#[derive(Debug, Deserialize, Clone, Eq, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Extensions {
+    #[serde(default)]
+    sysexts: Vec<ExtensionImage>,
+
+    #[serde(default)]
+    confexts: Vec<ExtensionImage>,
+}
+
+#[derive(Debug, Deserialize, Clone, Eq, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ExtensionImage {
+    id: String,
+
+    image: ImageFile,
+
+    uncompressed_sha384: Sha384Hash,
+
+    #[serde(default)]
+    path: Option<PathBuf>,
 }
 
 impl CosiMetadata {
@@ -673,6 +700,7 @@ mod tests {
             bootloader: None,
             disk: None,
             compression: Default::default(),
+            extensions: None,
         };
 
         // No images
@@ -745,6 +773,7 @@ mod tests {
             bootloader: None,
             disk: None,
             compression: Default::default(),
+            extensions: None,
         };
 
         // No images
@@ -923,6 +952,148 @@ mod tests {
         // The validate call ensures we don't accidentally construct a shape that can't be used.
         let metadata: CosiMetadata = serde_json::from_value(metadata_with_extras).unwrap();
         metadata.validate().unwrap();
+    }
+
+    fn metadata_json_with_extensions(extensions: Value) -> Value {
+        let mut metadata = json!({
+            "version": "1.3",
+            "osArch": "x86_64",
+            "osRelease": "ID=test\nNAME=Test\n",
+            "images": []
+        });
+        metadata["extensions"] = extensions;
+        metadata
+    }
+
+    fn extension_entry_json() -> Value {
+        json!({
+            "id": "test-extension",
+            "image": {
+                "path": "images/test.raw.zst",
+                "compressedSize": 100,
+                "uncompressedSize": 200,
+                "sha384": SAMPLE_SHA384
+            },
+            "uncompressedSha384": SAMPLE_SHA384
+        })
+    }
+
+    #[test]
+    fn test_bundled_extensions_deserialization() {
+        let metadata: CosiMetadata = serde_json::from_str(include_str!(
+            "../../../../../tests/cosi/metadata_samples/v1.3/valid/bundled-extensions.json"
+        ))
+        .unwrap();
+        let extensions = metadata.extensions.unwrap();
+
+        assert_eq!(extensions.sysexts.len(), 1);
+        assert_eq!(extensions.confexts.len(), 1);
+
+        let sysext = &extensions.sysexts[0];
+        assert_eq!(sysext.id, "node-tools");
+        assert_eq!(
+            sysext.image.path,
+            PathBuf::from("images/extensions/node-tools.raw.zst")
+        );
+        assert_eq!(sysext.image.compressed_size, 41_943_040);
+        assert_eq!(sysext.image.uncompressed_size, 134_217_728);
+        assert_eq!(
+            sysext.image.sha384,
+            Sha384Hash::from("2decc64a828dbbb76779731cd4afd3b86cc4ad0af06f4afe594e72e62e33e520a6649719fe43f09f11d518e485eae0db")
+        );
+        assert_eq!(
+            sysext.uncompressed_sha384,
+            Sha384Hash::from("84a7c0032b78e8567104cdec33051891fac15b642ca72c2159d9bbad1d943a16568e8e381c56651d75a427aab933f330")
+        );
+        assert_eq!(sysext.path, None);
+
+        let confext = &extensions.confexts[0];
+        assert_eq!(confext.id, "node-defaults");
+        assert_eq!(
+            confext.image.path,
+            PathBuf::from("images/extensions/node-defaults.raw.zst")
+        );
+        assert_eq!(confext.image.compressed_size, 262_144);
+        assert_eq!(confext.image.uncompressed_size, 1_048_576);
+        assert_eq!(
+            confext.image.sha384,
+            Sha384Hash::from("98ea4adbbb8ce0220d109d53d65825bd5a565248e4af3a9346d088918e7856ac2c42e13461cac67dbf3711ff69695ec3")
+        );
+        assert_eq!(
+            confext.path,
+            Some(PathBuf::from("/var/lib/confexts/node-defaults.raw"))
+        );
+        assert_eq!(
+            confext.uncompressed_sha384,
+            Sha384Hash::from("173e55ea6d116742b4f9ed6e214f132c428fbcce0ebfb2ea4228d3f919069338932ec80ff705d2f8a3c97c78b319bfea")
+        );
+    }
+
+    #[test]
+    fn test_extensions_are_optional_and_arrays_default_empty() {
+        let mut metadata_json = metadata_json_with_extensions(Value::Null);
+        metadata_json.as_object_mut().unwrap().remove("extensions");
+        let without_extensions: CosiMetadata = serde_json::from_value(metadata_json).unwrap();
+        assert_eq!(without_extensions.extensions, None);
+
+        for extensions_json in [json!({}), json!({"sysexts": []}), json!({"confexts": []})] {
+            let metadata: CosiMetadata =
+                serde_json::from_value(metadata_json_with_extensions(extensions_json)).unwrap();
+            let extensions = metadata.extensions.unwrap();
+            assert!(extensions.sysexts.is_empty());
+            assert!(extensions.confexts.is_empty());
+        }
+    }
+
+    #[test]
+    fn test_extension_metadata_ignores_unknown_fields() {
+        let metadata: CosiMetadata = serde_json::from_value(metadata_json_with_extensions(json!({
+            "futureExtensionsField": true,
+            "sysexts": [{
+                "id": "future-compatible",
+                "image": {
+                    "path": "images/future.raw.zst",
+                    "compressedSize": 100,
+                    "uncompressedSize": 200,
+                    "sha384": SAMPLE_SHA384,
+                    "futureImageField": "ignored"
+                },
+                "uncompressedSha384": SAMPLE_SHA384,
+                "futureEntryField": {"ignored": true}
+            }]
+        })))
+        .unwrap();
+
+        let sysext = &metadata.extensions.unwrap().sysexts[0];
+        assert_eq!(sysext.id, "future-compatible");
+        assert_eq!(sysext.image.path, PathBuf::from("images/future.raw.zst"));
+        assert_eq!(sysext.uncompressed_sha384, Sha384Hash::from(SAMPLE_SHA384));
+    }
+
+    #[test]
+    fn test_extension_metadata_requires_fields_and_sha384_hashes() {
+        for missing_field in ["id", "image", "uncompressedSha384"] {
+            let mut metadata = metadata_json_with_extensions(json!({
+                "sysexts": [extension_entry_json()]
+            }));
+            metadata["extensions"]["sysexts"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove(missing_field);
+            serde_json::from_value::<CosiMetadata>(metadata).unwrap_err();
+        }
+
+        for invalid_hash_field in ["sha384", "uncompressedSha384"] {
+            let mut metadata = metadata_json_with_extensions(json!({
+                "sysexts": [extension_entry_json()]
+            }));
+            if invalid_hash_field == "sha384" {
+                metadata["extensions"]["sysexts"][0]["image"]["sha384"] = json!("invalid");
+            } else {
+                metadata["extensions"]["sysexts"][0]["uncompressedSha384"] = json!("invalid");
+            }
+            serde_json::from_value::<CosiMetadata>(metadata).unwrap_err();
+        }
     }
 
     #[test]
