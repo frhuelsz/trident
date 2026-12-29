@@ -1002,18 +1002,13 @@ mod tests {
 
     #[test]
     fn check_offer_labels_resolve_via_default_source() {
-        // Digest generated with:
-        //   echo -n "trident-cosi-metadata-round-trip-test" | openssl dgst -sha384 -binary | openssl base64 -A
-        //   echo -n "trident-cosi-metadata-round-trip-test" | openssl dgst -sha384
-        const BASE64_DIGEST: &str =
-            "8e1AenlmEPzn7npBv5uxbUi2OO2frCiT52sDgbw/RM077QgziRyh7wCIy2YcHvRx";
         const HEX_DIGEST: &str =
             "f1ed407a796610fce7ee7a41bf9bb16d48b638ed9fac2893e76b0381bc3f44cd3bed0833891ca1ef0088cb661c1ef471";
         let client = client_with(&format!(
             r#"<response protocol="3.0" server="n"><app appid="app-1" status="ok"><updatecheck status="ok"><urls><url codebase="https://updates.example.com/"/></urls><manifest version="2.0.0"><packages>
               <package name="os.cosi" hash="LEGACY" size="10" required="true">
                 <labels>
-                  <label key="cosi.metadata.sha384" value="{BASE64_DIGEST}"/>
+                  <label key="cosi.metadata.sha384" value="{HEX_DIGEST}"/>
                 </labels>
               </package>
             </packages></manifest></updatecheck></app></response>"#
@@ -1033,11 +1028,13 @@ mod tests {
     fn check_offer_absent_labels_default_source_is_missing() {
         // No <labels> element at all, but a legacy hash is present - the
         // default source (Labels) must not fall back to it.
-        let client = client_with(
+        const BASE64_DIGEST: &str =
+            "8e1AenlmEPzn7npBv5uxbUi2OO2frCiT52sDgbw/RM077QgziRyh7wCIy2YcHvRx";
+        let client = client_with(&format!(
             r#"<response protocol="3.0" server="n"><app appid="app-1" status="ok"><updatecheck status="ok"><urls><url codebase="https://updates.example.com/"/></urls><manifest version="2.0.0"><packages>
-              <package name="os.cosi" hash="LEGACY" size="10" required="true"/>
-            </packages></manifest></updatecheck></app></response>"#,
-        );
+                  <package name="os.cosi" hash="{BASE64_DIGEST}" size="10" required="true"/>
+                </packages></manifest></updatecheck></app></response>"#
+        ));
         match client.check_for_update(&Version::new(1, 0, 0)).unwrap() {
             CheckOutcome::UpdateAvailable(offer) => {
                 let err =
@@ -1056,11 +1053,13 @@ mod tests {
         // A <labels> element is present but has no <label> children - must
         // behave the same as it being absent entirely, not as an error or
         // as a fallback to the legacy hash.
-        let client = client_with(
+        const BASE64_DIGEST: &str =
+            "8e1AenlmEPzn7npBv5uxbUi2OO2frCiT52sDgbw/RM077QgziRyh7wCIy2YcHvRx";
+        let client = client_with(&format!(
             r#"<response protocol="3.0" server="n"><app appid="app-1" status="ok"><updatecheck status="ok"><urls><url codebase="https://updates.example.com/"/></urls><manifest version="2.0.0"><packages>
-              <package name="os.cosi" hash="LEGACY" size="10" required="true"><labels></labels></package>
-            </packages></manifest></updatecheck></app></response>"#,
-        );
+                  <package name="os.cosi" hash="{BASE64_DIGEST}" size="10" required="true"><labels></labels></package>
+                </packages></manifest></updatecheck></app></response>"#
+        ));
         match client.check_for_update(&Version::new(1, 0, 0)).unwrap() {
             CheckOutcome::UpdateAvailable(offer) => {
                 let err =
@@ -1080,16 +1079,14 @@ mod tests {
         // documents last-in-document-wins for this case (Nebraska has no
         // uniqueness guarantee on label keys), so the second value must be
         // the one the resolver sees, end to end through real XML.
-        const BASE64_DIGEST: &str =
-            "8e1AenlmEPzn7npBv5uxbUi2OO2frCiT52sDgbw/RM077QgziRyh7wCIy2YcHvRx";
         const HEX_DIGEST: &str =
             "f1ed407a796610fce7ee7a41bf9bb16d48b638ed9fac2893e76b0381bc3f44cd3bed0833891ca1ef0088cb661c1ef471";
         let client = client_with(&format!(
             r#"<response protocol="3.0" server="n"><app appid="app-1" status="ok"><updatecheck status="ok"><urls><url codebase="https://updates.example.com/"/></urls><manifest version="2.0.0"><packages>
               <package name="os.cosi" size="10" required="true">
                 <labels>
-                  <label key="cosi.metadata.sha384" value="FIRST-NOT-VALID-BASE64!!"/>
-                  <label key="cosi.metadata.sha384" value="{BASE64_DIGEST}"/>
+                  <label key="cosi.metadata.sha384" value="NOT-HEX!!"/>
+                  <label key="cosi.metadata.sha384" value="{HEX_DIGEST}"/>
                 </labels>
               </package>
             </packages></manifest></updatecheck></app></response>"#

@@ -76,40 +76,54 @@ pub enum CosiSha384Error {
     /// a SHA-384 digest.
     #[error("COSI metadata SHA-384 decodes to {0} bytes, expected {SHA384_LEN_BYTES} (SHA-384)")]
     WrongLength(usize),
+
+    /// The selected label is not exactly 96 hexadecimal characters
+    /// encoding a 48-byte SHA-384 digest.
+    #[error("COSI metadata SHA-384 label is not a valid 48-byte hexadecimal digest: {0}")]
+    InvalidHex(hex::FromHexError),
 }
 
 /// Resolves `package`'s COSI metadata SHA-384, per `source`, into the
 /// hex-encoded form Trident's gRPC `image.sha384` Host Configuration field
 /// expects.
 ///
-/// This is a straight re-encode (base64 -> raw bytes -> hex), not a real
-/// hash-family conversion: our Nebraska deployment already stores a SHA-384
-/// digest in the selected source, just base64-encoded instead of hex.
+/// Labels are returned byte-for-byte as supplied after strict hexadecimal
+/// validation. The legacy hash source is decoded from base64 and re-encoded
+/// as lowercase hexadecimal.
 pub fn resolve_cosi_sha384(
     package: &PackageFile,
     source: CosiSha384Source,
 ) -> Result<String, CosiSha384Error> {
-    let raw = match source {
-        CosiSha384Source::Labels => package.label(COSI_SHA384_LABEL_KEY),
-        CosiSha384Source::Hash => package.hash.as_ref().map(|h| h.sha1.as_str()),
-    }
-    .ok_or(CosiSha384Error::Missing(source))?;
+    match source {
+        CosiSha384Source::Labels => {
+            let raw = package
+                .label(COSI_SHA384_LABEL_KEY)
+                .ok_or(CosiSha384Error::Missing(source))?;
+            let mut buf = [0u8; SHA384_LEN_BYTES];
+            hex::decode_to_slice(raw, &mut buf).map_err(CosiSha384Error::InvalidHex)?;
+            Ok(raw.to_string())
+        }
+        CosiSha384Source::Hash => {
+            let raw = package
+                .hash
+                .as_ref()
+                .map(|h| h.sha1.as_str())
+                .ok_or(CosiSha384Error::Missing(source))?;
 
-    // Decode straight into a fixed-size stack buffer instead of
-    // `Engine::decode`'s allocating `Vec<u8>` output: a malicious or buggy
-    // Nebraska response could otherwise send an arbitrarily large base64
-    // string, forcing a large allocation before we ever get to checking the
-    // decoded length below. `decode_slice` rejects any input that would
-    // decode to more than `SHA384_LEN_BYTES` without allocating
-    // proportionally to the (untrusted) input size.
-    let mut buf = [0u8; SHA384_LEN_BYTES];
-    let decoded_len = STANDARD
-        .decode_slice(raw, &mut buf)
-        .map_err(CosiSha384Error::InvalidBase64)?;
-    if decoded_len != SHA384_LEN_BYTES {
-        return Err(CosiSha384Error::WrongLength(decoded_len));
+            // Decode straight into a fixed-size stack buffer instead of
+            // `Engine::decode`'s allocating `Vec<u8>` output: a malicious or
+            // buggy Nebraska response could otherwise force an arbitrarily
+            // large allocation before the decoded length is checked.
+            let mut buf = [0u8; SHA384_LEN_BYTES];
+            let decoded_len = STANDARD
+                .decode_slice(raw, &mut buf)
+                .map_err(CosiSha384Error::InvalidBase64)?;
+            if decoded_len != SHA384_LEN_BYTES {
+                return Err(CosiSha384Error::WrongLength(decoded_len));
+            }
+            Ok(hex::encode(buf))
+        }
     }
-    Ok(hex::encode(buf))
 }
 
 #[cfg(test)]
@@ -147,7 +161,7 @@ mod tests {
 
     #[test]
     fn resolves_from_label_with_labels_source() {
-        let package = package_file(Some("LEGACY"), &[("cosi.metadata.sha384", BASE64_DIGEST)]);
+        let package = package_file(Some("LEGACY"), &[("cosi.metadata.sha384", HEX_DIGEST)]);
         assert_eq!(
             resolve_cosi_sha384(&package, CosiSha384Source::Labels).unwrap(),
             HEX_DIGEST
@@ -155,10 +169,61 @@ mod tests {
     }
 
     #[test]
+    fn preserves_uppercase_and_mixed_case_label_text() {
+        let lowercase = HEX_DIGEST.to_string();
+        let uppercase = lowercase.to_uppercase();
+        let alternating = "aB".repeat(48);
+        let mixed = lowercase
+            .chars()
+            .enumerate()
+            .map(|(i, c)| {
+                if i % 2 == 0 {
+                    c.to_ascii_uppercase()
+                } else {
+                    c
+                }
+            })
+            .collect::<String>();
+
+        for label in [&lowercase, &uppercase, &mixed, &alternating] {
+            let package = package_file(None, &[("cosi.metadata.sha384", label)]);
+            assert_eq!(
+                resolve_cosi_sha384(&package, CosiSha384Source::Labels).unwrap(),
+                *label
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_label_values_without_hash_fallback() {
+        let labels = vec![
+            String::new(),
+            "8e1AenlmEPzn7npBv5uxbUi2OO2frCiT52sDgbw/RM077QgziRyh7wCIy2YcHvRx".to_string(),
+            "g".repeat(96),
+            "a".repeat(94),
+            "a".repeat(95),
+            "a".repeat(98),
+            "ab".repeat(47),
+            "ab".repeat(49),
+        ];
+        for label in &labels {
+            let package = package_file(
+                Some(BASE64_DIGEST),
+                &[("cosi.metadata.sha384", label.as_str())],
+            );
+            let err = resolve_cosi_sha384(&package, CosiSha384Source::Labels).unwrap_err();
+            assert!(
+                matches!(err, CosiSha384Error::InvalidHex(_)),
+                "label {label:?} should return InvalidHex"
+            );
+        }
+    }
+
+    #[test]
     fn missing_label_with_labels_source_is_an_error() {
         // No implicit fallback: a legacy `hash` attribute being present
         // does not help when the configured source is Labels.
-        let package = package_file(Some("LEGACY"), &[]);
+        let package = package_file(Some(BASE64_DIGEST), &[]);
         let err = resolve_cosi_sha384(&package, CosiSha384Source::Labels).unwrap_err();
         assert!(matches!(
             err,
@@ -180,7 +245,7 @@ mod tests {
         // No implicit fallback the other direction either: a <labels>
         // element being present does not help when the configured source
         // is Hash.
-        let package = package_file(None, &[("cosi.metadata.sha384", BASE64_DIGEST)]);
+        let package = package_file(None, &[("cosi.metadata.sha384", HEX_DIGEST)]);
         let err = resolve_cosi_sha384(&package, CosiSha384Source::Hash).unwrap_err();
         assert!(matches!(
             err,
