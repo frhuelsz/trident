@@ -174,18 +174,15 @@ fn unquoted_braces(line: &str) -> Vec<char> {
     braces
 }
 
-/// Whether a recognized GRUB block header has an opening brace outside quotes
-/// and `${...}` variable expansions.
-fn has_unquoted_block_opening(line: &str) -> bool {
-    unquoted_braces(line).contains(&'{')
-}
-
-/// Whether a line is a standalone block closer, optionally followed by a comment.
+/// Whether a line is a block closer, optionally followed by a semicolon and comment.
 fn is_block_close(line: &str) -> bool {
     let Some(rest) = line.trim_start().strip_prefix('}') else {
         return false;
     };
-    let rest = rest.trim();
+    let rest = rest
+        .trim()
+        .strip_prefix(';')
+        .map_or(rest.trim(), |after_semicolon| after_semicolon.trim());
     rest.is_empty() || rest.starts_with('#')
 }
 
@@ -209,7 +206,8 @@ fn find_non_recovery_linux_lines(content: &str) -> Result<Vec<String>, Error> {
         };
 
         if keyword == "menuentry" || keyword == "submenu" {
-            if has_unquoted_block_opening(line) {
+            let braces = unquoted_braces(line);
+            if let Some(opening_index) = braces.iter().position(|brace| *brace == '{') {
                 let is_top_level = blocks.iter().all(|block| matches!(block, GrubBlock::Other));
                 if keyword == "submenu" {
                     blocks.push(GrubBlock::Submenu);
@@ -226,6 +224,16 @@ fn find_non_recovery_linux_lines(content: &str) -> Result<Vec<String>, Error> {
                     blocks.push(GrubBlock::Menuentry {
                         collect_linux: is_top_level && !is_recovery,
                     });
+                }
+
+                // Generated configs can emit an empty block as `{ }` on its
+                // header. Close only the scope we just opened.
+                if braces
+                    .iter()
+                    .skip(opening_index + 1)
+                    .any(|brace| *brace == '}')
+                {
+                    blocks.pop();
                 }
             }
             continue;
@@ -436,6 +444,50 @@ mod tests {
         assert_eq!(
             find_non_recovery_linux_lines(grub_cfg).unwrap(),
             vec!["/boot/vmlinuz root=/dev/sda1"]
+        );
+    }
+
+    #[test]
+    fn test_inline_empty_menuentry_closes_before_stray_linux() {
+        let grub_cfg = indoc::indoc! {r#"
+            menuentry 'Empty' { }
+            linux /boot/stray root=/dev/stray
+        "#};
+
+        assert!(find_non_recovery_linux_lines(grub_cfg).is_err());
+    }
+
+    #[test]
+    fn test_semicolon_menuentry_close_ignores_following_linux() {
+        let grub_cfg = indoc::indoc! {r#"
+            menuentry 'Linux' {
+                linux /boot/current root=/dev/current
+            } ;
+            linux /boot/stray root=/dev/stray
+        "#};
+
+        assert_eq!(
+            find_non_recovery_linux_lines(grub_cfg).unwrap(),
+            vec!["/boot/current root=/dev/current"]
+        );
+    }
+
+    #[test]
+    fn test_semicolon_submenu_closers_allow_following_root_entry() {
+        let grub_cfg = indoc::indoc! {r#"
+            submenu 'Advanced options' {
+                menuentry 'Older kernel' {
+                    linux /boot/old root=/dev/old
+                } ;
+            } ;
+            menuentry 'Current kernel' {
+                linux /boot/current root=/dev/current
+            }
+        "#};
+
+        assert_eq!(
+            find_non_recovery_linux_lines(grub_cfg).unwrap(),
+            vec!["/boot/current root=/dev/current"]
         );
     }
 
