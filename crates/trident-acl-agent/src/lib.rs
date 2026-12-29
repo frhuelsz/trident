@@ -19,7 +19,7 @@ use url::Url;
 
 use crate::core::{
     error::AgentError,
-    nebraska::{Client, MachineId, NebraskaError},
+    nebraska::{Client, MachineId},
     version::FALLBACK_ALWAYS_VERSION,
 };
 
@@ -73,15 +73,11 @@ pub fn check_nebraska_reachable(
 ) -> Result<(), AgentError> {
     let machine_id = build_machine_id(machine_id_source)?;
     let client = Client::new(url.clone(), app_id, track, machine_id);
-    match client.check_for_update(
+    match client.check_reachable(
         &Version::parse(FALLBACK_ALWAYS_VERSION)
             .expect("invariant: FALLBACK_ALWAYS_VERSION is valid semver"),
     ) {
         Ok(_) => Ok(()),
-        // A well-formed response reporting a non-OK app/update-check status
-        // still proves the server is reachable and speaking Omaha; only a
-        // transport/parse-level failure means it is not.
-        Err(NebraskaError::ServerError(_)) => Ok(()),
         Err(err) => Err(AgentError::Nebraska(err.to_string())),
     }
 }
@@ -91,8 +87,40 @@ mod tests {
     use super::*;
 
     use indoc::indoc;
+    use mockito::Matcher;
     use mockito::Server;
     use url::Url;
+
+    #[test]
+    fn test_check_nebraska_reachable_posts_one_bare_app() {
+        let mut server = Server::new();
+
+        let omaha_mock = server
+            .mock("POST", "/")
+            .match_body(Matcher::Regex(
+                r#"(?s)^<\?xml version="1\.0" encoding="UTF-8"\?>\n?<request protocol="3\.0" ismachine="1" sessionid="[0-9a-f-]+"><os platform="linux" version="0\.0\.0" arch="(?:amd64|aarch64)"/><app appid="test" version="0\.0\.0" track="track" machineid="[0-9a-f-]+"/></request>$"#
+                    .to_string(),
+            ))
+            .with_status(200)
+            .with_body(indoc! {r#"
+                <?xml version="1.0" encoding="UTF-8"?>
+                <response protocol="3.0" server="mock">
+                    <daystart elapsed_seconds="0"/>
+                    <app appid="test" status="ok"/>
+                </response>"#})
+            .expect(1)
+            .create();
+
+        check_nebraska_reachable(
+            &Url::parse(&server.url()).unwrap(),
+            "test",
+            "track",
+            IdSource::MachineIdHashed,
+        )
+        .unwrap();
+
+        omaha_mock.assert();
+    }
 
     #[test]
     fn test_check_nebraska_reachable_succeeds_on_error_app_status() {
@@ -111,9 +139,7 @@ mod tests {
                 <?xml version="1.0" encoding="UTF-8"?>
                 <response protocol="3.0" server="mock">
                     <daystart elapsed_seconds="0"/>
-                    <app appid="test" status="error-unknownApplication">
-                        <updatecheck status="error-internal"></updatecheck>
-                    </app>
+                    <app appid="test" status="error-unknownApplication"/>
                 </response>"#})
             .expect(1)
             .create();
@@ -140,5 +166,93 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(err, AgentError::Nebraska(_)));
+    }
+
+    #[test]
+    fn test_check_nebraska_reachable_fails_on_http_error() {
+        let mut server = Server::new();
+        let omaha_mock = server.mock("POST", "/").with_status(503).expect(1).create();
+
+        let err = check_nebraska_reachable(
+            &Url::parse(&server.url()).unwrap(),
+            "test",
+            "track",
+            IdSource::MachineIdHashed,
+        )
+        .unwrap_err();
+        assert!(matches!(err, AgentError::Nebraska(_)));
+        omaha_mock.assert();
+    }
+
+    #[test]
+    fn test_check_nebraska_reachable_fails_on_malformed_xml() {
+        let mut server = Server::new();
+        let omaha_mock = server
+            .mock("POST", "/")
+            .with_status(200)
+            .with_body("<response>")
+            .expect(1)
+            .create();
+
+        let err = check_nebraska_reachable(
+            &Url::parse(&server.url()).unwrap(),
+            "test",
+            "track",
+            IdSource::MachineIdHashed,
+        )
+        .unwrap_err();
+        assert!(matches!(err, AgentError::Nebraska(_)));
+        omaha_mock.assert();
+    }
+
+    #[test]
+    fn test_check_nebraska_reachable_fails_when_response_app_is_missing() {
+        let mut server = Server::new();
+        let omaha_mock = server
+            .mock("POST", "/")
+            .with_status(200)
+            .with_body(indoc! {r#"
+                <?xml version="1.0" encoding="UTF-8"?>
+                <response protocol="3.0" server="mock">
+                    <daystart elapsed_seconds="0"/>
+                </response>"#})
+            .expect(1)
+            .create();
+
+        let err = check_nebraska_reachable(
+            &Url::parse(&server.url()).unwrap(),
+            "test",
+            "track",
+            IdSource::MachineIdHashed,
+        )
+        .unwrap_err();
+        assert!(matches!(err, AgentError::Nebraska(_)));
+        omaha_mock.assert();
+    }
+
+    #[test]
+    fn test_check_nebraska_reachable_fails_when_response_app_mismatches() {
+        let mut server = Server::new();
+        let omaha_mock = server
+            .mock("POST", "/")
+            .with_status(200)
+            .with_body(indoc! {r#"
+                <?xml version="1.0" encoding="UTF-8"?>
+                <response protocol="3.0" server="mock">
+                    <daystart elapsed_seconds="0"/>
+                    <app appid="other" status="ok"/>
+                </response>"#})
+            .expect(1)
+            .create();
+
+        let err = check_nebraska_reachable(
+            &Url::parse(&server.url()).unwrap(),
+            "test",
+            "track",
+            IdSource::MachineIdHashed,
+        )
+        .unwrap_err();
+        assert!(matches!(err, AgentError::Nebraska(_)));
+        omaha_mock.assert();
     }
 }

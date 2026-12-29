@@ -419,6 +419,16 @@ impl<T: Transport> Client<T> {
         self.interpret_check(response)
     }
 
+    /// Checks that Nebraska is reachable and returns a well-formed Omaha
+    /// response for this client's app, without adding an update check, ping,
+    /// event, or any other state-changing app child.
+    pub(crate) fn check_reachable(&self, current_version: &Version) -> Result<(), NebraskaError> {
+        let app = self.app(current_version);
+        let response = self.send(app)?;
+        self.app_response(&response)?;
+        Ok(())
+    }
+
     /// Reports a [`ProgressEvent`] for an in-flight update.
     ///
     /// Only valid after a successful [`check_for_update`](Client::check_for_update)
