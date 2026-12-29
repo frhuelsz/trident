@@ -331,6 +331,9 @@ pub(crate) enum BootloaderType {
     #[serde(rename = "systemd-boot")]
     SystemdBoot,
 
+    #[serde(rename = "efitreeloader-mshv-systemd-boot")]
+    EfitreeloaderMshvSystemdBoot,
+
     #[serde(rename = "grub")]
     Grub,
 
@@ -479,6 +482,26 @@ mod tests {
         assert_invalid_version(r#""1.0.0""#);
         assert_invalid_version(r#""abcd.efgh""#);
         assert_invalid_version(r#""hello there""#);
+    }
+
+    #[test]
+    fn test_bootloader_type_deserialization() {
+        let bootloader: Bootloader = serde_json::from_value(json!({
+            "type": "efitreeloader-mshv-systemd-boot",
+            "systemdBoot": { "entries": [] }
+        }))
+        .unwrap();
+        assert_eq!(
+            bootloader.bootloader_type,
+            BootloaderType::EfitreeloaderMshvSystemdBoot
+        );
+
+        let bootloader: Bootloader =
+            serde_json::from_value(json!({ "type": "some-other-bootloader" })).unwrap();
+        assert_eq!(
+            bootloader.bootloader_type,
+            BootloaderType::Unknown("some-other-bootloader".to_string())
+        );
     }
 
     fn mock_image_file() -> ImageFile {

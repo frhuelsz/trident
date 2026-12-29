@@ -1,0 +1,39 @@
+{
+  "version": "1.2",
+  "osArch": "x86_64",
+  "osRelease": "ID=azurelinux\nVERSION_ID=3.0\n",
+  "images": [],
+  "osPackages": [],
+  "bootloader": {
+    "type": "efitreeloader-mshv-systemd-boot",
+    "systemdBoot": {
+      "entries": [
+        {
+          "type": "uki-standalone",
+          "path": "EFI/Linux/uki.efi",
+          "cmdline": "quiet",
+          "kernel": "vmlinuz"
+        }
+      ]
+    }
+  },
+  "disk": {
+    "size": 32768,
+    "type": "gpt",
+    "lbaSize": 512,
+    "gptRegions": [
+      {
+        "image": {
+          "path": "images/primary-gpt.rawzst",
+          "compressedSize": 1,
+          "uncompressedSize": 1,
+          "sha384": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+        },
+        "type": "primary-gpt"
+      }
+    ]
+  },
+  "compression": {
+    "maxWindowLog": 22
+  }
+}

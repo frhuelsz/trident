@@ -45,12 +45,18 @@ impl CosiMetadata {
                 }
 
                 // Systemd-boot without entries is invalid
-                (BootloaderType::SystemdBoot, None) => {
+                (
+                    BootloaderType::SystemdBoot | BootloaderType::EfitreeloaderMshvSystemdBoot,
+                    None,
+                ) => {
                     return mk_err(CosiMetadataErrorKind::V1_1SystemdBootMissingEntries);
                 }
 
                 // Systemd-boot with not exactly 1 UKI entry is invalid for this version of Trident
-                (BootloaderType::SystemdBoot, Some(systemd_boot)) => {
+                (
+                    BootloaderType::SystemdBoot | BootloaderType::EfitreeloaderMshvSystemdBoot,
+                    Some(systemd_boot),
+                ) => {
                     match systemd_boot.entries.as_slice() {
                         // No entries is invalid
                         [] => {
@@ -255,9 +261,62 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use std::{process::Command, sync::Mutex};
+
     use serde_json::{json, Value};
 
     const SAMPLE_SHA384: &str = "1d0f284efe3edea4b9ca3bd514fa134b17eae361ccc7a1eefeff801b9bd6604e01f21f6bf249ef030599f0c218f2ba8c";
+    const WARNING_CAPTURE_MARKER: &str = "TRIDENT_COSI_WARNING_CAPTURE_CHILD";
+    const WARNING_CAPTURE_SUCCESS_MARKER: &str = "COSI_WARNING_CAPTURE_ASSERTIONS_PASSED";
+
+    fn efitreeloader_metadata() -> Value {
+        json!({
+            "version": "1.1",
+            "osArch": "amd64",
+            "osRelease": "ID=azurelinux\nVERSION_ID=3.0\n",
+            "images": [],
+            "osPackages": [{
+                "name": "bash",
+                "version": "1.0.0",
+                "release": "1",
+                "arch": "noarch"
+            }],
+            "bootloader": {
+                "type": "efitreeloader-mshv-systemd-boot",
+                "systemdBoot": {
+                    "entries": [{
+                        "type": "uki-standalone",
+                        "kernel": "vmlinuz",
+                        "path": "EFI/Linux/uki.efi",
+                        "cmdline": "quiet"
+                    }]
+                }
+            }
+        })
+    }
+
+    struct WarningCaptureLogger;
+
+    static WARNING_CAPTURE_LOGGER: WarningCaptureLogger = WarningCaptureLogger;
+    static WARNING_MESSAGES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    impl log::Log for WarningCaptureLogger {
+        fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+            true
+        }
+
+        fn log(&self, record: &log::Record<'_>) {
+            if record.level() == log::Level::Warn {
+                WARNING_MESSAGES
+                    .lock()
+                    .unwrap()
+                    .push(record.args().to_string());
+            }
+        }
+
+        fn flush(&self) {}
+    }
 
     /// Helper to parse and validate COSI metadata, returning only the validation error kind.
     fn parse_and_validate(value: Value) -> Result<CosiMetadata, CosiMetadataErrorKind> {
@@ -465,6 +524,86 @@ mod tests {
         assert_validate_err_kind(
             missing_arch,
             CosiMetadataErrorKind::V1_1OsPackageMissingArch("bash".to_string()),
+        );
+    }
+
+    #[test]
+    fn test_efitreeloader_systemd_boot_validation() {
+        let base = efitreeloader_metadata();
+        parse_and_validate(base.clone()).unwrap();
+
+        let mut missing_entries = base.clone();
+        missing_entries["bootloader"]
+            .as_object_mut()
+            .unwrap()
+            .remove("systemdBoot");
+        assert_validate_err_kind(
+            missing_entries,
+            CosiMetadataErrorKind::V1_1SystemdBootMissingEntries,
+        );
+
+        let mut empty_entries = base.clone();
+        empty_entries["bootloader"]["systemdBoot"]["entries"] = json!([]);
+        assert_validate_err_kind(
+            empty_entries,
+            CosiMetadataErrorKind::V1_1SystemdBootEmptyEntries,
+        );
+    }
+
+    #[test]
+    fn test_efitreeloader_systemd_boot_warnings() {
+        if std::env::var_os(WARNING_CAPTURE_MARKER).is_some() {
+            log::set_logger(&WARNING_CAPTURE_LOGGER).unwrap();
+            log::set_max_level(log::LevelFilter::Warn);
+
+            let mut unsupported_first_entry = efitreeloader_metadata();
+            unsupported_first_entry["bootloader"]["systemdBoot"]["entries"][0]["type"] =
+                json!("config");
+            parse_and_validate(unsupported_first_entry).unwrap();
+
+            let mut multiple_entries = efitreeloader_metadata();
+            let second_entry = multiple_entries["bootloader"]["systemdBoot"]["entries"][0].clone();
+            multiple_entries["bootloader"]["systemdBoot"]["entries"]
+                .as_array_mut()
+                .unwrap()
+                .push(second_entry);
+            parse_and_validate(multiple_entries).unwrap();
+
+            let messages = WARNING_MESSAGES.lock().unwrap();
+            assert_eq!(
+                messages.as_slice(),
+                [
+                    "First entry of bootloader type 'systemd-boot' is not of type 'uki-standalone'",
+                    "Bootloader type 'systemd-boot' has more than one entry, only the first entry will be used",
+                ]
+            );
+            assert!(
+                messages
+                    .iter()
+                    .all(|message| !message.starts_with("Unknown bootloader type:")),
+                "recognized bootloader emitted an unknown-type warning: {messages:?}"
+            );
+            println!("{WARNING_CAPTURE_SUCCESS_MARKER}");
+            return;
+        }
+
+        let current_thread = std::thread::current();
+        let test_name = current_thread.name().unwrap();
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test_name, "--nocapture"])
+            .env(WARNING_CAPTURE_MARKER, "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "isolated warning test failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains(WARNING_CAPTURE_SUCCESS_MARKER),
+            "isolated child exited successfully without running its warning assertions:\n{}",
+            String::from_utf8_lossy(&output.stdout)
         );
     }
 
