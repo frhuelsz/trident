@@ -230,8 +230,12 @@ extension; tailor derives the extension (and appends `.zst` if that output is co
 optional only when the producer declares a single output.
 
 `dependsOn: [<image>, …]` declares an **order-only** dependency: the listed images build first, but
-they contribute nothing to this image's fingerprint. Use it when an image must run after another but
-references none of its output. (An `image` base or input already implies the edge — don't restate it.)
+they contribute nothing to this image's fingerprint. When building an image, tailor schedules every
+enabled cell of each `dependsOn` image, recursively, before its consumer; per-axis fragment-skipped
+cells remain excluded. An image-level `skip: true` only excludes that image from bulk selection and
+does not prevent it from being built as a prerequisite. Use `dependsOn` when an image must run after
+another but references none of its output. (An `image` base or input already implies the edge —
+don't restate it.)
 
 ### Embedding an artifact with `inputs:`
 

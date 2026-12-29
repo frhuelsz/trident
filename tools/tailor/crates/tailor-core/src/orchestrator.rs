@@ -703,10 +703,9 @@ pub fn cells_selected(target: &Arc<Target>, selector: &Selector) -> Result<Vec<C
 }
 
 /// How a build run chooses each node's cells. The user `selector` applies only to explicitly
-/// **requested** targets; a target pulled in purely as a transitive producer instead builds exactly
-/// the cells a downstream consumer `required` (by slug). This prevents a `-s/--cell` selection meant
-/// for a consumer from excluding a producer's paired cell — or erroring because the producer lacks
-/// the selected axis (`meta/docs/2026-09-09-inter-image-dependencies.md` §4).
+/// **requested** targets; artifact producers build the cells a consumer `required` by slug, while
+/// order-only prerequisites build every enabled cell. This prevents a `-s/--cell` selection meant
+/// for a consumer from excluding its prerequisites or paired artifact producers.
 pub struct BuildSelection<'a> {
     /// The user's cell selection.
     pub selector: &'a Selector,
@@ -716,6 +715,8 @@ pub struct BuildSelection<'a> {
     /// Per-target set of cell slugs a downstream consumer requires — always built regardless of the
     /// selector or a cell's `skip`.
     pub required: BTreeMap<String, BTreeSet<String>>,
+    /// Images reached through order-only `dependsOn` edges; all of their non-skipped cells build.
+    pub all_enabled: BTreeSet<String>,
 }
 
 impl<'a> BuildSelection<'a> {
@@ -726,17 +727,19 @@ impl<'a> BuildSelection<'a> {
             selector,
             requested: BTreeSet::new(),
             required: BTreeMap::new(),
+            all_enabled: BTreeSet::new(),
         }
     }
 
     /// This target's build cells under this selection.
     pub fn cells_for(&self, target: &Arc<Target>) -> Result<Vec<Cell>, CoreError> {
         let apply_selector = self.requested.is_empty() || self.requested.contains(target.name());
-        select_node_cells(
+        select_node_cells_with_all_enabled(
             target,
             self.selector,
             apply_selector,
             self.required.get(target.name()),
+            self.all_enabled.contains(target.name()),
         )
     }
 }
@@ -751,12 +754,32 @@ pub fn select_node_cells(
     apply_selector: bool,
     required: Option<&BTreeSet<String>>,
 ) -> Result<Vec<Cell>, CoreError> {
+    select_node_cells_with_all_enabled(target, selector, apply_selector, required, false)
+}
+
+/// Choose the requested and artifact-required cells, additionally selecting every enabled cell
+/// when this image is an order-only prerequisite. Unlike artifact-required cells, this selection
+/// goes through the empty-selector skip policy.
+fn select_node_cells_with_all_enabled(
+    target: &Arc<Target>,
+    selector: &Selector,
+    apply_selector: bool,
+    required: Option<&BTreeSet<String>>,
+    all_enabled: bool,
+) -> Result<Vec<Cell>, CoreError> {
     let mut chosen = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
     if apply_selector {
         for cell in cells_selected(target, selector)? {
             seen.insert(cell.slug.as_ref().to_owned());
             chosen.push(cell);
+        }
+    }
+    if all_enabled {
+        for cell in cells_selected(target, &Selector::default())? {
+            if seen.insert(cell.slug.as_ref().to_owned()) {
+                chosen.push(cell);
+            }
         }
     }
     if let Some(required) = required {
