@@ -38,19 +38,31 @@ On a standard hosted runner with a cold build cache, `validate.sh all` takes abo
 give it a timeout of at least 25 minutes and the integration run at least twice the baseline.
 The `all` group runs format, Rust, Go, then Tailor and stops on the first failure (`set -e`).
 If it fails, run each validation group it did not reach separately so all groups are covered.
+If `make check` stops early, also run its unreached Clippy variants and rustdoc command from the
+Makefile individually, plus `make validate-api-schema` and `make test`; preserve the toolchain
+used for the baseline when comparing results.
 Within Rust, `make test` also stops at the first failing command. If the workspace tests fail,
 run the unreached client check separately:
 `cargo test --locked -p trident-client --all-features --no-fail-fast`.
 
 Baseline observations to recheck, not assumed current failures:
+- At base `6c49c0d`, Rust 1.98.1 strict workspace Clippy stopped in `crates/osutils/` before
+  reaching Trident. If a dependency blocks a changed crate's lint, compare the crate's
+  `--no-deps` lint on base and change; it can expose additional pre-existing crate lints.
+  As supplemental evidence when available, run the two task-loop lint commands with an explicitly
+  recorded alternative toolchain: Rust 1.93.1 reached Trident and caught a test-fixture lint.
+  Neither alternative replaces the configured check or proves the blocked toolchain passes.
 - Storage tests in `crates/trident/src/subsystems/storage/mod.rs` use a fixture disk path
   that may not exist on a runner. Missing it caused two tests to fail at base `8f3b28e`;
   compare the actual error and environment before classifying a failure.
-- At the same base, `TestUefiFallbackScriptMatchesLegacy` failed because the embedded script
-  in `tools/storm/e2e/scenario/uefi_fallback.go` differed from
-  `tests/e2e_tests/helpers/uefi_fallback_validation_script.txt`. This was a source/test
-  failure, not an environment limitation; recheck it on each baseline.
 Do not skip these tests; compare baseline and change results.
+
+The feature-gated functional tests in `crates/trident/src/engine/rollback.rs` are not part of
+`make test`. Some use real device fixtures and partitioning via the helpers in
+`crates/osutils/src/testutils/`; use the intended isolated functional-test environment rather than
+running them against an arbitrary host. Default rollback and context unit tests can be run with
+`cargo test --locked -p trident engine::rollback` and
+`cargo test --locked -p trident engine::context`.
 
 Tailor (`tools/tailor/`) is a separate Cargo workspace with its own pinned toolchain
 (`tools/tailor/rust-toolchain.toml`); root-workspace Cargo commands and `make check` do not cover
