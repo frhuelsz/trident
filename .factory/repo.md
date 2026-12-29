@@ -37,18 +37,19 @@ On a standard hosted runner with a cold build cache, `validate.sh all` takes abo
 give it a timeout of at least 25 minutes and the integration run at least twice the baseline.
 The `all` group runs format, Rust, Go, then Tailor and stops on the first failure (`set -e`).
 If it fails, run each validation group it did not reach separately so all groups are covered.
-Within Rust, `make test` also stops at the first failing command. If the workspace tests fail,
-run the unreached client check separately:
-`cargo test --locked -p trident-client --all-features --no-fail-fast`.
+Within Rust, `make test` also stops at the first failing command. The root Cargo workspace has no
+`trident-client` package, so there is no separate client check to run. Use the focused test
+command for the actual workspace crate under change, then run unreached validation groups
+separately.
 
 Baseline observations to recheck, not assumed current failures:
-- Storage tests in `crates/trident/src/subsystems/storage/mod.rs` use a fixture disk path
-  that may not exist on a runner. Missing it caused two tests to fail at base `8f3b28e`;
-  compare the actual error and environment before classifying a failure.
-- At the same base, `TestUefiFallbackScriptMatchesLegacy` failed because the embedded script
-  in `tools/storm/e2e/scenario/uefi_fallback.go` differed from
-  `tests/e2e_tests/helpers/uefi_fallback_validation_script.txt`. This was a source/test
-  failure, not an environment limitation; recheck it on each baseline.
+- Storage tests in `crates/trident/src/subsystems/storage/mod.rs` use a fixture disk path that
+  may not exist on a runner. At base `77c1a15`, the absent `/dev/sda` caused the same two storage
+  tests to fail on baseline and change. Compare the actual error and environment before
+  classifying a failure; do not skip the tests.
+- A UEFI fallback script mismatch was recorded at historical base `8f3b28e`. Baseline validation
+  at `77c1a15` did not show a failure by that test name or another separate source failure. Treat
+  the old mismatch as historical unless it reproduces in the current checkout.
 Do not skip these tests; compare baseline and change results.
 
 Tailor (`tools/tailor/`) is a separate Cargo workspace with its own pinned toolchain
