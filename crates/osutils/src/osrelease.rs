@@ -113,6 +113,27 @@ impl OsRelease {
         confext_level: None,
     };
 
+    /// Ensures the host and COSI have matching distribution identifiers.
+    ///
+    /// Only `ID` and `VARIANT_ID` are compared. Values are compared exactly as
+    /// parsed, with missing values matching only other missing values.
+    pub fn ensure_matching_distro(host: &OsRelease, cosi: &OsRelease) -> Result<(), Error> {
+        for (field, host_value, cosi_value) in [
+            ("ID", &host.id, &cosi.id),
+            ("VARIANT_ID", &host.variant_id, &cosi.variant_id),
+        ] {
+            if host_value != cosi_value {
+                let host_value = host_value.as_deref().unwrap_or("(blank)");
+                let cosi_value = cosi_value.as_deref().unwrap_or("(blank)");
+                anyhow::bail!(
+                    "OS release {field} mismatch: host='{host_value}', COSI='{cosi_value}'"
+                );
+            }
+        }
+
+        Ok(())
+    }
+
     /// Reads the contents of /etc/os-release and parses it into an OsRelease struct.
     pub fn read() -> Result<Self, Error> {
         Ok(Self::parse(
@@ -586,5 +607,79 @@ mod tests {
 
         let os_release = OsRelease::parse(data);
         assert_eq!(os_release.get_distro(), Distro::Other);
+    }
+
+    #[test]
+    fn test_ensure_matching_distro() {
+        let cases = [
+            (
+                "matching distribution; other fields may differ",
+                "ID=azurelinux\nVARIANT_ID=azurecontainerlinux\nVERSION_ID=3.0\n",
+                "ID=azurelinux\nVARIANT_ID=azurecontainerlinux\nVERSION_ID=4.0\nNAME=Different\n",
+                None,
+            ),
+            ("both identity fields are missing", "", "", None),
+            (
+                "empty identity values match when both are empty",
+                "ID=\nVARIANT_ID=\n",
+                "ID=\nVARIANT_ID=\n",
+                None,
+            ),
+            (
+                "ACL host and plain Azure Linux COSI differ by variant",
+                "ID=azurelinux\nVARIANT_ID=azurecontainerlinux\n",
+                "ID=azurelinux\n",
+                Some("OS release VARIANT_ID mismatch: host='azurecontainerlinux', COSI='(blank)'"),
+            ),
+            (
+                "ID mismatch is reported before VARIANT_ID mismatch",
+                "ID=azurelinux\nVARIANT_ID=host-variant\n",
+                "ID=AzureLinux\nVARIANT_ID=cosi-variant\n",
+                Some("OS release ID mismatch: host='azurelinux', COSI='AzureLinux'"),
+            ),
+            (
+                "missing ID differs from a populated ID",
+                "VARIANT_ID=variant\n",
+                "ID=azurelinux\nVARIANT_ID=variant\n",
+                Some("OS release ID mismatch: host='(blank)', COSI='azurelinux'"),
+            ),
+            (
+                "empty ID differs from a missing ID",
+                "ID=\n",
+                "",
+                Some("OS release ID mismatch: host='', COSI='(blank)'"),
+            ),
+            (
+                "ID comparison is case-sensitive",
+                "ID=azurelinux\n",
+                "ID=AzureLinux\n",
+                Some("OS release ID mismatch: host='azurelinux', COSI='AzureLinux'"),
+            ),
+            (
+                "VARIANT_ID comparison is case-sensitive",
+                "ID=azurelinux\nVARIANT_ID=workstation\n",
+                "ID=azurelinux\nVARIANT_ID=Workstation\n",
+                Some("OS release VARIANT_ID mismatch: host='workstation', COSI='Workstation'"),
+            ),
+            (
+                "missing VARIANT_ID differs from a populated value",
+                "ID=azurelinux\n",
+                "ID=azurelinux\nVARIANT_ID=workstation\n",
+                Some("OS release VARIANT_ID mismatch: host='(blank)', COSI='workstation'"),
+            ),
+        ];
+
+        for (name, host, cosi, expected_error) in cases {
+            let host = OsRelease::parse(host);
+            let cosi = OsRelease::parse(cosi);
+            let result = OsRelease::ensure_matching_distro(&host, &cosi);
+
+            match expected_error {
+                Some(expected_error) => {
+                    assert_eq!(result.unwrap_err().to_string(), expected_error, "{name}");
+                }
+                None => assert!(result.is_ok(), "{name}: {result:?}"),
+            }
+        }
     }
 }
