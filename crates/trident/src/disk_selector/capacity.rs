@@ -203,6 +203,7 @@ mod tests {
                         Partition::new("fixed", 100 * MIB),
                         Partition::new("grow", PartitionSize::Grow),
                     ],
+                    selector: None,
                     ..Default::default()
                 }],
                 filesystems: vec![FileSystem {
@@ -241,6 +242,7 @@ mod tests {
                 match_label: Some("retained".into()),
                 match_uuid: None,
             }],
+            selector: None,
             ..Default::default()
         }];
         from_partition_sizes(disks.iter(), &HashMap::new(), |_| {
@@ -467,6 +469,7 @@ mod tests {
             id: "explicit".into(),
             device: "/dev/sdb".into(),
             partitions: vec![Partition::new("new", PartitionSize::Grow)],
+            selector: None,
             ..Default::default()
         });
         storage.filesystems.push(FileSystem {

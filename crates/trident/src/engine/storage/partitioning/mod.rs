@@ -101,6 +101,7 @@ mod functional_test {
                         },
                     ],
                     partition_table_type: PartitionTableType::Gpt,
+                    selector: None,
                     ..Default::default()
                 }],
                 ..Default::default()

@@ -334,6 +334,7 @@ mod tests {
                         label: None,
                     },
                 ],
+                selector: None,
                 ..Default::default()
             }],
             ab_update: None,

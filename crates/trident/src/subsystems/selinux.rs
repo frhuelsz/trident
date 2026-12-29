@@ -500,6 +500,7 @@ mod tests {
                         label: None,
                     },
                 ],
+                selector: None,
                 ..Default::default()
             }],
             verity: vec![VerityDevice {

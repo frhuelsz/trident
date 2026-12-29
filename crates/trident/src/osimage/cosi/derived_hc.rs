@@ -204,6 +204,7 @@ pub(super) fn derive_host_configuration_inner(
                 id: "disk-0".to_string(),
                 device: target_disk.as_ref().to_path_buf(),
                 partitions,
+                selector: None,
                 ..Default::default()
             }],
             filesystems,

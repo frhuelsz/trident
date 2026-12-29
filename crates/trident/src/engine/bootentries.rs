@@ -868,6 +868,7 @@ mod tests {
                                 label: None,
                             },
                         ],
+                        selector: None,
                         ..Default::default()
                     }],
                     raid: Raid {
@@ -915,6 +916,7 @@ mod tests {
                             uuid: None,
                             label: None,
                         }],
+                        selector: None,
                         ..Default::default()
                     }],
                     ..Default::default()
@@ -1431,6 +1433,7 @@ mod functional_test {
                                 uuid: None,
                                 label: None,
                             }],
+                            selector: None,
                             ..Default::default()
                         },
                         Disk {
@@ -1443,6 +1446,7 @@ mod functional_test {
                                 uuid: None,
                                 label: None,
                             }],
+                            selector: None,
                             ..Default::default()
                         },
                     ],

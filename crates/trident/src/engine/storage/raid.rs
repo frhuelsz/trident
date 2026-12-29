@@ -342,6 +342,7 @@ mod tests {
                                 label: None,
                             },
                         ],
+                        selector: None,
                         ..Default::default()
                     }],
                     ..Default::default()
@@ -435,6 +436,7 @@ mod functional_test {
                                 label: None,
                             },
                         ],
+                        selector: None,
                         ..Default::default()
                     }],
                     raid: config::Raid {
@@ -529,6 +531,7 @@ mod functional_test {
                                 label: None,
                             },
                         ],
+                        selector: None,
                         ..Default::default()
                     }],
                     raid: config::Raid {
@@ -584,6 +587,7 @@ mod functional_test {
                                 label: None,
                             },
                         ],
+                        selector: None,
                         ..Default::default()
                     }],
                     raid: config::Raid {
@@ -638,6 +642,7 @@ mod functional_test {
                                 label: None,
                             },
                         ],
+                        selector: None,
                         ..Default::default()
                     }],
                     raid: config::Raid {
@@ -702,6 +707,7 @@ mod functional_test {
                                 label: None,
                             },
                         ],
+                        selector: None,
                         ..Default::default()
                     }],
                     ..Default::default()

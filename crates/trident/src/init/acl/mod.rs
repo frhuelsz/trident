@@ -233,6 +233,7 @@ fn inner_initial_host_status(
                         .iter()
                         .filter_map(|p| p.partition.clone())
                         .collect(),
+                    selector: None,
                     ..Default::default()
                 }],
                 filesystems: vec![

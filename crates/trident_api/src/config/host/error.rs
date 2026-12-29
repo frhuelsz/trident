@@ -78,6 +78,9 @@ pub enum HostConfigurationStaticValidationError {
     #[error(transparent)]
     InvalidStorageGraph(#[from] StorageGraphBuildError),
 
+    #[error("Disk '{disk_id}' must specify exactly one of device or selector")]
+    InvalidDiskTarget { disk_id: String },
+
     #[error("Encryption recovery key URL '{url}' has invalid scheme '{scheme}'")]
     InvalidEncryptionRecoveryKeyUrlScheme { url: String, scheme: String },
 
@@ -118,6 +121,9 @@ pub enum HostConfigurationStaticValidationError {
 
     #[error("Path '{path}' must be absolute")]
     PathNotAbsolute { path: String },
+
+    #[error("Disk '{disk_id}' cannot use a selector when it has adopted partitions")]
+    SelectorWithAdoptedPartitions { disk_id: String },
 
     #[error("Verity device name '{device_name}' is invalid, must be '{expected}'")]
     VerityDeviceNameInvalid {

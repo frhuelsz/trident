@@ -120,6 +120,7 @@ mod tests {
                             label: None,
                         },
                     ],
+                    selector: None,
                     ..Default::default()
                 }],
                 filesystems: vec![

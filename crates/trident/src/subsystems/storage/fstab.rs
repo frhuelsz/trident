@@ -498,6 +498,7 @@ mod tests {
                             label: None,
                         },
                     ],
+                    selector: None,
                     ..Default::default()
                 }],
                 verity: vec![VerityDevice {
@@ -656,6 +657,7 @@ mod tests {
                                 label: None,
                             },
                         ],
+                        selector: None,
                         ..Default::default()
                     }],
                     verity: vec![VerityDevice {

@@ -633,6 +633,7 @@ mod functional_test {
                             label: None,
                         },
                     ],
+                    selector: None,
                     ..Default::default()
                 }],
                 verity: vec![VerityDevice {
@@ -764,6 +765,7 @@ mod functional_test {
                                 label: None,
                             },
                         ],
+                        selector: None,
                         ..Default::default()
                     }],
                     verity: vec![VerityDevice {

@@ -496,6 +496,7 @@ mod tests {
                                 label: None,
                             },
                         ],
+                        selector: None,
                         ..Default::default()
                     }],
                     filesystems: vec![
@@ -570,12 +571,14 @@ mod tests {
                                     label: None,
                                 },
                             ],
+                            selector: None,
                             ..Default::default()
                         },
                         Disk {
                             id: "data".to_owned(),
                             device: PathBuf::from("/dev/disk/by-bus/foobar"),
                             partitions: vec![],
+                            selector: None,
                             ..Default::default()
                         },
                     ],
@@ -795,6 +798,7 @@ mod tests {
                         uuid: None,
                         label: None,
                     }],
+                    selector: None,
                     ..Default::default()
                 }],
                 filesystems: vec![FileSystem {
@@ -845,6 +849,7 @@ mod tests {
                                 label: None,
                             },
                         ],
+                        selector: None,
                         ..Default::default()
                     }],
                     raid: Raid {

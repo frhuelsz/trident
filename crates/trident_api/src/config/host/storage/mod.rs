@@ -566,6 +566,7 @@ mod tests {
                 Disk {
                     id: "disk1".to_owned(),
                     device: ROOT_MOUNT_POINT_PATH.into(),
+                    selector: None,
                     ..Default::default()
                 },
                 Disk {
@@ -650,6 +651,7 @@ mod tests {
                             label: None,
                         },
                     ],
+                    selector: None,
                     ..Default::default()
                 },
             ],
@@ -821,6 +823,7 @@ mod tests {
                             label: None,
                         },
                     ],
+                    selector: None,
                     ..Default::default()
                 },
                 Disk {
@@ -834,6 +837,7 @@ mod tests {
                         uuid: None,
                         label: None,
                     }],
+                    selector: None,
                     ..Default::default()
                 },
             ],
@@ -879,6 +883,7 @@ mod tests {
                             label: None,
                         },
                     ],
+                    selector: None,
                     ..Default::default()
                 },
                 Disk {
@@ -901,6 +906,7 @@ mod tests {
                             label: None,
                         },
                     ],
+                    selector: None,
                     ..Default::default()
                 },
             ],
@@ -1031,6 +1037,7 @@ mod tests {
                 Disk {
                     id: "disk1".to_owned(),
                     device: ROOT_MOUNT_POINT_PATH.into(),
+                    selector: None,
                     ..Default::default()
                 },
                 Disk {
@@ -1073,6 +1080,7 @@ mod tests {
                             label: None,
                         },
                     ],
+                    selector: None,
                     ..Default::default()
                 },
             ],
@@ -2451,6 +2459,7 @@ mod tests {
                         label: None,
                     },
                 ],
+                selector: None,
                 ..Default::default()
             }],
             raid: Raid {
@@ -2519,6 +2528,7 @@ mod tests {
                     Disk {
                         id: "disk1".to_owned(),
                         device: ROOT_MOUNT_POINT_PATH.into(),
+                        selector: None,
                         ..Default::default()
                     },
                     Disk {
@@ -2561,6 +2571,7 @@ mod tests {
                                 label: None,
                             },
                         ],
+                        selector: None,
                         ..Default::default()
                     },
                 ],
@@ -2678,6 +2689,7 @@ mod tests {
                             label: None,
                         },
                     ],
+                    selector: None,
                     ..Default::default()
                 }],
                 filesystems: vec![

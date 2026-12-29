@@ -218,6 +218,7 @@ mod tests {
                                 label: None,
                             },
                         ],
+                        selector: None,
                         ..Default::default()
                     }],
                     filesystems: vec![
@@ -341,6 +342,7 @@ mod tests {
                                 label: None,
                             },
                         ],
+                        selector: None,
                         ..Default::default()
                     }],
                     filesystems: vec![
@@ -452,6 +454,7 @@ mod tests {
                                 match_uuid: None,
                             },
                         ],
+                        selector: None,
                         ..Default::default()
                     }],
                     filesystems: vec![

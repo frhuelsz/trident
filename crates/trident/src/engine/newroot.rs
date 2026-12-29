@@ -982,6 +982,7 @@ mod functional_test {
                             uuid: None,
                             label: None,
                         }],
+                        selector: None,
                         ..Default::default()
                     }],
                     filesystems: vec![FileSystem {
@@ -1055,6 +1056,7 @@ mod functional_test {
                                 label: None,
                             },
                         ],
+                        selector: None,
                         ..Default::default()
                     }],
                     filesystems: vec![
@@ -1194,6 +1196,7 @@ mod functional_test {
                             uuid: None,
                             label: None,
                         }],
+                        selector: None,
                         ..Default::default()
                     }],
                     filesystems: vec![FileSystem {
@@ -1306,6 +1309,7 @@ mod functional_test {
                             uuid: None,
                             label: None,
                         }],
+                        selector: None,
                         ..Default::default()
                     }],
                     filesystems: vec![FileSystem {
@@ -1398,6 +1402,7 @@ mod functional_test {
                             uuid: None,
                             label: None,
                         }],
+                        selector: None,
                         ..Default::default()
                     }],
                     filesystems: vec![FileSystem {

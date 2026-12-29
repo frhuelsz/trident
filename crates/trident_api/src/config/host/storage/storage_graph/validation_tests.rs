@@ -47,6 +47,7 @@ fn test_basic_graph() {
         id: "disk".into(),
         device: "/dev/sda".into(),
         partition_table_type: PartitionTableType::Gpt,
+        selector: None,
         ..Default::default()
     };
     builder.add_node((&disk).into());
@@ -121,6 +122,7 @@ fn test_duplicate_node() {
         id: "disk".into(),
         device: "/dev/sda".into(),
         partition_table_type: PartitionTableType::Gpt,
+        selector: None,
         ..Default::default()
     };
     builder.add_node((&disk).into());
@@ -292,6 +294,7 @@ fn test_member_validity() {
         id: "disk".into(),
         device: "/dev/sda".into(),
         partition_table_type: PartitionTableType::Gpt,
+        selector: None,
         ..Default::default()
     };
     builder.add_node((&disk).into());
@@ -654,6 +657,7 @@ fn test_unique_field_constraint_error() {
         id: "disk1".into(),
         device: "/dev/sda".into(),
         partition_table_type: PartitionTableType::Gpt,
+        selector: None,
         ..Default::default()
     };
     builder.add_node((&disk1).into());
@@ -662,6 +666,7 @@ fn test_unique_field_constraint_error() {
         id: "disk2".into(),
         device: "/dev/sda".into(),
         partition_table_type: PartitionTableType::Gpt,
+        selector: None,
         ..Default::default()
     };
     builder.add_node((&disk2).into());

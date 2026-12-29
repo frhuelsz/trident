@@ -755,6 +755,7 @@ mod tests {
                     id: "disk0".into(),
                     device: "/dev/sda".into(),
                     partitions,
+                    selector: None,
                     ..Default::default()
                 }],
                 filesystems,
@@ -876,6 +877,7 @@ mod tests {
                             uuid: None,
                             label: None,
                         }],
+                        selector: None,
                         ..Default::default()
                     }],
                     filesystems: vec![FileSystem {
@@ -1053,6 +1055,7 @@ mod tests {
                         label: None,
                     },
                 ],
+                selector: None,
                 ..Default::default()
             }],
             filesystems: vec![FileSystem {
@@ -1098,6 +1101,7 @@ mod tests {
                         label: None,
                     },
                 ],
+                selector: None,
                 ..Default::default()
             }],
             verity: vec![VerityDevice {
@@ -1150,6 +1154,7 @@ mod tests {
                         label: None,
                     },
                 ],
+                selector: None,
                 ..Default::default()
             }],
             verity: vec![VerityDevice {
@@ -1210,6 +1215,7 @@ mod tests {
                         label: None,
                     },
                 ],
+                selector: None,
                 ..Default::default()
             }],
             filesystems: vec![FileSystem {
@@ -1394,6 +1400,7 @@ mod tests {
                         label: None,
                     },
                 ],
+                selector: None,
                 ..Default::default()
             }],
             verity: vec![VerityDevice {

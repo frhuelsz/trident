@@ -467,6 +467,7 @@ mod tests {
                     Partition::new("fixed", 64 * 1024 * 1024),
                     Partition::new("grow", PartitionSize::Grow),
                 ],
+                selector: None,
                 ..Default::default()
             }],
             encryption: Some(Encryption {
@@ -515,6 +516,7 @@ mod tests {
                     Partition::new("new", PartitionSize::Grow),
                     Partition::new("unused", PartitionSize::Grow),
                 ],
+                selector: None,
                 ..Default::default()
             }],
             filesystems: vec![FileSystem {
@@ -593,6 +595,7 @@ mod tests {
                     Partition::new("data", PartitionSize::Grow),
                     Partition::new("hash", PartitionSize::Grow),
                 ],
+                selector: None,
                 ..Default::default()
             }],
             verity: vec![VerityDevice {
@@ -644,6 +647,7 @@ mod tests {
                     Partition::new("a", member_size),
                     Partition::new("b", member_size),
                 ],
+                selector: None,
                 ..Default::default()
             }],
             raid: Raid {
@@ -1039,6 +1043,7 @@ mod tests {
                     match_label: Some("adopted".into()),
                     match_uuid: None,
                 }],
+                selector: None,
                 ..Default::default()
             }],
             ab_update: Some(AbUpdate {

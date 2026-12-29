@@ -530,6 +530,7 @@ pub(crate) mod functional_test {
                                 label: None,
                             },
                         ],
+                        selector: None,
                         ..Default::default()
                     }],
                     ..Default::default()
@@ -623,6 +624,7 @@ pub(crate) mod functional_test {
                                 label: None,
                             },
                         ],
+                        selector: None,
                         ..Default::default()
                     }],
                     filesystems: vec![
@@ -702,6 +704,7 @@ pub(crate) mod functional_test {
                                 label: None,
                             },
                         ],
+                        selector: None,
                         ..Default::default()
                     }],
                     filesystems: vec![
@@ -782,6 +785,7 @@ pub(crate) mod functional_test {
                                 label: None,
                             },
                         ],
+                        selector: None,
                         ..Default::default()
                     }],
                     filesystems: vec![FileSystem {
@@ -843,6 +847,7 @@ pub(crate) mod functional_test {
                                 label: None,
                             },
                         ],
+                        selector: None,
                         ..Default::default()
                     }],
                     filesystems: vec![FileSystem {

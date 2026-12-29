@@ -456,6 +456,7 @@ mod tests {
                                 label: None,
                             },
                         ],
+                        selector: None,
                         ..Default::default()
                     },
                     Disk {
@@ -477,6 +478,7 @@ mod tests {
                                 label: None,
                             },
                         ],
+                        selector: None,
                         ..Default::default()
                     },
                 ],
@@ -535,6 +537,7 @@ mod tests {
                     label: None,
                 },
             ],
+            selector: None,
             ..Default::default()
         });
 
@@ -575,6 +578,7 @@ mod tests {
                     label: None,
                 },
             ],
+            selector: None,
             ..Default::default()
         });
 
@@ -683,6 +687,7 @@ mod tests {
                             label: None,
                         },
                     ],
+                    selector: None,
                     ..Default::default()
                 }],
                 ..Default::default()
@@ -744,6 +749,7 @@ mod tests {
                     label: None,
                 },
             ],
+            selector: None,
             ..Default::default()
         });
 
@@ -951,6 +957,7 @@ mod functional_test {
                                 match_uuid: None,
                             },
                         ],
+                        selector: None,
                     },
                     Disk {
                         id: "disk2".to_string(),
@@ -962,6 +969,7 @@ mod functional_test {
                             uuid: None,
                             label: None,
                         }],
+                        selector: None,
                         ..Default::default()
                     },
                 ],
