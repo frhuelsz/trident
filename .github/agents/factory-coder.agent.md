@@ -26,7 +26,9 @@ everything it depends on), and any earlier review of your task
 - Follow the design. If the design is wrong or impossible, report `blocked` with evidence instead
   of silently doing something else.
 - Write or update the tests the design's test strategy assigns to your task. Tests must fail if
-  the behaviour breaks.
+  the behaviour breaks. Assert externally visible values the request specifies (file names,
+  paths, keys, messages) as literals, not through the production constants, so a wrong constant
+  fails the test.
 - Update documentation in your territory when behaviour visible to users changes.
 
 ## Verifying
