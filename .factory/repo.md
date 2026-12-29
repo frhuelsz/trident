@@ -38,19 +38,22 @@ On a standard hosted runner with a cold build cache, `validate.sh all` takes abo
 give it a timeout of at least 25 minutes and the integration run at least twice the baseline.
 The `all` group runs format, Rust, Go, then Tailor and stops on the first failure (`set -e`).
 If it fails, run each validation group it did not reach separately so all groups are covered.
-Within Rust, `make test` also stops at the first failing command. If the workspace tests fail,
-run the unreached client check separately:
-`cargo test --locked -p trident-client --all-features --no-fail-fast`.
+`make test` runs `cargo test --all --no-fail-fast` (see `Makefile`), which continues through
+workspace test targets after a test failure. Inspect its complete output for all failures; do not
+assume a separate client test was left unreached.
 
 Baseline observations to recheck, not assumed current failures:
 - Storage tests in `crates/trident/src/subsystems/storage/mod.rs` use a fixture disk path
   that may not exist on a runner. Missing it caused two tests to fail at base `8f3b28e`;
   compare the actual error and environment before classifying a failure.
-- At the same base, `TestUefiFallbackScriptMatchesLegacy` failed because the embedded script
-  in `tools/storm/e2e/scenario/uefi_fallback.go` differed from
-  `tests/e2e_tests/helpers/uefi_fallback_validation_script.txt`. This was a source/test
-  failure, not an environment limitation; recheck it on each baseline.
 Do not skip these tests; compare baseline and change results.
+
+For Kubernetes client changes in `crates/trident-acl-agent/src/annotations/k8s.rs`, the inline
+tests use a `mockito` API and injected reader to exercise the public GET and watch methods without
+a cluster or host DMI data. The watch mock needs both an initial Node list and framed watch events;
+the constructor test uses a temporary kubeconfig. Run
+`cargo test --locked -p trident-acl-agent annotations::k8s::tests`. Test public entry points and
+configuration propagation as well as private helpers: helper-only tests can miss broken wiring.
 
 Tailor (`tools/tailor/`) is a separate Cargo workspace with its own pinned toolchain
 (`tools/tailor/rust-toolchain.toml`); root-workspace Cargo commands and `make check` do not cover
