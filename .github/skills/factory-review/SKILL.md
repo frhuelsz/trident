@@ -67,10 +67,12 @@ Assume a new test is weak until shown otherwise:
 
 **Mutation probe.** For each important behaviour, make a small deliberate break in the
 implementation (invert a condition, drop a branch, return early), run only the relevant tests, and
-confirm at least one fails. Then restore the code exactly (`git diff` must be empty for that file
-afterwards). Report each probe: what you changed, which tests ran, and whether they caught it. A
-surviving mutation in behaviour the task covers is a blocking finding: name the test that should
-have caught it.
+confirm at least one fails. Before the first probe, snapshot each file you will touch (for
+example copy it or record its hash, `sha256sum`); the task's changes are usually uncommitted, so
+compare against that snapshot, not `HEAD`. Afterwards restore each file to its snapshot exactly
+and confirm the hashes match, removing any file a probe created. Report each probe: what you
+changed, which tests ran, and whether they caught it. A surviving mutation in behaviour the task
+covers is a blocking finding: name the test that should have caught it.
 
 Do mutation probes in the working tree only if you restore it before finishing. Never leave a
 probe in place.
