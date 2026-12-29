@@ -11,7 +11,7 @@ use std::{
 use serde_yaml_ng::Value;
 use tailor_config::{
     Arch, BaseSource, Compression, OutputFormat, ToolConfig, ToolchainEntry, ToolchainRef,
-    ToolsDirSourceInline, ToolsDirSourceRef, cell_slug, render_image,
+    ToolsDirSourceInline, ToolsDirSourceRef, cell_slug, finalize_config, render_image,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -545,6 +545,7 @@ pub fn cells(target: &Arc<Target>) -> Result<Vec<Cell>, CoreError> {
             };
             for output in outputs {
                 let slug = slug_for(target.name(), &rc, arch, arch_is_axis, output.format);
+                let ic_config = finalize_config(&rc.raw_ic_config, &rc.tuple, &rc.params, &slug)?;
                 let tools_dir = resolve_tools_dir(target)?;
                 cells.push(Cell {
                     target: Arc::clone(target),
@@ -552,7 +553,7 @@ pub fn cells(target: &Arc<Target>) -> Result<Vec<Cell>, CoreError> {
                     arch,
                     output: output.clone(),
                     slug: CellSlug(slug),
-                    ic_config: rc.ic_config.clone(),
+                    ic_config,
                     base: base.clone(),
                     base_image: base_image.clone(),
                     rpm_sources: rc.rpm_sources.clone(),
@@ -1279,6 +1280,91 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(replan.cells.len(), 4);
+    }
+
+    #[tokio::test]
+    async fn build_executor_receives_the_finalized_slug_dependent_config() {
+        let tmp = TempDir::new().unwrap();
+        write(
+            tmp.path(),
+            "image.yaml",
+            indoc! {"
+                name: gadget
+                matrix:
+                  variant: [full, mini]
+                  arch: [amd64, arm64]
+                outputs:
+                  - format: cosi
+                  - format: vhd
+                params:
+                  manifest: \"${slug}.spdx.json\"
+                  alias: \"../../artifacts/${manifest}\"
+                base:
+                  path: ./base.img
+                config:
+                  slugWitness: \"${slug}\"
+                  output:
+                    packageManifest:
+                      path: \"${alias}\"
+            "},
+        );
+        let definition = load_image(tmp.path().join("image.yaml")).unwrap();
+        let target = Arc::new(Target {
+            definition,
+            dir: tmp.path().to_path_buf(),
+            default_outputs: Vec::new(),
+            output_artifacts: OutputArtifactsPolicy::default(),
+            root: tmp.path().to_path_buf(),
+            base_images: BaseImageCatalogue::default(),
+            tools_dir_sources: Vec::new(),
+        });
+        let executor = FakeExecutor::default();
+        let configs = executor.config_recorder();
+        let orchestrator = Orchestrator::new(executor, FakeResolver);
+        let tool = tool_config();
+        let toolchains = resolved_toolchains(&tool);
+        let lock = Lockfile::default();
+        let out = TempDir::new().unwrap();
+        let plan = orchestrator
+            .plan(
+                &[target],
+                &[],
+                &tool,
+                &lock,
+                &toolchains,
+                &BTreeMap::new(),
+                &BuildSelection::from_selector(&Selector::default()),
+                out.path(),
+                None,
+            )
+            .await
+            .unwrap();
+        orchestrator
+            .build(
+                &plan,
+                &tool,
+                &lock,
+                &toolchains,
+                out.path(),
+                out.path(),
+                &BuildOptions::default(),
+                CancellationToken::new(),
+                &mut |_| {},
+                &|_| None,
+            )
+            .await
+            .unwrap();
+
+        let configs = configs.lock().unwrap();
+        assert_eq!(configs.len(), 8);
+        for (slug, config) in configs.iter() {
+            assert_eq!(config["slugWitness"].as_str(), Some(slug.as_str()));
+            assert_eq!(
+                config["output"]["packageManifest"]["path"].as_str(),
+                Some(format!("../../artifacts/{slug}.spdx.json").as_str()),
+                "executor config for {slug}"
+            );
+        }
     }
 
     #[tokio::test]

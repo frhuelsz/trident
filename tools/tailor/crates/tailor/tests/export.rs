@@ -82,6 +82,47 @@ fn exported_config_matches_the_render_golden_bytes() {
 }
 
 #[test]
+fn export_exact_cell_uses_its_full_slug_in_the_package_manifest() {
+    let ws = workspace();
+    let image = ws.path().join("gadget/image.yaml");
+    let authored = fs::read_to_string(&image).unwrap();
+    let authored = authored
+        .replace("- format: cosi", "- format: vhd")
+        .replace(
+            "config:\n",
+            "params:\n  manifest: \"${slug}.spdx.json\"\n  alias: \"../../artifacts/${manifest}\"\nconfig:\n  output:\n    packageManifest:\n      path: \"${alias}\"\n",
+        );
+    fs::write(&image, authored).unwrap();
+
+    tailor_in(ws.path())
+        .args([
+            "export",
+            "gadget",
+            "--cell",
+            "gadget_full_arm64_vhd",
+            "--output-dir",
+            "rendered",
+        ])
+        .assert()
+        .success();
+
+    let output_dir = ws.path().join("rendered");
+    assert_eq!(
+        yaml_files(&output_dir),
+        ["gadget_full_arm64_vhd.yaml"],
+        "exact-cell export must not emit siblings"
+    );
+    let yaml: serde_yaml_ng::Value = serde_yaml_ng::from_str(
+        &fs::read_to_string(output_dir.join("gadget_full_arm64_vhd.yaml")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        yaml["output"]["packageManifest"]["path"].as_str(),
+        Some("../../artifacts/gadget_full_arm64_vhd.spdx.json")
+    );
+}
+
+#[test]
 fn check_detects_changed_missing_and_extra_drift() {
     let ws = workspace();
     let out = ws.path().join("rendered");

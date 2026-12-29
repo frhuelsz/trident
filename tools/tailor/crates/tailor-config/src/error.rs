@@ -128,6 +128,9 @@ pub enum ConfigError {
     #[error("parameter interpolation cycle: {chain}")]
     ParamCycle { chain: String },
 
+    #[error("`{name}` is reserved in {field} for computed cell slug interpolation")]
+    ReservedInterpolationName { field: &'static str, name: String },
+
     #[error("`$include` cycle detected: {chain}")]
     IncludeCycle { chain: String },
 

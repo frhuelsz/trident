@@ -50,6 +50,21 @@ pub fn write_golden(
     Ok(path)
 }
 
+/// Interpolate the merged config using only declared axes, merged params, and the canonical
+/// per-output slug. Resolved/default architecture is deliberately not added to the axis context.
+pub fn finalize_config(
+    raw_config: &Value,
+    tuple: &AxisTuple,
+    params: &IndexMap<String, String>,
+    slug: &str,
+) -> Result<Value, ConfigError> {
+    let axes: BTreeMap<String, String> = tuple.values.iter().cloned().collect();
+    let context = interpolate::build_context_with_slug(&axes, params, Some(slug))?;
+    let mut config = raw_config.clone();
+    interpolate::interpolate_tree(&mut config, &context)?;
+    Ok(config)
+}
+
 /// One fully rendered matrix cell, ready for execution or golden snapshotting.
 #[derive(Debug, Clone)]
 pub struct RenderedCell {
@@ -57,6 +72,10 @@ pub struct RenderedCell {
     pub tuple: AxisTuple,
     /// The merged, interpolated Image Customizer config (the `config:` tree).
     pub ic_config: Value,
+    /// The merged config before interpolation, finalized later once core knows the output slug.
+    pub raw_ic_config: Value,
+    /// Parameters merged from the matching fragments, retained for per-output finalization.
+    pub params: IndexMap<String, String>,
     /// The single resolved base image source.
     pub base: BaseSource,
     /// The output formats to build for this cell.
@@ -80,7 +99,26 @@ pub fn render_image(
     image_dir: impl AsRef<Path>,
 ) -> Result<Vec<RenderedCell>, ConfigError> {
     let image_dir = image_dir.as_ref();
+    if image
+        .matrix
+        .as_ref()
+        .is_some_and(|axes| axes.contains_key("slug"))
+    {
+        return Err(ConfigError::ReservedInterpolationName {
+            field: "matrix axis",
+            name: "slug".to_owned(),
+        });
+    }
     let fragments = fragment::discover(image_dir, image.matrix.as_ref(), &image.features)?;
+    if fragments
+        .iter()
+        .any(|fragment| fragment.doc.params.contains_key("slug"))
+    {
+        return Err(ConfigError::ReservedInterpolationName {
+            field: "params key",
+            name: "slug".to_owned(),
+        });
+    }
     let cells = match &image.matrix {
         Some(axes) => matrix::expand(axes, image.selectors.as_ref())?,
         None if image.selectors.is_some() => {
@@ -187,10 +225,11 @@ fn render_cell(
         };
         merge::merge_into(&mut config, delta, &fragment.label)?;
     }
-    let mut ic_config = Value::Mapping(config);
+    let raw_ic_config = Value::Mapping(config);
+    let mut ic_config = raw_ic_config.clone();
     interpolate::interpolate_tree(&mut ic_config, &context)?;
 
-    let base = resolve_base(image, &tuple, &matched, &context)?;
+    let base = resolve_base(image, &tuple, &matched, &context, &params)?;
     let outputs = resolve_outputs(image, &tuple, &matched)?;
     for output in &outputs {
         validate_output_compression(image, &tuple, output)?;
@@ -219,6 +258,8 @@ fn render_cell(
     Ok(RenderedCell {
         tuple,
         ic_config,
+        raw_ic_config,
+        params,
         base,
         outputs,
         rpm_sources,
@@ -232,6 +273,12 @@ fn merge_params(matched: &[&LoadedFragment]) -> Result<IndexMap<String, String>,
     let mut params: IndexMap<String, String> = IndexMap::new();
     for fragment in matched {
         for (name, value) in &fragment.doc.params {
+            if name == "slug" {
+                return Err(ConfigError::ReservedInterpolationName {
+                    field: "params key",
+                    name: name.clone(),
+                });
+            }
             let value = param_string(value);
             match params.get(name) {
                 Some(existing) if existing != &value => {
@@ -255,6 +302,7 @@ fn resolve_base(
     tuple: &AxisTuple,
     matched: &[&LoadedFragment],
     context: &interpolate::Context,
+    params: &IndexMap<String, String>,
 ) -> Result<BaseSource, ConfigError> {
     let mut base: Option<Value> = None;
     for fragment in matched {
@@ -272,6 +320,13 @@ fn resolve_base(
             slug: slug(image, tuple),
         });
     };
+    let axes = tuple.values.iter().cloned().collect();
+    if interpolate::has_slug_dependency(&base, &axes, params) {
+        return Err(ConfigError::UndefinedVar {
+            name: "slug".to_owned(),
+            at: serde_yaml_ng::to_string(&base).unwrap_or_else(|_| BASE_FIELD.to_owned()),
+        });
+    }
     interpolate::interpolate_tree(&mut base, context)?;
     ensure_single_base_kind(&base, image, tuple)?;
     deserialize_field(base, image, tuple, BASE_FIELD)

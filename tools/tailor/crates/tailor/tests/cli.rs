@@ -37,6 +37,98 @@ fn in_dir(rel: &str) -> Command {
     cmd
 }
 
+fn standalone_image(yaml: &str) -> TempDir {
+    let tmp = TempDir::new().unwrap();
+    fs::write(tmp.path().join("image.yaml"), yaml).unwrap();
+    tmp
+}
+
+fn assert_matrix_inventory(dir: &Path, expected: &[(&str, &str)]) -> Vec<String> {
+    let output = tailor()
+        .current_dir(dir)
+        .args(["matrix", "--format", "json"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let cells = serde_json::from_slice::<Vec<JsonValue>>(&output).unwrap();
+    let actual: Vec<_> = cells
+        .iter()
+        .map(|cell| {
+            (
+                cell["slug"].as_str().unwrap().to_owned(),
+                cell["format"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    let mut actual_sorted = actual.clone();
+    actual_sorted.sort();
+    let mut expected_sorted: Vec<_> = expected
+        .iter()
+        .map(|(slug, format)| ((*slug).to_owned(), (*format).to_owned()))
+        .collect();
+    expected_sorted.sort();
+    assert_eq!(actual_sorted, expected_sorted, "full matrix inventory");
+    assert_eq!(
+        actual
+            .iter()
+            .map(|(slug, _)| slug)
+            .collect::<std::collections::BTreeSet<_>>()
+            .len(),
+        actual.len(),
+        "matrix slugs must be unique"
+    );
+    actual.into_iter().map(|(slug, _)| slug).collect()
+}
+
+fn assert_rendered_manifest_slugs(
+    dir: &Path,
+    image_dir: &Path,
+    expected: &[(&str, &str)],
+) -> Vec<String> {
+    let slugs = assert_matrix_inventory(dir, expected);
+    tailor().current_dir(dir).arg("render").assert().success();
+
+    let rendered_dir = image_dir.join(".rendered");
+    let mut rendered_files: Vec<_> = fs::read_dir(&rendered_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    rendered_files.sort();
+    let mut rendered_slugs = Vec::new();
+    for path in rendered_files {
+        let slug = path.file_stem().unwrap().to_str().unwrap().to_owned();
+        let config: serde_yaml_ng::Value =
+            serde_yaml_ng::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+        assert_eq!(
+            config["output"]["packageManifest"]["path"].as_str(),
+            Some(format!("../../artifacts/{slug}.spdx.json").as_str()),
+            "manifest path must match rendered slug {slug}"
+        );
+        if let Some(arch) = config["platformArch"].as_str() {
+            assert!(slug.contains(&format!("_{arch}_")), "{slug} has {arch}");
+        }
+        if let Some(value) = config["slugWitness"].as_str() {
+            assert_eq!(value, slug, "direct slug interpolation in {slug}");
+        }
+        rendered_slugs.push(slug);
+    }
+    rendered_slugs.sort();
+    let mut expected = slugs;
+    expected.sort();
+    assert_eq!(
+        rendered_slugs, expected,
+        "render files must match matrix slugs"
+    );
+    rendered_slugs
+}
+
+fn manifest_params() -> &'static str {
+    "params:\n  manifest: \"${slug}.spdx.json\"\n  alias: \"../../artifacts/${manifest}\"\n\
+     config:\n  output:\n    packageManifest:\n      path: \"${alias}\"\n"
+}
+
 // ───────────────────────────── workspace: discovery, toolchains, defaults ─────────────────────────
 
 #[test]
@@ -963,6 +1055,204 @@ fn matrix_emits_json_for_every_cell() {
     in_dir("matrix").arg("matrix").assert().success().stdout(
         predicate::str::contains("gizmo_lite_amd64_stable_cosi")
             .and(predicate::str::contains("\"format\": \"raw\"")),
+    );
+}
+
+#[test]
+fn render_interpolates_full_cell_slug_in_chained_param_for_every_output() {
+    let image = standalone_image(
+        "name: gadget\n\
+         matrix:\n  variant: [full, mini]\n  arch: [amd64, arm64]\n\
+         outputs:\n  - {format: cosi}\n  - {format: vhd}\n\
+         base: {path: ./base.img}\n\
+         params:\n  manifest: \"${slug}.spdx.json\"\n  alias: \"../../artifacts/${manifest}\"\n\
+         config:\n  platformArch: \"${arch}\"\n  slugWitness: \"${slug}\"\n  output:\n    packageManifest:\n      path: \"${alias}\"\n",
+    );
+    let expected = [
+        ("gadget_full_amd64_cosi", "cosi"),
+        ("gadget_full_amd64_vhd", "vhd"),
+        ("gadget_full_arm64_cosi", "cosi"),
+        ("gadget_full_arm64_vhd", "vhd"),
+        ("gadget_mini_amd64_cosi", "cosi"),
+        ("gadget_mini_amd64_vhd", "vhd"),
+        ("gadget_mini_arm64_cosi", "cosi"),
+        ("gadget_mini_arm64_vhd", "vhd"),
+    ];
+    assert_rendered_manifest_slugs(image.path(), image.path(), &expected);
+
+    let build = tailor()
+        .current_dir(image.path())
+        .args(["build", "--dry-run", "gadget"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let build = String::from_utf8(build).unwrap();
+    assert!(build.contains("gadget_full_arm64_vhd"), "{build}");
+}
+
+#[test]
+fn render_interpolates_slugs_for_catalogue_architecture_and_default_architecture() {
+    let inherited = TempDir::new().unwrap();
+    fs::write(
+        inherited.path().join("tailor.yaml"),
+        "schemaVersion: 1\n\
+         toolchains:\n  default: ic\n  entries:\n    - name: ic\n      container: registry.example/ic\n\
+         baseImages:\n  - name: inherited\n    path: bases/inherited.vhd\n    arch: arm64\n\
+         defaults:\n  outputs:\n    - {format: cosi}\n",
+    )
+    .unwrap();
+    fs::create_dir(inherited.path().join("gadget")).unwrap();
+    fs::write(
+        inherited.path().join("gadget/image.yaml"),
+        format!(
+            "name: gadget\nmatrix: {{variant: [full, mini]}}\n\
+             outputs:\n  - {{format: cosi}}\n  - {{format: vhd}}\n\
+             base: {{ref: inherited}}\n{}",
+            manifest_params()
+        ),
+    )
+    .unwrap();
+    let inherited_expected = [
+        ("gadget_full_arm64_cosi", "cosi"),
+        ("gadget_full_arm64_vhd", "vhd"),
+        ("gadget_mini_arm64_cosi", "cosi"),
+        ("gadget_mini_arm64_vhd", "vhd"),
+    ];
+    let inherited_slugs = assert_rendered_manifest_slugs(
+        inherited.path(),
+        &inherited.path().join("gadget"),
+        &inherited_expected,
+    );
+    assert_eq!(
+        inherited_slugs,
+        inherited_expected.map(|(slug, _)| slug.to_owned())
+    );
+
+    let defaults = standalone_image(&format!(
+        "name: gadget\noutputs:\n  - {{format: cosi}}\n  - {{format: vhd}}\n\
+         base: {{path: ./base.img}}\n{}",
+        manifest_params()
+    ));
+    let default_expected = [("gadget_amd64_cosi", "cosi"), ("gadget_amd64_vhd", "vhd")];
+    let default_slugs =
+        assert_rendered_manifest_slugs(defaults.path(), defaults.path(), &default_expected);
+    assert_eq!(
+        default_slugs,
+        default_expected.map(|(slug, _)| slug.to_owned())
+    );
+}
+
+#[test]
+fn resolved_default_architecture_does_not_make_arch_an_implicit_interpolation_axis() {
+    let image = standalone_image(
+        "name: gadget\nbase: {path: ./base.img}\nconfig: {platformArch: \"${arch}\"}\n",
+    );
+    tailor()
+        .current_dir(image.path())
+        .arg("render")
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("arch"));
+    assert!(!image.path().join(".rendered").exists());
+}
+
+#[test]
+fn slug_axis_and_parameter_are_rejected_by_cli() {
+    for definition in ["matrix: {slug: [custom]}\n", "params: {slug: custom}\n"] {
+        let image = standalone_image(&format!(
+            "name: gadget\n{definition}base: {{path: ./base.img}}\nconfig: {{}}\n"
+        ));
+        tailor()
+            .current_dir(image.path())
+            .arg("validate")
+            .assert()
+            .code(2)
+            .stderr(predicate::str::contains("slug"));
+        assert!(!image.path().join(".rendered").exists());
+    }
+
+    let image = standalone_image(
+        "name: gadget\nmatrix: {variant: [ok, other]}\nselectors: {include: [{variant: ok}]}\n\
+         base: {path: ./base.img}\nconfig: {}\n",
+    );
+    fs::create_dir(image.path().join("by-variant")).unwrap();
+    fs::write(
+        image.path().join("by-variant/other.yaml"),
+        "params: {slug: forbidden}\n",
+    )
+    .unwrap();
+    tailor()
+        .current_dir(image.path())
+        .arg("render")
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("slug"));
+    assert!(!image.path().join(".rendered").exists());
+}
+
+#[test]
+fn slug_in_base_is_rejected_but_config_only_slug_parameter_is_valid() {
+    for (base, verb) in [
+        ("base: {path: \"./base-${slug}.img\"}\n", "validate"),
+        ("base: {path: \"./base-${slug}.img\"}\n", "render"),
+        (
+            "params: {manifestBase: \"prefix-${slug}\"}\nbase: {path: \"${manifestBase}\"}\n",
+            "validate",
+        ),
+        (
+            "params: {manifestBase: \"prefix-${slug}\"}\nbase: {path: \"${manifestBase}\"}\n",
+            "render",
+        ),
+    ] {
+        let image = standalone_image(&format!("name: gadget\n{base}config: {{}}\n"));
+        tailor()
+            .current_dir(image.path())
+            .arg(verb)
+            .assert()
+            .code(2)
+            .stderr(predicate::str::contains("slug"));
+        assert!(!image.path().join(".rendered").exists());
+    }
+
+    for params_and_base in [
+        "params: {variant: \"${slug}\"}\nbase: {path: \"./${variant}.img\"}\n",
+        "params: {variant: \"${slug}\", alias: \"${variant}\"}\nbase: {path: \"./${alias}.img\"}\n",
+    ] {
+        let image = standalone_image(&format!(
+            "name: gadget\nmatrix: {{variant: [ok]}}\n{params_and_base}config: {{}}\n"
+        ));
+        tailor()
+            .current_dir(image.path())
+            .args(["validate"])
+            .assert()
+            .success();
+        tailor()
+            .current_dir(image.path())
+            .args(["render"])
+            .assert()
+            .success();
+    }
+
+    let image = standalone_image(
+        "name: gadget\n\
+         params: {manifest: \"${slug}.spdx.json\", alias: \"../../artifacts/${manifest}\"}\n\
+         base: {path: ./base.img}\n\
+         config: {output: {packageManifest: {path: \"${alias}\"}}}\n",
+    );
+    tailor()
+        .current_dir(image.path())
+        .arg("render")
+        .assert()
+        .success();
+    let config: serde_yaml_ng::Value = serde_yaml_ng::from_str(
+        &fs::read_to_string(image.path().join(".rendered/gadget_amd64_cosi.yaml")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        config["output"]["packageManifest"]["path"].as_str(),
+        Some("../../artifacts/gadget_amd64_cosi.spdx.json")
     );
 }
 

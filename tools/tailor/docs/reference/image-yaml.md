@@ -13,7 +13,7 @@ An image definition lives in an `image.yaml`. The top level belongs to tailor. T
 | `outputs` | list of `{format, skip?, cosiCompressionLevel?, compression?}` | no | Defaults from workspace or built-in `cosi`. One artifact per cell × output; `skip: true` makes that output opt-in. |
 | `base` | one of `path`, `oci`, `azureLinux`, `ref`, `image` | conditional | Exactly one base resolves per cell. `ref: <name>` references a `baseImages:` slot; `image: <name>` bases on another workspace image's output (see [Inter-image dependencies](#inter-image-dependencies)). |
 | `features` | string list | no | Enables matching `by-feature/<name>.yaml` fragments. Does not multiply cells. |
-| `params` | scalar map | no | Values interpolated into `config:` strings with `${name}`. Params may reference other params. |
+| `params` | scalar map | no | Values interpolated into `config:` strings with `${name}`. Params may reference other params. `slug` is reserved and cannot be a parameter name. |
 | `rpmSources` | path list | no | Each path is a directory of RPMs or a `.repo` file; passed as IC `--rpm-source`. |
 | `operation` | `customize` or `convert` | no | Default: `customize`. |
 | `outputArtifacts` | `managed`, `scratch`, or `strip` | no | Policy for unsigned cells using IC's `output-artifacts` preview flag. Overrides `defaults.outputArtifacts`; see [Staging extracted artifacts](#staging-extracted-artifacts). |
@@ -29,19 +29,32 @@ Image Customizer schema *inside* `config:`; use IC for that check.
 
 ## Interpolation and local inputs
 
-`params` values may be strings, numbers, or booleans. `${axis}` and `${param}` expand in **string
-values** of `config:` (not mapping keys); parameters may reference other parameters. Unknown names,
-unterminated expressions, and parameter cycles are errors. For example:
+`params` values may be strings, numbers, or booleans. `${axis}`, `${param}`, and `${slug}` expand in
+**string values** of `config:` (not mapping keys); parameters may reference other parameters.
+`${slug}` is the full cell slug, including the resolved architecture and output format, and is
+available after those are known. It may be used directly or through chained params. `slug` is
+reserved: it cannot be a matrix axis or a parameter key. It is not available while resolving
+`base`, so direct or chained use there is an error. Unknown names, unterminated expressions, and
+parameter cycles are errors. For example:
 
 ```yaml
 matrix:
   arch: [amd64, arm64]
 params:
   hostLabel: "node-${arch}"
+  manifest: "${slug}.spdx.json"
+  manifestPath: "../../artifacts/${manifest}"
 config:
   os:
     hostname: "${hostLabel}"
+  output:
+    packageManifest:
+      path: "${manifestPath}"
 ```
+
+The slug used for interpolation is identical to the cell's matrix/render/export/build slug. If no
+`arch` matrix axis is declared, `${slug}` still includes the architecture inherited from the base or
+the default `amd64`; `${arch}` itself remains available only when `arch` is a declared axis.
 
 `base.oci.platform: "linux/${arch}"` also expands per cell. Relative `base.path`,
 `rpmSources`, and `extraDependencies` paths resolve from the image directory (for an inline
@@ -167,7 +180,7 @@ names and values. Selecting zero cells from a non-empty matrix is an error.
 
 ## Architectures
 
-`arch` is the one **reserved** axis. Its values are closed to `amd64` and `arm64`, and the cell's
+`arch` is the architecture axis. Its values are closed to `amd64` and `arm64`, and the cell's
 arch drives `--platform linux/<arch>`, per-arch base selection, the slug, and `${arch}`. Each cell
 has exactly one arch, resolved in this order:
 

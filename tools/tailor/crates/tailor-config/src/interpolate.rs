@@ -15,6 +15,7 @@ use crate::error::ConfigError;
 
 const OPEN: &str = "${";
 const CLOSE: char = '}';
+const SLUG: &str = "slug";
 
 /// Interpolation names under this namespace are **deferred**: `interpolate` leaves `${inputs.<name>}`
 /// verbatim (rather than erroring on an undefined var) so a later workspace-aware pass can resolve
@@ -30,7 +31,20 @@ pub(crate) fn build_context(
     axes: &BTreeMap<String, String>,
     params: &IndexMap<String, String>,
 ) -> Result<Context, ConfigError> {
+    build_context_with_slug(axes, params, None)
+}
+
+/// Build the final config context after core resolves the cell's canonical full slug. When no slug
+/// is available, `${slug}` is retained as a pending interpolation for the per-output pass.
+pub(crate) fn build_context_with_slug(
+    axes: &BTreeMap<String, String>,
+    params: &IndexMap<String, String>,
+    slug: Option<&str>,
+) -> Result<Context, ConfigError> {
     let mut resolved = axes.clone();
+    if let Some(slug) = slug {
+        resolved.insert(SLUG.to_owned(), slug.to_owned());
+    }
     let mut stack = Vec::new();
     for name in params.keys() {
         resolve_param(name, params, &mut resolved, &mut stack)?;
@@ -57,6 +71,48 @@ pub(crate) fn interpolate_tree(value: &mut Value, context: &Context) -> Result<(
         _ => {}
     }
     Ok(())
+}
+
+/// Whether a base expression directly or transitively depends on the final cell slug.
+pub(crate) fn has_slug_dependency(
+    value: &Value,
+    axes: &BTreeMap<String, String>,
+    params: &IndexMap<String, String>,
+) -> bool {
+    match value {
+        Value::String(text) => references(text).iter().any(|name| {
+            name == SLUG || param_has_slug_dependency(name, axes, params, &mut Vec::new())
+        }),
+        Value::Sequence(items) => items
+            .iter()
+            .any(|item| has_slug_dependency(item, axes, params)),
+        Value::Mapping(map) => map
+            .values()
+            .any(|item| has_slug_dependency(item, axes, params)),
+        _ => false,
+    }
+}
+
+fn param_has_slug_dependency(
+    name: &str,
+    axes: &BTreeMap<String, String>,
+    params: &IndexMap<String, String>,
+    seen: &mut Vec<String>,
+) -> bool {
+    // Interpolation resolves declared axes before params, even when a parameter has the same name.
+    if axes.contains_key(name) {
+        return false;
+    }
+    if seen.iter().any(|entry| entry == name) {
+        return false;
+    }
+    let Some(value) = params.get(name) else {
+        return false;
+    };
+    seen.push(name.to_owned());
+    references(value).iter().any(|reference| {
+        reference == SLUG || param_has_slug_dependency(reference, axes, params, seen)
+    })
 }
 
 fn resolve_param(
@@ -104,6 +160,13 @@ fn interpolate(
         let name = &after[..end];
         match lookup(name) {
             Some(value) => out.push_str(&value),
+            // The final cell slug is not known during base resolution and fragment rendering. Keep
+            // it pending so config-only parameters remain valid until core finalizes the cell.
+            None if name == SLUG => {
+                out.push_str(OPEN);
+                out.push_str(name);
+                out.push(CLOSE);
+            }
             // Deferred namespace: re-emit `${inputs.<name>}` verbatim for a later resolution pass.
             None if name.starts_with(DEFERRED_NAMESPACE) => {
                 out.push_str(OPEN);
@@ -207,6 +270,52 @@ mod tests {
     #[test]
     fn parameter_cycle_is_detected() {
         let err = build_context(&axes(&[]), &params(&[("a", "${b}"), ("b", "${a}")])).unwrap_err();
+        assert!(matches!(err, ConfigError::ParamCycle { .. }), "got {err:?}");
+    }
+
+    #[test]
+    fn slug_pending_does_not_hide_eager_undefined_or_unterminated_errors() {
+        for raw in [
+            "${slug}-${missing}",
+            "${slug}-${missing",
+            "${slug}-${unterminated",
+        ] {
+            let err = build_context(&axes(&[]), &params(&[("unused", raw)])).unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    ConfigError::UndefinedVar { .. }
+                        | ConfigError::UnterminatedInterpolation { .. }
+                ),
+                "got {err:?} for {raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn slug_pending_does_not_hide_chained_undefined_names_or_cycles() {
+        let err = build_context(
+            &axes(&[]),
+            &params(&[("outer", "${inner}"), ("inner", "${slug}-${missing}")]),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, ConfigError::UndefinedVar { .. }),
+            "got {err:?}"
+        );
+
+        let err = build_context(
+            &axes(&[]),
+            &params(&[("outer", "${inner}"), ("inner", "${slug}-${missing")]),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, ConfigError::UnterminatedInterpolation { .. }),
+            "got {err:?}"
+        );
+
+        let err = build_context(&axes(&[]), &params(&[("a", "${b}"), ("b", "${a}-${slug}")]))
+            .unwrap_err();
         assert!(matches!(err, ConfigError::ParamCycle { .. }), "got {err:?}");
     }
 

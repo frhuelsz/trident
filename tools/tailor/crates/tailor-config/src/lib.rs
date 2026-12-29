@@ -26,7 +26,9 @@ pub use error::ConfigError;
 pub use loader::{load_image, load_tool_config};
 pub use matrix::{AxisTuple, cell_slug, expand};
 pub use path::absolutize;
-pub use render::{MergeStep, RenderedCell, merge_plan, render_image, write_golden};
+pub use render::{
+    MergeStep, RenderedCell, finalize_config, merge_plan, render_image, write_golden,
+};
 pub use schema::*;
 pub use types::*;
 pub use work_order::{WorkOrder, WorkOrderSelection};

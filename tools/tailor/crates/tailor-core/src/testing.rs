@@ -6,6 +6,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use serde_yaml_ng::Value;
 use tailor_config::{Arch, BaseSource, ToolchainEntry, ToolsDirSourceInline};
 use tokio_util::sync::CancellationToken;
 
@@ -112,12 +113,18 @@ impl BaseResolver for FakeResolver {
 #[derive(Debug, Default, Clone)]
 pub struct FakeExecutor {
     calls: Arc<Mutex<Vec<String>>>,
+    configs: Arc<Mutex<Vec<(String, Value)>>>,
 }
 
 impl FakeExecutor {
     /// A handle to the recorded invocations (cell slugs, in call order).
     pub fn recorder(&self) -> Arc<Mutex<Vec<String>>> {
         Arc::clone(&self.calls)
+    }
+
+    /// A handle to the exact config handed to the executor for each cell.
+    pub fn config_recorder(&self) -> Arc<Mutex<Vec<(String, Value)>>> {
+        Arc::clone(&self.configs)
     }
 }
 
@@ -132,6 +139,9 @@ impl Executor for FakeExecutor {
         let artifact_path = context.output_dir.join(&slug);
         if let Ok(mut calls) = self.calls.lock() {
             calls.push(slug);
+        }
+        if let Ok(mut configs) = self.configs.lock() {
+            configs.push((cell.slug.0.clone(), cell.ic_config.clone()));
         }
         Ok(ExecutionResult {
             artifact_path,

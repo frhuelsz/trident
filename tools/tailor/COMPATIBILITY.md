@@ -50,6 +50,12 @@ on them as a library API.
   part of the contract: a given configuration produces the same slug and the
   same output filename across `1.x` releases, so downstream automation can rely
   on the paths. Clones extend this predictably as `<slug>_clone<n>`.
+- `${slug}` in image config string values is the canonical full cell slug,
+  including resolved architecture and output format. Its value is identical to
+  the slug in matrix inventory, rendered/exported config filenames, and build
+  artifact naming. `slug` is reserved for this computed value and cannot be a
+  matrix axis or parameter; slug interpolation is available in `config:` after
+  cell identity is resolved, not in `base`.
 
 ### Exit codes
 

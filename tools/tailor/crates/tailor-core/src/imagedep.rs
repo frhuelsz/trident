@@ -726,9 +726,7 @@ mod tests {
             tmp.path(),
             "iso",
             &format!(
-                "name: iso\n{MATRIX_ARCH}base:\n  path: ./iso.img\ninputs:\n  - name: payload\n    \
-                 image: payload\n    output: cosi\nconfig:\n  os:\n    additionalFiles:\n      \
-                 - source: \"${{inputs.payload}}\"\n        destination: /images/payload.cosi\n"
+                "name: iso\n{MATRIX_ARCH}base:\n  path: ./iso.img\ninputs:\n  - name: payload\n    image: payload\n    output: cosi\nparams:\n  manifest: \"${{slug}}.spdx.json\"\n  alias: \"../../artifacts/${{manifest}}\"\nconfig:\n  output:\n    packageManifest:\n      path: \"${{alias}}\"\n  os:\n    additionalFiles:\n      - source: \"${{inputs.payload}}\"\n        destination: /images/payload.cosi\n"
             ),
         );
         let members = vec![Arc::clone(&payload), Arc::clone(&iso)];
@@ -740,6 +738,10 @@ mod tests {
         for cell in &cells {
             let arch = cell.axes.get("arch").unwrap();
             let expected = output_dir.join(format!("payload_{arch}_cosi.cosi"));
+            assert_eq!(
+                cell.ic_config["output"]["packageManifest"]["path"].as_str(),
+                Some(format!("../../artifacts/{}.spdx.json", cell.slug.as_ref()).as_str())
+            );
             // The token is replaced with the arch-paired producer artifact path...
             let source = cell.ic_config["os"]["additionalFiles"][0]["source"]
                 .as_str()
