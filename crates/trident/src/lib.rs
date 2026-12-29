@@ -26,7 +26,7 @@ use trident_api::{
         InvalidInputError, ReportError, ServicingError, TridentError, TridentResultExt,
     },
     primitives::hash::Sha384Hash,
-    status::{ServicingState, ServicingType},
+    status::{HostStatus, ServicingState, ServicingType},
 };
 
 pub mod agentconfig;
@@ -69,7 +69,53 @@ use crate::{
     init::cih,
     osimage::OsImage,
     stream::DiskSelectionStrategy,
+    subsystems::esp,
 };
+
+fn bootstrap_cih_esp(
+    host_status: &HostStatus,
+    resolve_host_path: impl FnOnce(PathBuf) -> Result<PathBuf, TridentError>,
+) -> Result<(), TridentError> {
+    let esp_path = host_status
+        .spec
+        .storage
+        .filesystems
+        .iter()
+        .find(|fs| fs.is_esp)
+        .and_then(|fs| fs.mount_point_path())
+        .structured(InternalError::Internal(
+            "Failed to find ESP filesystem mount point in CIH Host Status",
+        ))?;
+    let esp_path = resolve_host_path(esp_path.to_path_buf())?;
+    esp::bootstrap_azla_from_fallback(&esp_path)
+        .structured(InvalidInputError::InvalidBootConfiguration)
+        .message("Failed to bootstrap AZLA ESP path for CIH")
+}
+
+fn initialize_cih_datastore(
+    datastore: &mut DataStore,
+    initial_host_status: HostStatus,
+) -> Result<(), TridentError> {
+    initialize_cih_datastore_with_resolver(
+        datastore,
+        initial_host_status,
+        container::get_host_relative_path,
+    )
+}
+
+fn initialize_cih_datastore_with_resolver(
+    datastore: &mut DataStore,
+    initial_host_status: HostStatus,
+    resolve_host_path: impl FnOnce(PathBuf) -> Result<PathBuf, TridentError>,
+) -> Result<(), TridentError> {
+    bootstrap_cih_esp(&initial_host_status, resolve_host_path)?;
+    datastore
+        .with_host_status(|status| {
+            *status = initial_host_status;
+            status.is_management_os = false;
+        })
+        .message("Failed to initialize datastore")
+}
 
 /// Trident version as provided by environment variables at build time
 pub const TRIDENT_VERSION: &str = match option_env!("TRIDENT_VERSION") {
@@ -591,12 +637,7 @@ impl Trident {
                     let initial_host_status = cih::initial_host_status()
                                 .structured(InvalidInputError::DeriveHostConfiguration)
                                 .message("Failed to initialize host status for CIH")?;
-                    datastore
-                        .with_host_status(|status| {
-                            *status = initial_host_status;
-                            status.is_management_os = false;
-                        })
-                        .message("Failed to initialize datastore")?;
+                    initialize_cih_datastore(datastore, initial_host_status)?;
                 } else {
                     // For non-CIH images, if the datastore is not persistent, return error
                     return Err(TridentError::new(InvalidInputError::HostNotProvisioned))
@@ -886,5 +927,250 @@ impl Trident {
     pub fn diagnose(output_path: &Path, full: bool, selinux: bool) -> Result<(), TridentError> {
         diagnostics::generate_and_bundle(output_path, full, selinux)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use trident_api::{
+        config::{FileSystem, FileSystemSource},
+        error::{ContainerConfigurationError, ErrorKind},
+    };
+
+    fn cih_status_with_esp(mount_point: Option<&str>) -> HostStatus {
+        let mut status = HostStatus::default();
+        status.spec.storage.filesystems.push(FileSystem {
+            device_id: None,
+            source: FileSystemSource::Image,
+            mount_point: mount_point.map(Into::into),
+            is_esp: true,
+        });
+        status
+    }
+
+    #[test]
+    fn test_initialize_cih_datastore_bootstrap_failure_does_not_store_status() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let db_path = temp_dir.path().join("datastore.sqlite");
+        let mut datastore = DataStore::open_or_create(&db_path).unwrap();
+        datastore
+            .with_host_status(|status| status.install_index = 7)
+            .unwrap();
+        let original = datastore.host_status().clone();
+        let mut derived = cih_status_with_esp(Some("/boot/efi"));
+        derived.install_index = 42;
+
+        let error = initialize_cih_datastore_with_resolver(&mut datastore, derived, |path| {
+            assert_eq!(path, Path::new("/boot/efi"));
+            Ok(temp_dir.path().join("host-esp"))
+        })
+        .unwrap_err();
+        assert!(matches!(
+            error.kind(),
+            ErrorKind::InvalidInput(InvalidInputError::InvalidBootConfiguration)
+        ));
+        assert_eq!(datastore.host_status(), &original);
+        assert_eq!(datastore.get_host_statuses().unwrap().len(), 1);
+        drop(datastore);
+        let reopened = DataStore::open(&db_path).unwrap();
+        assert_eq!(reopened.host_status().install_index, 7);
+        assert!(reopened.host_status().spec.storage.filesystems.is_empty());
+        assert_eq!(reopened.get_host_statuses().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn test_initialize_cih_datastore_bootstraps_and_stores_status() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let db_path = temp_dir.path().join("datastore.sqlite");
+        let esp_path = temp_dir.path().join("host-esp");
+        fs::create_dir_all(esp_path.join("EFI/BOOT")).unwrap();
+        fs::write(esp_path.join("EFI/BOOT/BOOTX64.EFI"), b"fallback").unwrap();
+
+        let mut datastore = DataStore::open_or_create(&db_path).unwrap();
+        let mut derived = cih_status_with_esp(Some("/boot/efi"));
+        derived.install_index = 42;
+        derived.is_management_os = true;
+        initialize_cih_datastore_with_resolver(&mut datastore, derived, |path| {
+            assert_eq!(path, Path::new("/boot/efi"));
+            Ok(esp_path.clone())
+        })
+        .unwrap();
+        assert_eq!(
+            fs::read(esp_path.join("EFI/AZLA/BOOTX64.EFI")).unwrap(),
+            b"fallback"
+        );
+        assert_eq!(datastore.get_host_statuses().unwrap().len(), 1);
+        drop(datastore);
+
+        let reopened = DataStore::open(&db_path).unwrap();
+        assert_eq!(reopened.host_status().install_index, 42);
+        assert!(!reopened.host_status().is_management_os);
+        assert_eq!(
+            reopened.host_status().spec.storage.filesystems[0].mount_point_path(),
+            Some(Path::new("/boot/efi"))
+        );
+    }
+
+    #[test]
+    fn test_initialize_cih_datastore_bootstraps_before_write_error() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let db_path = temp_dir.path().join("datastore.sqlite");
+        let esp_path = temp_dir.path().join("host-esp");
+        fs::create_dir_all(esp_path.join("EFI/BOOT")).unwrap();
+        fs::write(esp_path.join("EFI/BOOT/BOOTX64.EFI"), b"fallback").unwrap();
+        let mut datastore = DataStore::open_or_create(&db_path).unwrap();
+        datastore.close();
+
+        initialize_cih_datastore_with_resolver(
+            &mut datastore,
+            cih_status_with_esp(Some("/boot/efi")),
+            |_| Ok(esp_path.clone()),
+        )
+        .unwrap_err();
+        assert_eq!(
+            fs::read(esp_path.join("EFI/AZLA/BOOTX64.EFI")).unwrap(),
+            b"fallback"
+        );
+        let reopened = DataStore::open(&db_path).unwrap();
+        assert!(reopened.get_host_statuses().unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_initialize_cih_datastore_uses_host_resolver() {
+        const CHILD_ENV: &str = "TRIDENT_TEST_CIH_RESOLVER_CHILD";
+        if std::env::var_os(CHILD_ENV).is_none() {
+            // Isolate environment changes from the other tests running in parallel.
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "tests::test_initialize_cih_datastore_uses_host_resolver",
+                ])
+                .env(CHILD_ENV, "1")
+                .env(container::DOCKER_ENVIRONMENT, "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "child test failed: {}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        let temp_dir = tempfile::tempdir().unwrap();
+        let esp_path = temp_dir.path().join("esp");
+        fs::create_dir_all(esp_path.join("EFI/BOOT")).unwrap();
+        fs::write(esp_path.join("EFI/BOOT/BOOTX64.EFI"), b"fallback").unwrap();
+        let mut datastore =
+            DataStore::open_or_create(&temp_dir.path().join("datastore.sqlite")).unwrap();
+        let status = cih_status_with_esp(Some(esp_path.to_str().unwrap()));
+        let result = initialize_cih_datastore(&mut datastore, status);
+
+        if !Path::new("/host").exists() {
+            // The real resolver rejects a container without the host root mount.
+            assert!(matches!(
+                result.unwrap_err().kind(),
+                ErrorKind::Initialization(InitializationError::ContainerConfiguration {
+                    inner: ContainerConfigurationError::HostRootMountCheck { .. }
+                })
+            ));
+            assert!(!esp_path.join("EFI/AZLA").exists());
+            assert!(datastore.get_host_statuses().unwrap().is_empty());
+        } else {
+            let resolved = container::get_host_relative_path(esp_path.clone()).unwrap();
+            if resolved.join("EFI/BOOT").exists() {
+                result.unwrap();
+                assert_eq!(
+                    fs::read(resolved.join("EFI/AZLA/BOOTX64.EFI")).unwrap(),
+                    b"fallback"
+                );
+                assert_eq!(datastore.get_host_statuses().unwrap().len(), 1);
+            } else {
+                assert!(matches!(
+                    result.unwrap_err().kind(),
+                    ErrorKind::InvalidInput(InvalidInputError::InvalidBootConfiguration)
+                ));
+                assert!(!esp_path.join("EFI/AZLA").exists());
+                assert!(datastore.get_host_statuses().unwrap().is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn test_bootstrap_cih_esp_requires_esp_mount_point() {
+        for status in [HostStatus::default(), cih_status_with_esp(None)] {
+            let error =
+                bootstrap_cih_esp(&status, |_| panic!("unexpected path resolution")).unwrap_err();
+            assert!(matches!(
+                error.kind(),
+                ErrorKind::Internal(InternalError::Internal(
+                    "Failed to find ESP filesystem mount point in CIH Host Status"
+                ))
+            ));
+        }
+    }
+
+    #[test]
+    fn test_bootstrap_cih_esp_uses_resolved_mount_point() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let esp_path = temp_dir.path().join("host-esp");
+        fs::create_dir_all(esp_path.join("EFI/BOOT")).unwrap();
+        fs::write(esp_path.join("EFI/BOOT/BOOTX64.EFI"), b"fallback").unwrap();
+
+        let mut status = cih_status_with_esp(Some("/boot/efi"));
+        status.spec.storage.filesystems.insert(
+            0,
+            FileSystem {
+                device_id: None,
+                source: FileSystemSource::Image,
+                mount_point: Some("/not-the-esp".into()),
+                is_esp: false,
+            },
+        );
+        bootstrap_cih_esp(&status, |path| {
+            assert_eq!(path, Path::new("/boot/efi"));
+            Ok(esp_path.clone())
+        })
+        .unwrap();
+
+        assert_eq!(
+            fs::read(esp_path.join("EFI/AZLA/BOOTX64.EFI")).unwrap(),
+            b"fallback"
+        );
+        assert!(!esp_path.join("EFI/AZLA.bootstrap-tmp").exists());
+    }
+
+    #[test]
+    fn test_bootstrap_cih_esp_classifies_copy_failure() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let status = cih_status_with_esp(Some("/boot/efi"));
+        let error = bootstrap_cih_esp(&status, |path| {
+            assert_eq!(path, Path::new("/boot/efi"));
+            Ok(temp_dir.path().to_path_buf())
+        })
+        .unwrap_err();
+
+        assert!(matches!(
+            error.kind(),
+            ErrorKind::InvalidInput(InvalidInputError::InvalidBootConfiguration)
+        ));
+        assert!(!temp_dir.path().join("EFI/AZLA").exists());
+    }
+
+    #[test]
+    fn test_bootstrap_cih_esp_propagates_path_resolution_failure() {
+        let status = cih_status_with_esp(Some("/boot/efi"));
+        let error = bootstrap_cih_esp(&status, |_| {
+            Err(TridentError::new(InternalError::Internal(
+                "test path resolution error",
+            )))
+        })
+        .unwrap_err();
+        assert!(matches!(
+            error.kind(),
+            ErrorKind::Internal(InternalError::Internal("test path resolution error"))
+        ));
     }
 }
