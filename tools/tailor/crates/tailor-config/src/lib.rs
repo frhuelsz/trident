@@ -23,6 +23,7 @@ mod workspace;
 pub mod defaults;
 
 pub use error::ConfigError;
+pub use interpolate::{SlugProvenance, finalize_slug};
 pub use loader::{load_image, load_tool_config};
 pub use matrix::{AxisTuple, cell_slug, expand};
 pub use path::absolutize;

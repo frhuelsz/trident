@@ -545,6 +545,8 @@ pub fn cells(target: &Arc<Target>) -> Result<Vec<Cell>, CoreError> {
             };
             for output in outputs {
                 let slug = slug_for(target.name(), &rc, arch, arch_is_axis, output.format);
+                let ic_config =
+                    tailor_config::finalize_slug(&rc.ic_config, &rc.slug_provenance, &slug);
                 let tools_dir = resolve_tools_dir(target)?;
                 cells.push(Cell {
                     target: Arc::clone(target),
@@ -552,7 +554,7 @@ pub fn cells(target: &Arc<Target>) -> Result<Vec<Cell>, CoreError> {
                     arch,
                     output: output.clone(),
                     slug: CellSlug(slug),
-                    ic_config: rc.ic_config.clone(),
+                    ic_config,
                     base: base.clone(),
                     base_image: base_image.clone(),
                     rpm_sources: rc.rpm_sources.clone(),

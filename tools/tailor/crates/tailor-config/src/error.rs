@@ -6,6 +6,11 @@ use std::path::PathBuf;
 /// `meta/docs/2026-06-22-architecture.md` §6.
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
+    #[error(
+        "`{namespace}` name `slug` is reserved for the built-in `${{slug}}` interpolation variable"
+    )]
+    ReservedSlugName { namespace: &'static str },
+
     #[error("invalid work order at `{field}`: {detail}")]
     WorkOrder { field: String, detail: String },
 

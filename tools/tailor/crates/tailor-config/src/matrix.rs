@@ -52,6 +52,11 @@ pub fn expand(
     selectors: Option<&Selectors>,
 ) -> Result<Vec<AxisTuple>, ConfigError> {
     for (axis, values) in axes {
+        if axis == "slug" {
+            return Err(ConfigError::ReservedSlugName {
+                namespace: "matrix axis",
+            });
+        }
         if values.is_empty() {
             return Err(ConfigError::EmptyAxis { axis: axis.clone() });
         }
@@ -185,6 +190,17 @@ mod tests {
             cell_slug("trident-vm-testimage", &cells[0], OutputFormat::Cosi),
             "trident-vm-testimage_grub_amd64_4.0_base_cosi"
         );
+    }
+
+    #[test]
+    fn slug_matrix_axis_is_reserved() {
+        let a = axes("slug: [full]");
+        assert!(matches!(
+            expand(&a, None),
+            Err(ConfigError::ReservedSlugName {
+                namespace: "matrix axis"
+            })
+        ));
     }
 
     #[test]

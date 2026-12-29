@@ -57,6 +57,9 @@ pub struct RenderedCell {
     pub tuple: AxisTuple,
     /// The merged, interpolated Image Customizer config (the `config:` tree).
     pub ic_config: Value,
+    /// Provenance for reserved `${slug}` occurrences in `ic_config`. Core finalizes these after
+    /// architecture and output format determine the exact cell slug.
+    pub slug_provenance: interpolate::SlugProvenance,
     /// The single resolved base image source.
     pub base: BaseSource,
     /// The output formats to build for this cell.
@@ -188,7 +191,8 @@ fn render_cell(
         merge::merge_into(&mut config, delta, &fragment.label)?;
     }
     let mut ic_config = Value::Mapping(config);
-    interpolate::interpolate_tree(&mut ic_config, &context)?;
+    let mut slug_provenance = interpolate::SlugProvenance::default();
+    interpolate::interpolate_tree_with_provenance(&mut ic_config, &context, &mut slug_provenance)?;
 
     let base = resolve_base(image, &tuple, &matched, &context)?;
     let outputs = resolve_outputs(image, &tuple, &matched)?;
@@ -219,6 +223,7 @@ fn render_cell(
     Ok(RenderedCell {
         tuple,
         ic_config,
+        slug_provenance,
         base,
         outputs,
         rpm_sources,
@@ -232,6 +237,9 @@ fn merge_params(matched: &[&LoadedFragment]) -> Result<IndexMap<String, String>,
     let mut params: IndexMap<String, String> = IndexMap::new();
     for fragment in matched {
         for (name, value) in &fragment.doc.params {
+            if name == "slug" {
+                return Err(ConfigError::ReservedSlugName { namespace: "param" });
+            }
             let value = param_string(value);
             match params.get(name) {
                 Some(existing) if existing != &value => {
@@ -272,7 +280,7 @@ fn resolve_base(
             slug: slug(image, tuple),
         });
     };
-    interpolate::interpolate_tree(&mut base, context)?;
+    interpolate::interpolate_base_tree(&mut base, context)?;
     ensure_single_base_kind(&base, image, tuple)?;
     deserialize_field(base, image, tuple, BASE_FIELD)
 }
@@ -543,6 +551,59 @@ mod tests {
         let image = mini_image(tmp.path());
         let cells = render_image(&image, tmp.path()).unwrap();
         assert_eq!(cells.len(), 4); // edition[2] × arch[2]
+    }
+
+    #[test]
+    fn direct_render_image_keeps_slug_at_placeholder_stage() {
+        let tmp = TempDir::new().unwrap();
+        write(
+            tmp.path(),
+            "image.yaml",
+            indoc! {"
+                name: gadget
+                matrix:
+                  arch: [amd64, arm64]
+                outputs:
+                  - format: cosi
+                  - format: vhd
+                params:
+                  manifest: ../../artifacts/${slug}.spdx.json
+                  alias: ${manifest}
+                base:
+                  path: ./base.img
+                config:
+                  slugArtifact: ${alias}
+            "},
+        );
+        let image = load_image(tmp.path().join("image.yaml")).unwrap();
+        let cells = render_image(&image, tmp.path()).unwrap();
+        assert_eq!(cells.len(), 2);
+        assert_eq!(
+            cells[0].ic_config["slugArtifact"].as_str(),
+            Some("../../artifacts/${slug}.spdx.json")
+        );
+    }
+
+    #[test]
+    fn param_named_slug_is_reserved() {
+        let tmp = TempDir::new().unwrap();
+        write(
+            tmp.path(),
+            "image.yaml",
+            indoc! {"
+                name: gadget
+                params:
+                  slug: reserved
+                base:
+                  path: ./base.img
+                config: {}
+            "},
+        );
+        let image = load_image(tmp.path().join("image.yaml")).unwrap();
+        assert!(matches!(
+            render_image(&image, tmp.path()),
+            Err(ConfigError::ReservedSlugName { namespace: "param" })
+        ));
     }
 
     #[test]
