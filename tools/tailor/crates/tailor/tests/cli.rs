@@ -592,6 +592,25 @@ fn explain_cell_slug_intersects_matching_cell_selector() {
 }
 
 #[test]
+fn explain_cell_slug_intersects_matching_select() {
+    let output = in_dir("matrix")
+        .args(["explain", "gizmo_pro_arm64_edge_raw", "-s", "arch=arm64"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_only_cell(
+        &stdout,
+        "cell  gizmo_pro_arm64_edge_raw   (arch=arm64, channel=edge, edition=pro)",
+    );
+    assert!(stdout.contains("merge order"));
+}
+
+#[test]
 fn explain_cell_slug_rejects_nonmatching_selection() {
     in_dir("matrix")
         .args(["explain", "gizmo_pro_arm64_edge_raw", "-s", "arch=amd64"])
