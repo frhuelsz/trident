@@ -1,9 +1,10 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
 };
 
 use anyhow::{bail, Context, Error};
+use log::warn;
 use serde_json::Value;
 
 use sysdefs::filesystems::NodevFilesystemType;
@@ -52,6 +53,63 @@ impl TabFile {
     pub fn write(&self, tab_file_path: impl AsRef<Path>) -> Result<(), Error> {
         std::fs::write(tab_file_path.as_ref(), self.render().as_bytes())
             .with_context(|| format!("Failed to write new {}", tab_file_path.as_ref().display()))
+    }
+
+    /// Merge this tab file's entries with the contents of an existing tab file.
+    pub fn merge_with_existing(&self, existing: &str) -> String {
+        let new_mount_points: HashSet<&Path> = self
+            .entries
+            .iter()
+            .filter_map(|entry| match &entry.mount_point {
+                TabMountPoint::Path(path) => Some(path.as_path()),
+                TabMountPoint::None => None,
+            })
+            .collect();
+
+        let mut output = String::new();
+        for line in existing.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                output.push_str(line);
+                output.push('\n');
+                continue;
+            }
+
+            let mut fields = trimmed.split_whitespace();
+            fields.next();
+            let Some(mount_point) = fields.next() else {
+                warn!("Ignoring malformed tab file line without a mount point: {line:?}");
+                output.push_str(line);
+                output.push('\n');
+                continue;
+            };
+
+            if new_mount_points.contains(Path::new(mount_point)) {
+                output.push_str("# ");
+                output.push_str(line);
+                output.push_str(" # Entry replaced by Trident\n");
+            } else {
+                output.push_str(line);
+                output.push('\n');
+            }
+        }
+
+        if !output.is_empty() {
+            output.push('\n');
+        }
+        output.push_str("# Entries below were created by Trident:\n");
+        output.push_str(&self.render());
+        output
+    }
+
+    /// Merge this tab file's entries with an existing file and write the result in place.
+    pub fn merge_and_write(&self, tab_file_path: impl AsRef<Path>) -> Result<(), Error> {
+        let tab_file_path = tab_file_path.as_ref();
+        let existing =
+            std::fs::read_to_string(tab_file_path).context("Failed to read existing fstab file")?;
+        let merged = self.merge_with_existing(&existing);
+        std::fs::write(tab_file_path, merged.as_bytes())
+            .with_context(|| format!("Failed to write merged {}", tab_file_path.display()))
     }
 
     /// Render this tab file as a string.
@@ -246,11 +304,196 @@ mod tests {
         collections::HashMap,
         io::Write,
         path::{Path, PathBuf},
+        sync::{Mutex, OnceLock},
     };
 
+    use log::{Level, Log, Metadata, Record};
     use tempfile::NamedTempFile;
 
     use trident_api::constants::ESP_MOUNT_POINT_PATH;
+
+    static CAPTURED_WARNINGS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    static WARNING_CAPTURE_LOGGER: WarningCaptureLogger = WarningCaptureLogger;
+
+    struct WarningCaptureLogger;
+
+    impl Log for WarningCaptureLogger {
+        fn enabled(&self, metadata: &Metadata) -> bool {
+            metadata.level() == Level::Warn
+        }
+
+        fn log(&self, record: &Record) {
+            if self.enabled(record.metadata()) {
+                CAPTURED_WARNINGS
+                    .lock()
+                    .unwrap()
+                    .push(record.args().to_string());
+            }
+        }
+
+        fn flush(&self) {}
+    }
+
+    fn enable_warning_capture() {
+        static LOGGER_INIT: OnceLock<()> = OnceLock::new();
+        LOGGER_INIT.get_or_init(|| {
+            log::set_logger(&WARNING_CAPTURE_LOGGER).expect("test logger should be unset");
+            log::set_max_level(log::LevelFilter::Warn);
+        });
+    }
+
+    #[test]
+    fn test_merge_with_existing_example() {
+        let tab_file = TabFile {
+            entries: vec![
+                TabFileEntry::new_path("/dev/new", "/data", TabFileSystemType::Auto),
+                TabFileEntry::new_path("/dev/new2", "/other", TabFileSystemType::Auto),
+                TabFileEntry::new_tmpfs("/tmpfs"),
+                TabFileEntry::new_swap("/dev/sda"),
+            ],
+        };
+        let existing = "# Header comment\n\
+            /dev/old /data auto defaults 0 2\n\
+            /dev/keep /keep auto defaults 0 2\n\
+            /dev/some /tmpfs tmpfs defaults 0 0\n";
+        let expected = "# Header comment\n\
+            # /dev/old /data auto defaults 0 2 # Entry replaced by Trident\n\
+            /dev/keep /keep auto defaults 0 2\n\
+            # /dev/some /tmpfs tmpfs defaults 0 0 # Entry replaced by Trident\n\
+            \n\
+            # Entries below were created by Trident:\n\
+            /dev/new /data auto defaults 0 2\n\
+            /dev/new2 /other auto defaults 0 2\n\
+            tmpfs /tmpfs tmpfs defaults 0 2\n\
+            /dev/sda none swap defaults 0 0\n";
+
+        assert_eq!(tab_file.merge_with_existing(existing), expected);
+    }
+
+    #[test]
+    fn test_merge_with_existing_preserves_comments_blank_and_malformed_lines() {
+        enable_warning_capture();
+        CAPTURED_WARNINGS.lock().unwrap().clear();
+
+        let tab_file = TabFile {
+            entries: vec![TabFileEntry::new_path(
+                "/dev/new",
+                "/data",
+                TabFileSystemType::Auto,
+            )],
+        };
+        let existing = concat!(
+            "  # Header comment  \n",
+            "\n",
+            "\t \n",
+            "malformed\n",
+            "  /dev/old   /data   auto defaults 0 2  \n",
+            "/dev/keep /keep auto defaults 0 2",
+        );
+        let expected = concat!(
+            "  # Header comment  \n",
+            "\n",
+            "\t \n",
+            "malformed\n",
+            "#   /dev/old   /data   auto defaults 0 2   # Entry replaced by Trident\n",
+            "/dev/keep /keep auto defaults 0 2\n",
+            "\n",
+            "# Entries below were created by Trident:\n",
+            "/dev/new /data auto defaults 0 2\n",
+        );
+
+        assert_eq!(tab_file.merge_with_existing(existing), expected);
+        assert!(CAPTURED_WARNINGS.lock().unwrap().iter().any(|message| {
+            message == "Ignoring malformed tab file line without a mount point: \"malformed\""
+        }));
+    }
+
+    #[test]
+    fn test_merge_with_existing_empty() {
+        let tab_file = TabFile {
+            entries: vec![TabFileEntry::new_path(
+                "/dev/new",
+                "/data",
+                TabFileSystemType::Auto,
+            )],
+        };
+
+        assert_eq!(
+            tab_file.merge_with_existing(""),
+            "# Entries below were created by Trident:\n/dev/new /data auto defaults 0 2\n"
+        );
+    }
+
+    #[test]
+    fn test_merge_with_existing_does_not_conflict_with_swap_mount_point() {
+        let tab_file = TabFile {
+            entries: vec![TabFileEntry::new_swap("/dev/new-swap")],
+        };
+        let existing = "/dev/old none swap defaults 0 0";
+
+        assert_eq!(
+            tab_file.merge_with_existing(existing),
+            "/dev/old none swap defaults 0 0\n\n\
+             # Entries below were created by Trident:\n\
+             /dev/new-swap none swap defaults 0 0\n"
+        );
+    }
+
+    #[test]
+    fn test_merge_and_write_round_trip() {
+        let tab_file = TabFile {
+            entries: vec![TabFileEntry::new_path(
+                "/dev/new",
+                "/data",
+                TabFileSystemType::Auto,
+            )],
+        };
+        let existing = "# Keep this comment\n/dev/keep /keep auto defaults 0 2\n";
+        let mut tmpfile = NamedTempFile::new().unwrap();
+        tmpfile.write_all(existing.as_bytes()).unwrap();
+
+        tab_file.merge_and_write(tmpfile.path()).unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(tmpfile.path()).unwrap(),
+            tab_file.merge_with_existing(existing)
+        );
+    }
+
+    #[test]
+    fn test_merge_and_write_missing_file() {
+        let tab_file = TabFile::default();
+        let tmpfile = NamedTempFile::new().unwrap();
+        let missing_path = tmpfile.path().to_path_buf();
+        drop(tmpfile);
+
+        let error = tab_file.merge_and_write(&missing_path).unwrap_err();
+
+        assert!(error
+            .to_string()
+            .contains("Failed to read existing fstab file"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_merge_and_write_write_error() {
+        let existing = match std::fs::read_to_string("/proc/version") {
+            Ok(existing) => existing,
+            Err(error) => {
+                eprintln!("Skipping /proc/version write-error test: {error}");
+                return;
+            }
+        };
+        assert!(!existing.is_empty());
+
+        let error = TabFile::default()
+            .merge_and_write("/proc/version")
+            .unwrap_err();
+
+        assert!(error
+            .to_string()
+            .contains("Failed to write merged /proc/version"));
+    }
 
     #[test]
     fn test_get_device_path() {
