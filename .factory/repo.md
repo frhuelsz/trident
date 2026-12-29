@@ -30,6 +30,9 @@ final_verification_until: 0.85  # re-verifying committed, reviewed work may stil
 | Targeted Tailor tests (task loop) | `cd tools/tailor && cargo +1.98.1 test --locked -p <crate> [--test <target>] [<name>]` |
 | Tailor lint (task loop) | `cd tools/tailor && cargo +1.98.1 fmt --all --check && cargo +1.98.1 clippy --workspace --all-targets --locked -- -D warnings` |
 
+Rust test filters without `--exact` match substrings; `--exact` requires the fully qualified
+test name. Check the reported test count: a zero-test run does not verify the test or mutation.
+
 `validate.sh` runs source-only validation that does not need virtual machine images. Tests that
 need images, hardware or the end-to-end environments cannot run in the factory; record the
 acceptance criteria that depend on them as `unverified (environment)` with what a human must run.
@@ -40,25 +43,34 @@ If it fails, run each validation group it did not reach separately so all groups
 Within Rust, `make test` also stops at the first failing command. If the workspace tests fail,
 run the unreached client check separately:
 `cargo test --locked -p trident-client --all-features --no-fail-fast`.
+The script does not report per-group elapsed times. Use
+`time timeout 25m scripts/cloud-agent/validate.sh all` for total wall time, and record
+individual durations only when actually measured; do not rerun checks solely for timing.
 
 Baseline observations to recheck, not assumed current failures:
 - Storage tests in `crates/trident/src/subsystems/storage/mod.rs` use a fixture disk path
   that may not exist on a runner. Missing it caused two tests to fail at base `8f3b28e`;
   compare the actual error and environment before classifying a failure.
-- At the same base, `TestUefiFallbackScriptMatchesLegacy` failed because the embedded script
-  in `tools/storm/e2e/scenario/uefi_fallback.go` differed from
-  `tests/e2e_tests/helpers/uefi_fallback_validation_script.txt`. This was a source/test
-  failure, not an environment limitation; recheck it on each baseline.
-Do not skip these tests; compare baseline and change results.
+- At base `4747632`, Go validation failed in `tools/storm/servicing/tests/update.go`
+  because `logrus.Errorf` used `%w`; it failed identically on the integration revision.
+  Compare the diagnostic and revision before classifying it as pre-existing.
+Do not skip these checks; compare baseline and change results.
 
 Tailor (`tools/tailor/`) is a separate Cargo workspace with its own pinned toolchain
 (`tools/tailor/rust-toolchain.toml`); root-workspace Cargo commands and `make check` do not cover
-it. A coder or reviewer changing Tailor runs the Tailor lint row above, not only its tests:
-`validate.sh tailor` fails on any fmt or clippy finding. Its CLI integration tests live in
+it. Some revisions do not contain this workspace; `validate.sh tailor` reports it as not
+applicable when absent. A coder or reviewer changing Tailor runs the Tailor lint row above, not
+only its tests: `validate.sh tailor` fails on any fmt or clippy finding. Its CLI integration tests live in
 `tools/tailor/crates/tailor/tests/` and its dry-runs need no container daemon. The workspace
 reports four ignored live-network tests; a pass does not mean they ran. When probing mutations in
 a copy of the workspace, also give the copy its own `CARGO_TARGET_DIR`: a shared target kept
 mutated artifacts after the copy was removed.
+
+For ACL agent changes, `cargo test -p trident-acl-agent annotations::protocol::tests` covers
+annotation validation and schema conformance. The Nebraska client tests in
+`crates/trident-acl-agent/src/core/nebraska/client.rs` use `MockTransport` and can be run with
+`cargo test -p trident-acl-agent core::nebraska::client::tests`. When a change preserves behavior
+for an operation, test supplied values as well as omitted fields.
 
 ## Rules
 
