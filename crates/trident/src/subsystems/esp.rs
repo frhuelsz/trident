@@ -2,6 +2,7 @@ use std::{
     fs,
     io::Read,
     ops::ControlFlow,
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
 };
 
@@ -98,6 +99,27 @@ pub fn set_uefi_fallback_contents(
     Ok(())
 }
 
+fn ensure_esp_extraction_dir(mount_point: &Path) -> Result<PathBuf, TridentError> {
+    let esp_extraction_dir = path::join_relative(mount_point, ESP_EXTRACTION_DIRECTORY);
+
+    if !esp_extraction_dir.is_dir() {
+        fs::create_dir_all(&esp_extraction_dir)
+            .structured(ServicingError::DeployESPImages)
+            .message(format!(
+                "Failed to create ESP extraction directory '{}'",
+                esp_extraction_dir.display()
+            ))?;
+        fs::set_permissions(&esp_extraction_dir, fs::Permissions::from_mode(0o1777))
+            .structured(ServicingError::DeployESPImages)
+            .message(format!(
+                "Failed to set permissions on ESP extraction directory '{}'",
+                esp_extraction_dir.display()
+            ))?;
+    }
+
+    Ok(esp_extraction_dir)
+}
+
 /// Performs file-based deployment of ESP images from the OS image.
 fn deploy_esp(ctx: &EngineContext, mount_point: &Path) -> Result<(), TridentError> {
     trace!("Deploying ESP from OS image");
@@ -117,7 +139,7 @@ fn deploy_esp(ctx: &EngineContext, mount_point: &Path) -> Result<(), TridentErro
     // `<newroot>/ESP_EXTRACTION_DIRECTORY`. This location is generally
     // guaranteed to be writable and backed by a real block device, so we don't
     // have to store a potentially large ESP image in memory.
-    let esp_extraction_dir = path::join_relative(mount_point, ESP_EXTRACTION_DIRECTORY);
+    let esp_extraction_dir = ensure_esp_extraction_dir(mount_point)?;
 
     // Get the threshold and interval for reporting slow streaming speed from
     // the context, to be used in the ReadMonitor while streaming images to the
@@ -753,7 +775,7 @@ fn generate_efi_bin_base_dir_path(
 mod tests {
     use super::*;
 
-    use std::io::Write;
+    use std::{io::Write, os::unix::fs::PermissionsExt};
 
     use fs::File;
 
@@ -769,6 +791,54 @@ mod tests {
         constants::GRUB2_RELATIVE_PATH,
         status::{AbVolumeSelection, ServicingType},
     };
+
+    #[test]
+    fn test_ensure_esp_extraction_dir_creates_missing_directory() {
+        let mount_point = TempDir::new().unwrap();
+        let expected_dir = mount_point.path().join("var/tmp");
+
+        let extraction_dir = ensure_esp_extraction_dir(mount_point.path()).unwrap();
+
+        assert_eq!(extraction_dir, expected_dir);
+        assert!(extraction_dir.is_dir());
+        assert_eq!(
+            fs::metadata(&extraction_dir).unwrap().permissions().mode() & 0o7777,
+            0o1777
+        );
+        NamedTempFile::new_in(&extraction_dir).unwrap();
+    }
+
+    #[test]
+    fn test_ensure_esp_extraction_dir_preserves_existing_directory_mode() {
+        let mount_point = TempDir::new().unwrap();
+        let expected_dir = mount_point.path().join("var/tmp");
+        fs::create_dir_all(&expected_dir).unwrap();
+        fs::set_permissions(&expected_dir, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let extraction_dir = ensure_esp_extraction_dir(mount_point.path()).unwrap();
+
+        assert_eq!(extraction_dir, expected_dir);
+        assert_eq!(
+            fs::metadata(&extraction_dir).unwrap().permissions().mode() & 0o7777,
+            0o755
+        );
+    }
+
+    #[test]
+    fn test_ensure_esp_extraction_dir_creation_failure_is_servicing_error() {
+        let mount_point = TempDir::new().unwrap();
+        fs::write(mount_point.path().join("var"), "not a directory").unwrap();
+
+        let error = ensure_esp_extraction_dir(mount_point.path()).unwrap_err();
+
+        assert!(
+            matches!(
+                error.kind(),
+                trident_api::error::ErrorKind::Servicing(ServicingError::DeployESPImages)
+            ),
+            "got {error:?}"
+        );
+    }
 
     #[test]
     fn test_generate_efi_bin_base_dir_path_clean_install() {
