@@ -648,7 +648,7 @@
           }
         },
         "hostname": {
-          "description": "Hostname of the system.",
+          "description": "Hostname of the system.\n\nIf omitted during an A/B update on Azure Container Linux, the existing hostname is not carried over to the updated root.",
           "type": "string",
           "nullable": true
         },

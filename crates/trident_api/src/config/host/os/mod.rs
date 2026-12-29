@@ -61,6 +61,9 @@ pub struct Os {
     pub additional_files: Vec<AdditionalFile>,
 
     /// Hostname of the system.
+    ///
+    /// If omitted during an A/B update on Azure Container Linux, the existing hostname is not
+    /// carried over to the updated root.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hostname: Option<String>,
 

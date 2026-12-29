@@ -69,15 +69,29 @@ fn mos_config_requires_os_modifier(mos_config: &ManagementOs) -> bool {
     !mos_config.users.is_empty()
 }
 
-/// Returns whether the hostname should be updated during A/B Update.
+/// Returns whether the hostname should be updated during A/B Update on non-ACL hosts.
 ///
 /// If the OS configuration does not specify a hostname, so long as DISABLE_HOSTNAME_CARRY_OVER flag
-/// is not set to true, we want to carry over the existing machine hostname after updating.
+/// is not set to true, we want to carry over the existing machine hostname after updating. ACL
+/// hosts never carry over the existing hostname.
 fn should_carry_over_hostname(ctx: &EngineContext) -> bool {
-    !ctx.spec
-        .internal_params
-        .get_flag(DISABLE_HOSTNAME_CARRY_OVER)
+    !ctx.host_os_release.get_distro().is_acl()
+        && !ctx
+            .spec
+            .internal_params
+            .get_flag(DISABLE_HOSTNAME_CARRY_OVER)
         && ctx.servicing_type == ServicingType::AbUpdate
+}
+
+/// Selects the hostname for OS Modifier during reboot servicing.
+fn hostname_for_reboot(ctx: &EngineContext, prev_hostname: Option<&str>) -> Option<String> {
+    if let Some(hostname) = &ctx.spec.os.hostname {
+        Some(hostname.clone())
+    } else if should_carry_over_hostname(ctx) {
+        prev_hostname.map(str::to_owned)
+    } else {
+        None
+    }
 }
 
 /// Returns whether a Runtime Update is sufficient or if an A/B Update is required.
@@ -198,13 +212,12 @@ impl OsConfigSubsystem {
 
         if ctx.spec.os.hostname.is_some() {
             debug!("Setting up hostname");
-            os_modifier_config.hostname = ctx.spec.os.hostname.clone();
         } else if should_carry_over_hostname(ctx) {
             // If no hostname is provided during A/B Update, carry forward the existing machine
             // hostname into the new root
             debug!("Carrying over hostname");
-            os_modifier_config.hostname = self.prev_hostname.clone();
         }
+        os_modifier_config.hostname = hostname_for_reboot(ctx, self.prev_hostname.as_deref());
 
         if !ctx.spec.os.modules.is_empty() {
             debug!("Setting up kernel modules");
@@ -377,6 +390,8 @@ impl Subsystem for MosConfigSubsystem {
 mod tests {
     use std::path::PathBuf;
 
+    use super::{hostname_for_reboot, os_changes_required, should_carry_over_hostname};
+    use osutils::osrelease::OsRelease;
     use trident_api::{
         config::{
             Extension, HostConfiguration, KernelCommandLine, ManagementOs, Module, Os, Password,
@@ -389,10 +404,123 @@ mod tests {
 
     use crate::engine::EngineContext;
 
+    fn context_with_release(
+        servicing_type: ServicingType,
+        host_os_release: OsRelease,
+    ) -> EngineContext {
+        EngineContext {
+            servicing_type,
+            host_os_release,
+            ..Default::default()
+        }
+    }
+
+    fn set_hostname_carry_over_disabled(ctx: &mut EngineContext, disabled: bool) {
+        if disabled {
+            ctx.spec.internal_params =
+                serde_yaml::from_str("disableHostnameCarryOver: true").unwrap();
+        }
+    }
+
+    #[test]
+    fn test_acl_hostname_carry_over_is_always_disabled() {
+        let acl_release = OsRelease {
+            id: Some("azurelinux".to_string()),
+            variant_id: Some("azurecontainerlinux".to_string()),
+            ..Default::default()
+        };
+        let servicing_types = [
+            ServicingType::CleanInstall,
+            ServicingType::AbUpdate,
+            ServicingType::RuntimeUpdate,
+            ServicingType::ManualRollbackAb,
+            ServicingType::ManualRollbackRuntime,
+            ServicingType::NoActiveServicing,
+        ];
+
+        for servicing_type in servicing_types {
+            for disabled in [false, true] {
+                let mut ctx = context_with_release(servicing_type, acl_release.clone());
+                set_hostname_carry_over_disabled(&mut ctx, disabled);
+                assert!(
+                    !should_carry_over_hostname(&ctx),
+                    "carry-over must be disabled for {servicing_type:?}, disable flag: {disabled}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_non_acl_hostname_carry_over_preserves_existing_policy() {
+        let releases = [
+            OsRelease::default(),
+            OsRelease {
+                id: Some("ubuntu".to_string()),
+                ..Default::default()
+            },
+        ];
+        let servicing_types = [
+            ServicingType::CleanInstall,
+            ServicingType::AbUpdate,
+            ServicingType::RuntimeUpdate,
+            ServicingType::ManualRollbackAb,
+            ServicingType::ManualRollbackRuntime,
+            ServicingType::NoActiveServicing,
+        ];
+
+        for release in releases {
+            for servicing_type in servicing_types {
+                for disabled in [false, true] {
+                    let mut ctx = context_with_release(servicing_type, release.clone());
+                    set_hostname_carry_over_disabled(&mut ctx, disabled);
+                    assert_eq!(
+                        should_carry_over_hostname(&ctx),
+                        servicing_type == ServicingType::AbUpdate && !disabled,
+                        "unexpected carry-over for {servicing_type:?}, disable flag: {disabled}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_acl_hostname_selection_and_modifier_requirement() {
+        let mut ctx = context_with_release(
+            ServicingType::AbUpdate,
+            OsRelease {
+                id: Some("azurelinux".to_string()),
+                variant_id: Some("azurecontainerlinux".to_string()),
+                ..Default::default()
+            },
+        );
+
+        assert_eq!(
+            hostname_for_reboot(&ctx, Some("running-host")),
+            None,
+            "ACL should not carry over the running hostname"
+        );
+        assert!(!os_changes_required(&ctx));
+
+        ctx.spec.os.hostname = Some("configured-host".to_string());
+        assert_eq!(
+            hostname_for_reboot(&ctx, Some("running-host")),
+            Some("configured-host".to_string()),
+            "an explicitly configured hostname must take precedence"
+        );
+        assert!(os_changes_required(&ctx));
+    }
+
+    #[test]
+    fn test_non_acl_hostname_selection_carries_previous_hostname() {
+        let ctx = context_with_release(ServicingType::AbUpdate, OsRelease::default());
+        assert_eq!(
+            hostname_for_reboot(&ctx, Some("running-host")),
+            Some("running-host".to_string())
+        );
+    }
+
     #[test]
     fn test_os_changes_required_reboot() {
-        use super::os_changes_required;
-
         // Manually create an empty EngineContext struct. This is the same as
         // EngineContext::default(), but this way it will break if the struct
         // changes in the future, forcing us to update this test.

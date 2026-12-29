@@ -48,6 +48,8 @@ Data about confext images, which should be active on the target OS.
 
 Hostname of the system.
 
+If omitted during an A/B update on Azure Container Linux, the existing hostname is not carried over to the updated root.
+
 | Characteristic | Value    |
 | -------------- | -------- |
 | Type           | `string` |
