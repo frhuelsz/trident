@@ -16,6 +16,10 @@ use futures::StreamExt;
 use k8s_openapi::api::core::v1::Node;
 use log::{debug, error, info, warn};
 use semver::Version;
+use serde::{
+    de::{DeserializeSeed, IgnoredAny, MapAccess, Visitor},
+    Deserializer,
+};
 use tokio::{pin, select, task, time};
 use tokio_util::sync::CancellationToken;
 use url::Url;
@@ -28,7 +32,7 @@ use trident_proto::v1::{RebootStatus, ServicingKind};
 use crate::{
     annotations::{
         k8s::{K8sClientError, NodeClient},
-        state::{PendingCommit, StateStore},
+        state::{PendingCommit, PersistentState, StateStore},
         AnnotationKeys, Operation, RequestedOperation, StatusCode, UpdateRequest, UpdateStatus,
         SCHEMA_VERSION,
     },
@@ -573,26 +577,7 @@ impl Orchestrator {
         let persisted = self.state.load()?;
 
         if let Some(invalid) = snapshot.invalid_request.clone() {
-            // Dedupe the same way the completed-status cache above does:
-            // only publish once per operationId, so a persistently invalid
-            // annotation doesn't re-PATCH on every reconcile.
-            if !persisted.completed.contains_key(&invalid.operation_id) {
-                let now = Utc::now();
-                let status = UpdateStatus {
-                    schema_version: SCHEMA_VERSION.to_string(),
-                    node_update_id: invalid.node_update_id,
-                    operation_id: invalid.operation_id,
-                    operation: invalid.operation,
-                    code: StatusCode::InvalidRequest,
-                    message: invalid.reason,
-                    trident_error: None,
-                    from_version: None,
-                    to_version: None,
-                    trident_version: Some(crate::AGENT_VERSION.to_string()),
-                    started_utc: now,
-                    last_updated_utc: now,
-                    finished_utc: Some(now),
-                };
+            if let Some(status) = invalid_request_status(&invalid, &persisted) {
                 self.record_and_publish(status).await?;
             }
             return Ok(LoopControl::Continue);
@@ -1788,6 +1773,151 @@ struct InvalidRequest {
     reason: String,
 }
 
+#[derive(Default)]
+struct IdentityCapture {
+    node_update_id_seen: bool,
+    node_update_id: Option<String>,
+    operation_id_seen: bool,
+    operation_id: Option<String>,
+    operation_seen: bool,
+    operation: Option<String>,
+    duplicate: bool,
+    map_complete: bool,
+}
+
+struct IdentityCaptureSeed<'a> {
+    capture: &'a mut IdentityCapture,
+}
+
+struct IdentityMapVisitor<'a> {
+    capture: &'a mut IdentityCapture,
+}
+
+impl<'de> Visitor<'de> for IdentityMapVisitor<'_> {
+    type Value = ();
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a top-level JSON object")
+    }
+
+    fn visit_map<M>(self, mut map: M) -> Result<Self::Value, M::Error>
+    where
+        M: MapAccess<'de>,
+    {
+        while let Some(key) = map.next_key::<String>()? {
+            match key.as_str() {
+                "nodeUpdateId" => {
+                    let already_seen = self.capture.node_update_id_seen;
+                    self.capture.node_update_id_seen = true;
+                    self.capture.duplicate |= already_seen;
+                    if !already_seen {
+                        self.capture.node_update_id = map
+                            .next_value::<serde_json::Value>()?
+                            .as_str()
+                            .map(str::to_string);
+                    } else {
+                        map.next_value::<IgnoredAny>()?;
+                    }
+                }
+                "operationId" => {
+                    let already_seen = self.capture.operation_id_seen;
+                    self.capture.operation_id_seen = true;
+                    self.capture.duplicate |= already_seen;
+                    if !already_seen {
+                        self.capture.operation_id = map
+                            .next_value::<serde_json::Value>()?
+                            .as_str()
+                            .map(str::to_string);
+                    } else {
+                        map.next_value::<IgnoredAny>()?;
+                    }
+                }
+                "operation" => {
+                    let already_seen = self.capture.operation_seen;
+                    self.capture.operation_seen = true;
+                    self.capture.duplicate |= already_seen;
+                    if !already_seen {
+                        self.capture.operation = map
+                            .next_value::<serde_json::Value>()?
+                            .as_str()
+                            .map(str::to_string);
+                    } else {
+                        map.next_value::<IgnoredAny>()?;
+                    }
+                }
+                _ => {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+        }
+        self.capture.map_complete = true;
+        Ok(())
+    }
+}
+
+impl<'de> DeserializeSeed<'de> for IdentityCaptureSeed<'_> {
+    type Value = ();
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        deserializer.deserialize_map(IdentityMapVisitor {
+            capture: self.capture,
+        })
+    }
+}
+
+fn extract_invalid_request_identity(raw_request: &str) -> Option<(Uuid, String, Operation)> {
+    let mut capture = IdentityCapture::default();
+    let mut deserializer = serde_json::Deserializer::from_str(raw_request);
+    let seed = IdentityCaptureSeed {
+        capture: &mut capture,
+    };
+
+    let _ = seed.deserialize(&mut deserializer);
+    if !capture.map_complete || capture.duplicate {
+        return None;
+    }
+
+    let node_update_id = Uuid::parse_str(capture.node_update_id.as_deref()?).ok()?;
+    let operation_id = capture.operation_id?;
+    let operation = match capture.operation.as_deref()? {
+        "stage" => Operation::Stage,
+        "finalize" => Operation::Finalize,
+        "rollback" => Operation::Rollback,
+        _ => return None,
+    };
+
+    Some((node_update_id, operation_id, operation))
+}
+
+fn invalid_request_status(
+    invalid: &InvalidRequest,
+    persisted: &PersistentState,
+) -> Option<UpdateStatus> {
+    if persisted.completed.contains_key(&invalid.operation_id) {
+        return None;
+    }
+
+    let now = Utc::now();
+    Some(UpdateStatus {
+        schema_version: SCHEMA_VERSION.to_string(),
+        node_update_id: invalid.node_update_id,
+        operation_id: invalid.operation_id.clone(),
+        operation: invalid.operation,
+        code: StatusCode::InvalidRequest,
+        message: invalid.reason.clone(),
+        trident_error: None,
+        from_version: None,
+        to_version: None,
+        trident_version: Some(crate::AGENT_VERSION.to_string()),
+        started_utc: now,
+        last_updated_utc: now,
+        finished_utc: Some(now),
+    })
+}
+
 #[derive(Debug, Clone, Default)]
 struct Snapshot {
     request: Option<UpdateRequest>,
@@ -1816,15 +1946,27 @@ impl Snapshot {
                     ),
                 },
                 Some(Err(err)) => {
-                    // Cannot attribute a status to an operationId we couldn't
-                    // even parse out of the annotation - log loudly instead so
-                    // this doesn't fail silently, but there's no request to
-                    // surface an InvalidRequest status against.
-                    warn!(
-                        "ignoring malformed {} annotation (JSON parse failed): {err}",
-                        keys.request
-                    );
-                    (None, None)
+                    if let Some((node_update_id, operation_id, operation)) =
+                        raw_request.and_then(|raw| extract_invalid_request_identity(raw))
+                    {
+                        (
+                            None,
+                            Some(InvalidRequest {
+                                node_update_id,
+                                operation_id,
+                                operation,
+                                reason: format!("malformed update request: {err}"),
+                            }),
+                        )
+                    } else {
+                        // Cannot attribute a status to incomplete or ambiguous
+                        // identity - log loudly instead of inventing a value.
+                        warn!(
+                            "ignoring malformed {} annotation (JSON parse failed): {err}",
+                            keys.request
+                        );
+                        (None, None)
+                    }
                 }
             };
         let operation_status = annotations
@@ -2334,7 +2476,7 @@ mod tests {
 
     const MOCK_RPC_TIMEOUT: Duration = Duration::from_secs(5);
     use crate::{
-        annotations::{RequestedOperation, SCHEMA_VERSION},
+        annotations::{state::CompletedEntry, RequestedOperation, SCHEMA_VERSION},
         core::{
             config::{CookieLifetime, NodeNameSource},
             trident::mock::{connect_mock_client, MockTridentdConfig, Outcome},
@@ -3481,5 +3623,150 @@ mod tests {
         );
 
         assert!(!reboot_confirmed_since_arming(Some(&status)));
+    }
+
+    fn snapshot_for_request(raw_request: &str) -> Snapshot {
+        let keys = AnnotationKeys::default();
+        let mut annotations = BTreeMap::new();
+        annotations.insert(keys.request.clone(), raw_request.to_string());
+        let node = Node {
+            metadata: k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta {
+                annotations: Some(annotations),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        Snapshot::from_node(&node, &keys)
+    }
+
+    #[test]
+    fn snapshot_preserves_non_uuid_operation_id_for_validation_failure() {
+        let node_update_id = Uuid::new_v4();
+        let raw = format!(
+            r#"{{"schemaVersion":"1.0","nodeUpdateId":"{node_update_id}","operationId":"not-a-uuid","operation":"stage","targetVersion":"2.0.0","server":"https://example.com","appId":"app","track":"stable"}}"#
+        );
+
+        let snapshot = snapshot_for_request(&raw);
+        let invalid = snapshot.invalid_request.unwrap();
+
+        assert_eq!(invalid.node_update_id, node_update_id);
+        assert_eq!(invalid.operation_id, "not-a-uuid");
+        assert_eq!(invalid.operation, Operation::Stage);
+        assert!(snapshot.request.is_none());
+    }
+
+    #[test]
+    fn snapshot_recovers_identity_when_unknown_field_rejected() {
+        let node_update_id = Uuid::new_v4();
+        let raw = format!(
+            r#"{{"schemaVersion":"1.0","nodeUpdateId":"{node_update_id}","operationId":"raw-operation-id","operation":"finalize","targetVersion":"2.0.0","server":"https://example.com","appId":"app","track":"stable","unknownField":true}}"#
+        );
+
+        let snapshot = snapshot_for_request(&raw);
+        let invalid = snapshot.invalid_request.unwrap();
+
+        assert_eq!(invalid.node_update_id, node_update_id);
+        assert_eq!(invalid.operation_id, "raw-operation-id");
+        assert_eq!(invalid.operation, Operation::Finalize);
+        assert!(snapshot.request.is_none());
+    }
+
+    #[test]
+    fn snapshot_recovers_complete_object_before_trailing_invalid_content() {
+        let node_update_id = Uuid::new_v4();
+        let raw = format!(
+            r#"{{"nodeUpdateId":"{node_update_id}","operationId":"raw-op","operation":"rollback"}} trailing junk"#
+        );
+
+        let snapshot = snapshot_for_request(&raw);
+        let invalid = snapshot.invalid_request.unwrap();
+
+        assert_eq!(invalid.node_update_id, node_update_id);
+        assert_eq!(invalid.operation_id, "raw-op");
+        assert_eq!(invalid.operation, Operation::Rollback);
+        assert!(snapshot.request.is_none());
+    }
+
+    #[test]
+    fn snapshot_refuses_truncated_object_after_all_identity_fields() {
+        let node_update_id = Uuid::new_v4();
+        let raw = format!(
+            r#"{{"nodeUpdateId":"{node_update_id}","operationId":"raw-op","operation":"stage","#
+        );
+
+        let snapshot = snapshot_for_request(&raw);
+
+        assert!(snapshot.request.is_none());
+        assert!(snapshot.invalid_request.is_none());
+    }
+
+    #[test]
+    fn snapshot_rejects_duplicate_identity_keys_in_valid_json() {
+        let node_update_id = Uuid::new_v4();
+        let raw = format!(
+            r#"{{"nodeUpdateId":"{node_update_id}","nodeUpdateId":"{node_update_id}","operationId":"raw-op","operation":"stage"}}"#
+        );
+
+        let snapshot = snapshot_for_request(&raw);
+
+        assert!(snapshot.request.is_none());
+        assert!(snapshot.invalid_request.is_none());
+    }
+
+    #[test]
+    fn snapshot_rejects_duplicate_identity_keys_before_trailing_invalid_content() {
+        let node_update_id = Uuid::new_v4();
+        let raw = format!(
+            r#"{{"nodeUpdateId":"{node_update_id}","operationId":"raw-op","operation":"stage","operation":"rollback"}} trailing junk"#
+        );
+
+        let snapshot = snapshot_for_request(&raw);
+
+        assert!(snapshot.request.is_none());
+        assert!(snapshot.invalid_request.is_none());
+    }
+
+    #[test]
+    fn snapshot_rejects_unattributable_identity_table() {
+        let node_update_id = Uuid::new_v4();
+        let cases = [
+            r#"{"operationId":"raw-op","operation":"stage"}"#,
+            r#"{"nodeUpdateId":123,"operationId":"raw-op","operation":"stage"}"#,
+            r#"{"nodeUpdateId":"not-a-uuid","operationId":"raw-op","operation":"stage"}"#,
+            r#"{"nodeUpdateId":"NODE","operationId":123,"operation":"stage"}"#,
+            r#"{"nodeUpdateId":"NODE","operation":"stage"}"#,
+            r#"{"nodeUpdateId":"NODE","operationId":"raw-op"}"#,
+            r#"{"nodeUpdateId":"NODE","operationId":"raw-op","operation":"commit"}"#,
+        ];
+
+        for raw in cases {
+            let raw = raw.replace("NODE", &node_update_id.to_string());
+            let snapshot = snapshot_for_request(&raw);
+            assert!(snapshot.request.is_none(), "raw={raw}");
+            assert!(snapshot.invalid_request.is_none(), "raw={raw}");
+        }
+    }
+
+    #[test]
+    fn invalid_request_status_respects_completed_dedupe() {
+        let invalid = InvalidRequest {
+            node_update_id: Uuid::new_v4(),
+            operation_id: "raw-operation-id".to_string(),
+            operation: Operation::Stage,
+            reason: "malformed update request".to_string(),
+        };
+
+        let uncompleted = PersistentState::default();
+        let status = invalid_request_status(&invalid, &uncompleted).unwrap();
+        assert_eq!(status.node_update_id, invalid.node_update_id);
+        assert_eq!(status.operation_id, "raw-operation-id");
+        assert_eq!(status.operation, Operation::Stage);
+        assert_eq!(status.code, StatusCode::InvalidRequest);
+
+        let mut completed = PersistentState::default();
+        completed
+            .completed
+            .insert(invalid.operation_id.clone(), CompletedEntry::default());
+        assert!(invalid_request_status(&invalid, &completed).is_none());
     }
 }
