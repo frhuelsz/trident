@@ -146,6 +146,7 @@ impl AgentConfig {
                 kubeconfig: kubernetes
                     .kubeconfig
                     .unwrap_or_else(|| PathBuf::from(DEFAULT_KUBELET_KUBECONFIG)),
+                validate_node_uuid: kubernetes.validate_node_uuid.unwrap_or(false),
                 node_name_override: kubernetes.node_name,
                 node_name_source: kubernetes.node_name_source.unwrap_or_default(),
                 watch_poll_interval: DEFAULT_KUBERNETES_POLL_INTERVAL,
@@ -207,6 +208,10 @@ impl fmt::Debug for RedactedAgentConfig<'_> {
                     .map(super::nebraska::redacted),
             )
             .field("kubernetes.kubeconfig", &config.kubernetes.kubeconfig)
+            .field(
+                "kubernetes.validate_node_uuid",
+                &config.kubernetes.validate_node_uuid,
+            )
             .field(
                 "kubernetes.node_name_override",
                 &config.kubernetes.node_name_override,
@@ -285,6 +290,8 @@ struct RawKubernetesConfig {
     annotation_prefix: Option<String>,
     #[serde(deserialize_with = "empty_path_as_none")]
     kubelet_cert_path: Option<PathBuf>,
+    #[serde(deserialize_with = "empty_bool_as_none")]
+    validate_node_uuid: Option<bool>,
 }
 
 /// Mirrors [`TridentConfig`] (see [`RawNebraskaConfig`]).
@@ -329,6 +336,21 @@ where
     D: Deserializer<'de>,
 {
     Ok(empty_as_none(String::deserialize(deserializer)?))
+}
+
+fn empty_bool_as_none<'de, D>(deserializer: D) -> Result<Option<bool>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    empty_as_none(String::deserialize(deserializer)?)
+        .map(|value| match value.as_str() {
+            "true" => Ok(true),
+            "false" => Ok(false),
+            _ => Err(D::Error::custom(format!(
+                "invalid boolean {value:?}: expected `true` or `false`"
+            ))),
+        })
+        .transpose()
 }
 
 fn empty_url_as_none<'de, D>(deserializer: D) -> Result<Option<Url>, D::Error>
@@ -419,6 +441,10 @@ pub struct KubernetesConfig {
     /// kubeconfig has no reason to contain.
     pub api_server: Option<Url>,
     pub kubeconfig: PathBuf,
+    /// Whether to verify a Kubernetes Node's system UUID against this
+    /// machine's product UUID. Defaults to false and is enabled via
+    /// `TRIDENT_ACL_AGENT_KUBERNETES_VALIDATE_NODE_UUID`.
+    pub validate_node_uuid: bool,
     /// Explicit override for `node_name` (`TRIDENT_ACL_AGENT_KUBERNETES_NODE_NAME`).
     /// When unset, [`Self::resolve_node_name_once`] derives it from
     /// `node_name_source` instead. Deliberately *not* resolved eagerly at
@@ -477,6 +503,7 @@ impl Default for KubernetesConfig {
         Self {
             api_server: None,
             kubeconfig: PathBuf::from(DEFAULT_KUBELET_KUBECONFIG),
+            validate_node_uuid: false,
             node_name_override: None,
             node_name_source: NodeNameSource::default(),
             watch_poll_interval: DEFAULT_KUBERNETES_POLL_INTERVAL,
@@ -708,6 +735,7 @@ mod tests {
             "source: Labels",
             "kubernetes.api_server: None",
             DEFAULT_KUBELET_KUBECONFIG,
+            "kubernetes.validate_node_uuid: false",
             "kubernetes.node_name",
             "kubernetes.node_name_source: Hostname",
             "kubernetes.kubelet_cert_path",
@@ -840,6 +868,7 @@ mod tests {
             NodeNameSource::Hostname,
             "hostname must remain the default node_name_source for backward compatibility"
         );
+        assert!(!config.kubernetes.validate_node_uuid);
     }
 
     #[test]
@@ -996,6 +1025,49 @@ mod tests {
         )]))
         .unwrap_err();
         assert!(format!("{err:#}").contains("bogus"), "{err:#}");
+    }
+
+    #[test]
+    fn validate_node_uuid_accepts_unset_empty_and_boolean_values() {
+        for (pairs, expected) in [
+            (vec![], false),
+            (
+                vec![("TRIDENT_ACL_AGENT_KUBERNETES_VALIDATE_NODE_UUID", "")],
+                false,
+            ),
+            (
+                vec![("TRIDENT_ACL_AGENT_KUBERNETES_VALIDATE_NODE_UUID", "false")],
+                false,
+            ),
+            (
+                vec![("TRIDENT_ACL_AGENT_KUBERNETES_VALIDATE_NODE_UUID", "true")],
+                true,
+            ),
+        ] {
+            let config = AgentConfig::from_vars(vars(&pairs)).unwrap();
+            assert_eq!(config.kubernetes.validate_node_uuid, expected);
+        }
+    }
+
+    #[test]
+    fn invalid_validate_node_uuid_is_a_parse_error_containing_value() {
+        let err = AgentConfig::from_vars(vars(&[(
+            "TRIDENT_ACL_AGENT_KUBERNETES_VALIDATE_NODE_UUID",
+            "yes",
+        )]))
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("yes"), "{err:#}");
+    }
+
+    #[test]
+    fn startup_summary_reports_enabled_node_uuid_validation() {
+        let config = AgentConfig::from_vars(vars(&[(
+            "TRIDENT_ACL_AGENT_KUBERNETES_VALIDATE_NODE_UUID",
+            "true",
+        )]))
+        .unwrap();
+        let summary = format!("{:?}", config.redacted_for_logging());
+        assert!(summary.contains("kubernetes.validate_node_uuid: true"));
     }
 
     #[test]
