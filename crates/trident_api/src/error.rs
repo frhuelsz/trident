@@ -987,14 +987,32 @@ impl Debug for TridentError {
             index += 1;
         }
 
-        writeln!(
-            f,
-            "{index: >index_width$}: {} at {}:{}",
-            self.0.kind,
-            self.0.location.file(),
-            self.0.location.line(),
-            index_width = index_width,
-        )?;
+        if !self.0.context.is_empty() || largest_index >= 10 {
+            for (line_index, line) in self.0.kind.to_string().split('\n').enumerate() {
+                if line_index == 0 {
+                    write!(f, "{index: >index_width$}: ", index_width = index_width)?;
+                } else {
+                    f.write_str("\n")?;
+                    f.write_str(&continuation_indent)?;
+                }
+                f.write_str(line)?;
+            }
+            writeln!(
+                f,
+                " at {}:{}",
+                self.0.location.file(),
+                self.0.location.line(),
+            )?;
+        } else {
+            writeln!(
+                f,
+                "{index: >index_width$}: {} at {}:{}",
+                self.0.kind,
+                self.0.location.file(),
+                self.0.location.line(),
+                index_width = index_width,
+            )?;
+        }
         index += 1;
 
         if let Some(ref source) = self.0.source {
@@ -1228,6 +1246,64 @@ mod tests {
             ),
         );
         assert_eq!(*message, "wide\nwide continuation");
+    }
+
+    #[test]
+    fn test_error_debug_multiline_kind_with_message_alignment() {
+        let error = Err::<(), TridentError>(TridentError::internal("first\nsecond"))
+            .message("context")
+            .unwrap_err();
+        let (_, message_location) = &error.0.context[0];
+
+        assert_eq!(
+            format!("{error:?}"),
+            format!(
+                "Trident failed due to an internal error\n\nContext:\n    0: context at {}:{}\n    1: Internal error: first\n       second at {}:{}\n",
+                message_location.file(),
+                message_location.line(),
+                error.0.location.file(),
+                error.0.location.line(),
+            ),
+        );
+    }
+
+    #[test]
+    fn test_error_debug_multiline_kind_with_wide_index_alignment() {
+        let error = Err::<(), _>(anyhow::anyhow!("source-10"))
+            .context("source-9")
+            .context("source-8")
+            .context("source-7")
+            .context("source-6")
+            .context("source-5")
+            .context("source-4")
+            .context("source-3")
+            .context("source-2")
+            .context("source-1")
+            .structured(InternalError::Internal("first\nsecond"))
+            .unwrap_err();
+
+        assert_eq!(
+            format!("{error:?}"),
+            format!(
+                "Trident failed due to an internal error\n\nContext:\n     0: Internal error: first\n        second at {}:{}\n     1: source-1\n     2: source-2\n     3: source-3\n     4: source-4\n     5: source-5\n     6: source-6\n     7: source-7\n     8: source-8\n     9: source-9\n    10: source-10\n",
+                error.0.location.file(),
+                error.0.location.line(),
+            ),
+        );
+    }
+
+    #[test]
+    fn test_error_debug_multiline_kind_keeps_legacy_output_without_messages() {
+        let error = TridentError::internal("first\nsecond");
+
+        assert_eq!(
+            format!("{error:?}"),
+            format!(
+                "Trident failed due to an internal error\n\nContext:\n    0: Internal error: first\nsecond at {}:{}\n",
+                error.0.location.file(),
+                error.0.location.line(),
+            ),
+        );
     }
 
     #[test]
