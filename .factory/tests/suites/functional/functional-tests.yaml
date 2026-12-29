@@ -5,11 +5,12 @@ kind: functional
 description: >-
   Builds artifacts/trident-functest.qcow2 with Tailor (trident-functest
   recipe, baremetal base), deploys it with virtdeploy and runs the
-  functional-test Rust tests of trident, osutils and osmodifier inside the
-  VM through pytest (tests/functional_tests). Exercises real block devices:
-  partitioning, RAID, encryption, verity, filesystems, mounts, bootloader
-  tools. The pipeline allows 20 minutes for the image build. Narrow with
-  FILTER="<pytest selector>".
+  feature-gated functional tests built from the workspace and runs them in the
+  VM through pytest (tests/functional_tests). Trident and osutils provide the
+  Rust test code; the separately built osmodifier executable is staged in the
+  VM for system changes. Exercises real block devices: partitioning, RAID,
+  encryption, verity, filesystems, mounts, and bootloader tools. The pipeline
+  allows 20 minutes for the image build. Narrow with FILTER="<pytest selector>".
 run: |
   make bin/tailor
   bin/tailor --manifest tests/images/tailor/tailor.yaml bases download baremetal
