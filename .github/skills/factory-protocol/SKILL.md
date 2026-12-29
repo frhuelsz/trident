@@ -190,6 +190,9 @@ intake -> baseline -> spec -> design -> design review -> task loop -> integratio
    If the environment cannot be prepared, or the validation cannot complete on the base revision,
    record exactly what is missing and which checks that prevents. The supervisor then asks for
    help (see "Asking for help") unless every check that cannot run is irrelevant to the change.
+   A check whose subject does not exist on the base revision (for example a validation group for
+   a directory or tool the base does not contain) is irrelevant unless the change creates that
+   subject: record it as not applicable and continue, rather than stopping the job over it.
    The baseline can run while the spec and design are written.
 3. **Spec (architect).** Write `spec.md`. For a small job the spec and design may be one short
    document, but acceptance criteria are still required.
