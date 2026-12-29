@@ -201,8 +201,14 @@ intake -> baseline -> spec -> design -> design review -> task loop -> integratio
    a directory or tool the base does not contain) is irrelevant unless the change creates that
    subject: record it as not applicable and continue, rather than stopping the job over it.
    A `must` suite that cannot run only because the environment lacks a capability it needs (an
-   *environment gap*, see "Ready") is not a reason to stop either: record the gap and continue;
-   the change is delivered under the environment-gap exception.
+   *environment gap*, see "Ready") is not a reason to stop either. A gap is only a missing
+   capability (for example no KVM, no VM images, no required hardware), proven by the probe or
+   error that shows the capability is absent, never inferred from a suite failing: a `must` suite
+   that starts and then fails is a failure, not a gap. Record each gap in `baseline.md` (the
+   suite, the missing capability, the evidence command and its output, and the base commit),
+   continue, and list it again as a machine-readable gap in the outcome. A gap never yields
+   Ready: the change is delivered as a draft under the environment-gap exception, and the
+   supervisor's summary names every `must` suite that did not run.
    If the repository has a test catalog, the tester also records the environment's capabilities
    (see `factory-tests`). The baseline can run while the spec and design are written.
 3. **Spec (architect).** Write `spec.md`. For a small job the spec and design may be one short
