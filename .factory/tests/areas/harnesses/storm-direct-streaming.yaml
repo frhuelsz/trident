@@ -1,0 +1,7 @@
+description: >-
+  Direct-streaming helper and the streaming installer and test image recipes it
+  boots; exercised only by the direct-streaming scenario.
+paths:
+  - "tools/storm/helpers/direct_streaming.go"
+  - "tests/images/tailor/trident-streaming-installer/**"
+  - "tests/images/tailor/azurelinux-direct-streaming-testimage/**"

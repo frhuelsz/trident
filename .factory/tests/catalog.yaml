@@ -246,6 +246,12 @@ rules:
       Storm scenario and utility changes need at least one real scenario run;
       the Go unit tests in source-go cover only parsers and helpers.
 
+  - areas: [storm-direct-streaming]
+    must: [direct-streaming]
+    reason: >-
+      The streaming installer path (RCP, stream-image install) runs only in the
+      direct-streaming scenario; storm-e2e-base uses ordinary netlaunch.
+
   - areas: [storm-servicing-harness]
     must: [servicing, rollback]
     reason: Scenario code changes need the scenario itself to run.

@@ -394,7 +394,8 @@ def select(cat: dict, paths: list[str], capabilities: set[str]) -> dict:
 def changed_paths(root: Path, base: str, head: str | None) -> list[str]:
     rng = f"{base}...{head}" if head else base
     out = subprocess.run(
-        ["git", "diff", "--name-only", rng],
+        # Without rename detection a move lists both the old and the new path.
+        ["git", "diff", "--name-only", "--no-renames", rng],
         cwd=root,
         check=True,
         capture_output=True,
@@ -714,6 +715,22 @@ def self_test() -> int:
                 )
                 Path(d, "new.rs").write_text("x")
                 self.assertEqual(changed_paths(Path(d), "HEAD", None), ["new.rs"])
+
+        def test_changed_paths_lists_both_sides_of_a_rename(self):
+            with tempfile.TemporaryDirectory() as d:
+                run = lambda *a: subprocess.run(
+                    a, cwd=d, check=True, capture_output=True
+                )
+                commit = ("git", "-c", "user.email=t@t", "-c", "user.name=t")
+                run("git", "init", "-q")
+                Path(d, "old.rs").write_text("fn main() {}\n" * 20)
+                run("git", "add", "old.rs")
+                run(*commit, "commit", "-q", "-m", "base")
+                run("git", "mv", "old.rs", "new.rs")
+                run(*commit, "commit", "-q", "-m", "move")
+                self.assertEqual(
+                    changed_paths(Path(d), "HEAD~1", "HEAD"), ["new.rs", "old.rs"]
+                )
 
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(T)
     ok = unittest.TextTestRunner(verbosity=1).run(suite).wasSuccessful()
