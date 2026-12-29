@@ -136,6 +136,42 @@ fn unnamed_bulk_build_omits_image_level_skips() {
 }
 
 #[test]
+fn consumer_selector_does_not_resurrect_fragment_skipped_prerequisite() {
+    let ws = workspace();
+    image(
+        &ws,
+        "foundation",
+        "name: foundation\nmatrix:\n  channel: [stable, edge]\nbase: {path: ./base.img}\nconfig: {os: {hostname: foundation}}\n",
+    );
+    write(
+        ws.path(),
+        "foundation/by-channel/stable.yaml",
+        "skip: true\n",
+    );
+    image(
+        &ws,
+        "consumer",
+        "name: consumer\ndependsOn: [foundation]\nmatrix:\n  channel: [stable, edge]\nbase: {path: ./base.img}\nconfig: {os: {hostname: consumer}}\n",
+    );
+
+    let output = build(
+        &ws,
+        &["build", "--dry-run", "consumer", "-s", "channel=stable"],
+    );
+    assert_eq!(
+        invocation_artifacts(&output)
+            .iter()
+            .map(|artifact| artifact.trim())
+            .collect::<Vec<_>>(),
+        [
+            "foundation_edge_amd64_cosi.cosi",
+            "consumer_stable_amd64_cosi.cosi"
+        ],
+        "{output}"
+    );
+}
+
+#[test]
 fn zero_cell_base_producer_does_not_schedule_its_dependencies_or_signing() {
     let ws = workspace();
     image(
