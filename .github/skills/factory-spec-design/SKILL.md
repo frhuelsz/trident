@@ -84,5 +84,7 @@ Quality bar:
   owns a clear territory, and has a concrete "done when". Territories of tasks that may run in
   parallel do not overlap. Tests belong to the same task as the code they test.
 - **Every acceptance criterion is covered** by the test strategy.
+- **Check observability before assigning tests.** Inspect the existing execution path to confirm
+  the proposed test can see the claimed result; dry runs and mocks may stop before that result.
 - **Rework plans** after a failed test round add new task ids; completed task ids are never
   reused.
