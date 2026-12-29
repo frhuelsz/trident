@@ -6,10 +6,20 @@ which extends the `/etc` directory tree by mounting a read-only overlay over
 `/etc`. Please reference the [systemd-confext man
 page](https://man.archlinux.org/man/systemd-confext.8.en) for more information.
 
-Trident supports servicing confexts as part of the [Clean
-Install](../Reference/Glossary.md#clean-install) and [A/B
-Update](../Reference/Glossary.md#ab-update) flows. Please reference the [confexts
-API
+Trident supports servicing confexts as part of [Clean
+Install](../Reference/Glossary.md#clean-install), [A/B
+Update](../Reference/Glossary.md#ab-update), and runtime update flows. Trident
+enables `systemd-confext` on provisioning and during the runtime update that
+changes the confext list from empty to non-empty. Changing or replacing an
+already populated confext list does not trigger the runtime call.
+
+Once a runtime call is triggered—by sysexts or confexts becoming newly
+configured—Trident enables every matching service whose new list is
+non-empty. Thus, enabling confexts for the first time also enables
+`systemd-sysext` if sysexts are already configured, and vice versa.
+Removing confexts or changing the list from non-empty to empty does not disable
+`systemd-confext`, because it may be needed for extension images not managed by
+Trident. Please reference the [confexts API
 documentation](../Reference/Host-Configuration/API-Reference/Os.md#confexts-optional)
 for how to configure confexts in the Trident Host Configuration.
 

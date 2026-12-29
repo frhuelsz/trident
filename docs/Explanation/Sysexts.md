@@ -7,10 +7,20 @@ by mounting a read-only overlay over `/usr` and `/opt`. Please reference the
 [systemd-sysext man page](https://man.archlinux.org/man/systemd-sysext.8.en) for
 more information.
 
-Trident supports servicing sysexts as part of the [Clean
-Install](../Reference/Glossary.md#clean-install) and [A/B
-Update](../Reference/Glossary.md#ab-update) flows. Please reference the [sysexts
-API
+Trident supports servicing sysexts as part of [Clean
+Install](../Reference/Glossary.md#clean-install), [A/B
+Update](../Reference/Glossary.md#ab-update), and runtime update flows. Trident
+enables `systemd-sysext` on provisioning and during the runtime update that
+changes the sysext list from empty to non-empty. Changing or replacing an
+already populated sysext list does not trigger the runtime call.
+
+Once a runtime call is triggered—by sysexts or confexts becoming newly
+configured—Trident enables every matching service whose new list is
+non-empty. Thus, enabling sysexts for the first time also enables
+`systemd-confext` if confexts are already configured, and vice versa.
+Removing sysexts or changing the list from non-empty to empty does not disable
+`systemd-sysext`, because it may be needed for extension images not managed by
+Trident. Please reference the [sysexts API
 documentation](../Reference/Host-Configuration/API-Reference/Os.md#sysexts-optional)
 for how to configure sysexts in the Trident Host Configuration.
 
