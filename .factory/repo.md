@@ -38,6 +38,10 @@ On a standard hosted runner with a cold build cache, `validate.sh all` takes abo
 give it a timeout of at least 25 minutes and the integration run at least twice the baseline.
 The `all` group runs format, Rust, Go, then Tailor and stops on the first failure (`set -e`).
 If it fails, run each validation group it did not reach separately so all groups are covered.
+`validate.sh all` does not report elapsed time per group. If group timings are useful, time
+separate group invocations (for example, `/usr/bin/time -p scripts/cloud-agent/validate.sh
+rust`) and report these as separate runs, noting cache state; do not infer per-group durations
+from the full-run duration.
 Within Rust, `make test` also stops at the first failing command. If the workspace tests fail,
 run the unreached client check separately:
 `cargo test --locked -p trident-client --all-features --no-fail-fast`.
