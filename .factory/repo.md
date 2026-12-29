@@ -19,6 +19,8 @@ Maintained by `factory-analyst`.
 | Rust lint | `make check` |
 | Full source validation (integration test) | `scripts/cloud-agent/validate.sh all` |
 | Validation groups | `scripts/cloud-agent/validate.sh format`, `rust`, `go` or `tailor` |
+| Tailor targeted tests | From `tools/tailor`: `cargo +1.98.1 test --locked -p <crate> <module or test name>` |
+| Tailor formatting check | From `tools/tailor`: `cargo +1.98.1 fmt --all -- --check` |
 
 `validate.sh` runs source-only validation that does not need virtual machine images. Tests that
 need images, hardware or the end-to-end environments cannot run in the factory; record the
@@ -30,6 +32,12 @@ If it fails, run each validation group it did not reach separately so all groups
 Within Rust, `make test` also stops at the first failing command. If the workspace tests fail,
 run the unreached client check separately:
 `cargo test --locked -p trident-client --all-features --no-fail-fast`.
+
+Tailor is a nested Cargo workspace rooted at `tools/tailor`. Root-level `cargo test` and
+`cargo fmt -- --check` do not cover it. During the task loop, run targeted package tests and the
+nested formatter from `tools/tailor`. As part of integration validation, run
+`scripts/cloud-agent/validate.sh tailor` for the complete Tailor format, lint, test, and doctest
+checks.
 
 Baseline observations to recheck, not assumed current failures:
 - Storage tests in `crates/trident/src/subsystems/storage/mod.rs` use a fixture disk path
