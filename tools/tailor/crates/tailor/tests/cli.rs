@@ -68,6 +68,84 @@ fn transitive_depends_on_workspace() -> TempDir {
     tmp
 }
 
+/// `consumer` embeds `payload` as an input, and `payload` itself `dependsOn` `tool`.
+fn input_producer_with_depends_on_workspace(consumer_depends_on: &str) -> TempDir {
+    let tmp = TempDir::new().unwrap();
+    fs::write(
+        tmp.path().join("tailor.yaml"),
+        "schemaVersion: 1\ntoolchains:\n  default: ic\n  entries:\n    - name: ic\n      container: registry.example/imagecustomizer\n      tag: \"1.0.0\"\ndefaults:\n  outputs:\n    - format: cosi\n",
+    )
+    .unwrap();
+    for (name, edges) in [
+        ("tool", ""),
+        ("payload", "dependsOn: [tool]\n"),
+        (
+            "consumer",
+            &format!("{consumer_depends_on}inputs:\n  - name: payload\n    image: payload\n"),
+        ),
+    ] {
+        let dir = tmp.path().join(name);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("image.yaml"),
+            format!(
+                "name: {name}\n{edges}matrix:\n  channel: [stable, edge]\nbase:\n  azureLinux:\n    version: \"3.0\"\n    variant: minimal-os\nconfig:\n  os:\n    hostname: {name}\n"
+            ),
+        )
+        .unwrap();
+    }
+    tmp
+}
+
+/// The cell slugs of a dry-run, in scheduled order (one `# <slug>` header per invocation).
+fn dry_run_slugs(dir: &Path, args: &[&str]) -> Vec<String> {
+    let assert = tailor_in(dir)
+        .args(["build", "--dry-run"])
+        .args(args)
+        .assert()
+        .success();
+    String::from_utf8_lossy(&assert.get_output().stdout)
+        .lines()
+        .filter_map(|line| line.strip_prefix("# "))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn input_producer_depends_on_is_scheduled_while_inputs_stay_paired() {
+    let ws = input_producer_with_depends_on_workspace("");
+    assert_eq!(
+        dry_run_slugs(ws.path(), &["consumer", "-s", "channel=stable"]),
+        [
+            "tool_stable_amd64_cosi",
+            "tool_edge_amd64_cosi",
+            "payload_stable_amd64_cosi",
+            "consumer_stable_amd64_cosi",
+        ]
+    );
+}
+
+#[test]
+fn input_producer_also_in_depends_on_is_scheduled_exactly_once() {
+    let ws = input_producer_with_depends_on_workspace("dependsOn: [payload]\n");
+    for args in [
+        &["consumer", "-s", "channel=stable"][..],
+        &["consumer_stable_amd64_cosi"],
+    ] {
+        assert_eq!(
+            dry_run_slugs(ws.path(), args),
+            [
+                "tool_stable_amd64_cosi",
+                "tool_edge_amd64_cosi",
+                "payload_stable_amd64_cosi",
+                "payload_edge_amd64_cosi",
+                "consumer_stable_amd64_cosi",
+            ],
+            "{args:?}"
+        );
+    }
+}
+
 // ───────────────────────────── workspace: discovery, toolchains, defaults ─────────────────────────
 
 #[test]
