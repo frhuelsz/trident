@@ -22,7 +22,27 @@ use crate::engine::EngineContext;
 
 /// Temporary name for the UKI file before renaming.
 pub const TMP_UKI_NAME: &str = "vmlinuz-0.efi.staged";
+/// Temporary name for the UKI addon directory before renaming.
+pub const TMP_UKI_ADDON_DIR_NAME: &str = "vmlinuz-0.efi.staged.extra.d";
 pub const UKI_DIRECTORY: &str = formatcp!("{ESP_EFI_DIRECTORY}/Linux");
+
+/// Returns the addon directory adjacent to a UKI.
+fn uki_addon_dir(uki_path: &Path) -> PathBuf {
+    let mut addon_dir_name = uki_path.file_name().unwrap_or_default().to_os_string();
+    addon_dir_name.push(".extra.d");
+    uki_path.with_file_name(addon_dir_name)
+}
+
+fn remove_path_if_exists(path: &Path) -> Result<(), Error> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_dir() => {
+            fs::remove_dir_all(path).context(format!("Failed to remove '{}'", path.display()))
+        }
+        Ok(_) => fs::remove_file(path).context(format!("Failed to remove '{}'", path.display())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error).context(format!("Failed to inspect '{}'", path.display())),
+    }
+}
 
 /// Returns the UKI file suffix, given the current active volume and install index.
 fn uki_suffix(ctx: &EngineContext) -> String {
@@ -47,6 +67,7 @@ pub fn stage_uki_on_esp(temp_mount_dir: &Path, mount_point: &Path) -> Result<(),
         .context("Failed while reading UKI directory")?
         .into_iter()
         .map(|entry| entry.path())
+        .filter(|path| path.is_file())
         .collect();
 
     ensure!(!ukis.is_empty(), "No UKI files found within the image");
@@ -57,6 +78,39 @@ pub fn stage_uki_on_esp(temp_mount_dir: &Path, mount_point: &Path) -> Result<(),
         .join(TMP_UKI_NAME);
     debug!("Staging UKI file at '{}'", dest_path.display());
     fs::copy(&ukis[0], dest_path).context("Failed to copy UKI to the ESP")?;
+
+    let staged_addon_dir = join_relative(mount_point, ESP_MOUNT_POINT_PATH)
+        .join(UKI_DIRECTORY)
+        .join(TMP_UKI_ADDON_DIR_NAME);
+    let source_addon_dir = uki_addon_dir(&ukis[0]);
+    if source_addon_dir.exists() {
+        ensure!(
+            source_addon_dir.is_dir(),
+            "UKI addon path '{}' is not a directory",
+            source_addon_dir.display()
+        );
+
+        remove_path_if_exists(&staged_addon_dir)?;
+        fs::create_dir(&staged_addon_dir).context(format!(
+            "Failed to create staged UKI addon directory '{}'",
+            staged_addon_dir.display()
+        ))?;
+
+        for entry in
+            fs::read_dir(&source_addon_dir).context("Could not read UKI addon directory")?
+        {
+            let entry = entry.context("Failed while reading UKI addon directory")?;
+            let source_path = entry.path();
+            if source_path.is_file() && entry.file_name().to_string_lossy().ends_with(".addon.efi")
+            {
+                fs::copy(&source_path, staged_addon_dir.join(entry.file_name())).context(
+                    format!("Failed to copy UKI addon '{}'", source_path.display()),
+                )?;
+            }
+        }
+    } else {
+        remove_path_if_exists(&staged_addon_dir)?;
+    }
 
     Ok(())
 }
@@ -325,7 +379,134 @@ mod tests {
         // Should fail if there are multiple UKI files
         let extra_uki_file = src_uki_dir.join("another.efi");
         fs::write(&extra_uki_file, b"other").unwrap();
-        stage_uki_on_esp(temp_mount.path(), mount_point.path()).unwrap_err();
+        let error = stage_uki_on_esp(temp_mount.path(), mount_point.path()).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Multiple UKI files found within the image"
+        );
+    }
+
+    #[test]
+    fn test_stage_uki_with_addons() {
+        let temp_mount = tempdir().unwrap();
+        let src_uki_dir = temp_mount.path().join("EFI/Linux");
+        fs::create_dir_all(&src_uki_dir).unwrap();
+        let source_uki = src_uki_dir.join("dummy-uki.efi");
+        fs::write(&source_uki, b"uki-content").unwrap();
+
+        let source_addons = uki_addon_dir(&source_uki);
+        fs::create_dir_all(source_addons.join("subdirectory")).unwrap();
+        fs::write(source_addons.join("addon1.addon.efi"), b"addon-one").unwrap();
+        fs::write(source_addons.join("addon2.addon.efi"), b"addon-two").unwrap();
+        fs::write(source_addons.join("not-an-addon.txt"), b"text").unwrap();
+        fs::write(source_addons.join("sneaky.efi"), b"other-efi").unwrap();
+        fs::write(source_addons.join("README"), b"readme").unwrap();
+        fs::write(
+            source_addons.join("subdirectory/nested.addon.efi"),
+            b"nested",
+        )
+        .unwrap();
+
+        let mount_point = tempdir().unwrap();
+        prepare_esp_for_uki(mount_point.path()).unwrap();
+        let staged_addons = join_relative(mount_point.path(), ESP_MOUNT_POINT_PATH)
+            .join(UKI_DIRECTORY)
+            .join("vmlinuz-0.efi.staged.extra.d");
+        fs::create_dir_all(&staged_addons).unwrap();
+        fs::write(staged_addons.join("stale.addon.efi"), b"stale").unwrap();
+        stage_uki_on_esp(temp_mount.path(), mount_point.path()).unwrap();
+
+        let esp_uki_dir =
+            join_relative(mount_point.path(), ESP_MOUNT_POINT_PATH).join(UKI_DIRECTORY);
+        assert_eq!(
+            fs::read(esp_uki_dir.join("vmlinuz-0.efi.staged")).unwrap(),
+            b"uki-content"
+        );
+        let mut staged_names: Vec<_> = fs::read_dir(&staged_addons)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        staged_names.sort();
+        assert_eq!(staged_names, vec!["addon1.addon.efi", "addon2.addon.efi"]);
+        assert_eq!(
+            fs::read(staged_addons.join("addon1.addon.efi")).unwrap(),
+            b"addon-one"
+        );
+        assert_eq!(
+            fs::read(staged_addons.join("addon2.addon.efi")).unwrap(),
+            b"addon-two"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_stage_uki_ignores_directories_and_directory_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let temp_mount = tempdir().unwrap();
+        let src_uki_dir = temp_mount.path().join("EFI/Linux");
+        fs::create_dir_all(src_uki_dir.join("only-directory")).unwrap();
+        symlink(
+            src_uki_dir.join("only-directory"),
+            src_uki_dir.join("directory-link"),
+        )
+        .unwrap();
+
+        let mount_point = tempdir().unwrap();
+        prepare_esp_for_uki(mount_point.path()).unwrap();
+        let error = stage_uki_on_esp(temp_mount.path(), mount_point.path()).unwrap_err();
+        assert_eq!(error.to_string(), "No UKI files found within the image");
+
+        fs::write(src_uki_dir.join("dummy-uki.efi"), b"uki-content").unwrap();
+        stage_uki_on_esp(temp_mount.path(), mount_point.path()).unwrap();
+        let staged_uki = join_relative(mount_point.path(), ESP_MOUNT_POINT_PATH)
+            .join(UKI_DIRECTORY)
+            .join("vmlinuz-0.efi.staged");
+        assert_eq!(fs::read(staged_uki).unwrap(), b"uki-content");
+    }
+
+    #[test]
+    fn test_regular_file_at_addon_path_is_counted_as_uki_candidate() {
+        let temp_mount = tempdir().unwrap();
+        let src_uki_dir = temp_mount.path().join("EFI/Linux");
+        fs::create_dir_all(&src_uki_dir).unwrap();
+        let source_uki = src_uki_dir.join("dummy-uki.efi");
+        fs::write(&source_uki, b"uki-content").unwrap();
+        fs::write(uki_addon_dir(&source_uki), b"not-a-directory").unwrap();
+
+        let mount_point = tempdir().unwrap();
+        prepare_esp_for_uki(mount_point.path()).unwrap();
+        let error = stage_uki_on_esp(temp_mount.path(), mount_point.path()).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Multiple UKI files found within the image"
+        );
+    }
+
+    #[test]
+    fn test_consecutive_staging_attempt_without_addons_removes_stale_directory() {
+        let temp_mount = tempdir().unwrap();
+        let src_uki_dir = temp_mount.path().join("EFI/Linux");
+        fs::create_dir_all(&src_uki_dir).unwrap();
+        let source_uki = src_uki_dir.join("dummy-uki.efi");
+        fs::write(&source_uki, b"uki-content").unwrap();
+
+        let source_addons = uki_addon_dir(&source_uki);
+        fs::create_dir_all(&source_addons).unwrap();
+        fs::write(source_addons.join("addon.addon.efi"), b"addon").unwrap();
+
+        let mount_point = tempdir().unwrap();
+        prepare_esp_for_uki(mount_point.path()).unwrap();
+        stage_uki_on_esp(temp_mount.path(), mount_point.path()).unwrap();
+
+        let staged_addons = join_relative(mount_point.path(), ESP_MOUNT_POINT_PATH)
+            .join(UKI_DIRECTORY)
+            .join("vmlinuz-0.efi.staged.extra.d");
+        assert!(staged_addons.join("addon.addon.efi").is_file());
+
+        fs::remove_dir_all(source_addons).unwrap();
+        stage_uki_on_esp(temp_mount.path(), mount_point.path()).unwrap();
+        assert!(!staged_addons.exists());
     }
 
     #[test]
