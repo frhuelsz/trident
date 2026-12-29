@@ -3,7 +3,7 @@
 
 //! User management — create/update users, passwords, SSH keys, groups.
 
-use std::{fs, io::Write, os::unix::fs::PermissionsExt, path::Path, process::Command};
+use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 
 use anyhow::{bail, Context, Error};
 use log::{debug, info};
@@ -164,35 +164,12 @@ fn validate_shadow_value(value: &str) -> Result<(), Error> {
 }
 
 fn hash_password(plaintext: &str) -> Result<String, Error> {
-    // Use Dependency::Openssl to resolve the binary path for consistent
-    // detection, but use std::process::Command for stdin piping which
-    // the Dependency Command wrapper doesn't yet support.
-    let openssl_path = Dependency::Openssl
-        .path()
-        .context("openssl is required for password hashing")?;
-
-    let mut child = Command::new(openssl_path)
+    let output = Dependency::Openssl
+        .cmd()
+        .with_stdin(plaintext)
         .args(["passwd", "-6", "-stdin"])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .context("Failed to start openssl passwd")?;
-
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(plaintext.as_bytes())
-            .context("Failed to write password to openssl stdin")?;
-    }
-
-    let output = child
-        .wait_with_output()
-        .context("Failed to wait for openssl passwd")?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        bail!("openssl passwd failed: {stderr}");
-    }
+        .raw_output_and_check()
+        .context("openssl passwd failed")?;
 
     Ok(String::from_utf8(output.stdout)
         .context("openssl passwd produced non-UTF-8 output")?
@@ -266,38 +243,13 @@ fn update_user_password(ctx: &OsModifierContext, username: &str, hash: &str) -> 
 /// Set password on a newly created user via chpasswd -e (stdin), avoiding
 /// leaking the hash through /proc/cmdline.
 fn set_password_via_chpasswd(username: &str, hash: &str) -> Result<(), Error> {
-    // Use Dependency::Chpasswd to resolve the binary path for consistent
-    // detection, but use std::process::Command for stdin piping which
-    // the Dependency Command wrapper doesn't yet support.
-    let chpasswd_path = Dependency::Chpasswd
-        .path()
-        .context("chpasswd is required for setting user passwords")?;
-
     debug!("Setting password for new user '{username}' via chpasswd");
-    let input = format!("{username}:{hash}\n");
-
-    let mut child = Command::new(chpasswd_path)
+    Dependency::Chpasswd
+        .cmd()
+        .with_stdin(format!("{username}:{hash}\n"))
         .arg("-e")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .context("Failed to start chpasswd")?;
-
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(input.as_bytes())
-            .context("Failed to write to chpasswd stdin")?;
-    }
-
-    let output = child
-        .wait_with_output()
-        .context("Failed to wait for chpasswd")?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        bail!("chpasswd failed for '{username}': {stderr}");
-    }
+        .run_and_check()
+        .with_context(|| format!("chpasswd failed for '{username}'"))?;
     Ok(())
 }
 
@@ -643,4 +595,131 @@ fn atomic_write_file(path: &std::path::Path, content: &str) -> Result<(), Error>
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{hash_password, set_password_via_chpasswd};
+    use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+
+    const MODE_ENV: &str = "TRIDENT_USER_CALLER_TEST_MODE";
+
+    fn run_caller_with_fake_binary(mode: &str, name: &str, script: &str) {
+        let directory = tempfile::tempdir().unwrap();
+        let binary = directory.path().join(name);
+        fs::write(&binary, format!("#!/bin/sh\n{script}\n")).unwrap();
+        let mut permissions = fs::metadata(&binary).unwrap().permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&binary, permissions).unwrap();
+
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "users::tests::caller_subprocess_child",
+                "--nocapture",
+            ])
+            .env("PATH", directory.path())
+            .env(MODE_ENV, mode)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "caller child failed: stdout={:?}, stderr={:?}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn caller_subprocess_child() {
+        let Ok(mode) = std::env::var(MODE_ENV) else {
+            return;
+        };
+        match mode.as_str() {
+            "hash-ok" => assert_eq!(hash_password("test plaintext").unwrap(), "$6$test-hash"),
+            "hash-invalid-utf8" => {
+                let error = hash_password("test plaintext").unwrap_err();
+                assert!(format!("{error:#}").contains("openssl passwd produced non-UTF-8 output"));
+            }
+            "hash-fail" => {
+                let error = hash_password("test plaintext").unwrap_err();
+                let context = format!("{error:#}");
+                assert!(context.contains("openssl passwd failed"));
+                assert!(context.contains("fixture openssl failure"));
+            }
+            "chpasswd-ok" => set_password_via_chpasswd("alice", "$6$test-hash").unwrap(),
+            "chpasswd-fail" => {
+                let error = set_password_via_chpasswd("alice", "$6$test-hash").unwrap_err();
+                let context = format!("{error:#}");
+                assert!(context.contains("chpasswd failed for 'alice'"));
+                assert!(context.contains("fixture chpasswd failure"));
+            }
+            _ => panic!("unknown caller test mode"),
+        }
+    }
+
+    #[test]
+    fn hash_password_wires_plaintext_and_openssl_arguments() {
+        run_caller_with_fake_binary(
+            "hash-ok",
+            "openssl",
+            r#"[ "$#" -eq 3 ] && [ "$1" = "passwd" ] && [ "$2" = "-6" ] && [ "$3" = "-stdin" ] || exit 81
+IFS= read -r line
+[ "$line" = "test plaintext" ] || exit 82
+printf '$6$test-hash\n'"#,
+        );
+    }
+
+    #[test]
+    fn hash_password_still_rejects_non_utf8_output() {
+        run_caller_with_fake_binary(
+            "hash-invalid-utf8",
+            "openssl",
+            r#"[ "$#" -eq 3 ] && [ "$1" = "passwd" ] && [ "$2" = "-6" ] && [ "$3" = "-stdin" ] || exit 81
+IFS= read -r line
+[ "$line" = "test plaintext" ] || exit 82
+printf '\377'"#,
+        );
+    }
+
+    #[test]
+    fn hash_password_preserves_execution_failure_context() {
+        run_caller_with_fake_binary(
+            "hash-fail",
+            "openssl",
+            r#"[ "$#" -eq 3 ] && [ "$1" = "passwd" ] && [ "$2" = "-6" ] && [ "$3" = "-stdin" ] || exit 81
+IFS= read -r line
+[ "$line" = "test plaintext" ] || exit 82
+printf 'fixture openssl failure' >&2
+exit 23"#,
+        );
+    }
+
+    #[test]
+    fn chpasswd_wires_expected_stdin_and_only_mode_argument() {
+        run_caller_with_fake_binary(
+            "chpasswd-ok",
+            "chpasswd",
+            r#"[ "$#" -eq 1 ] && [ "$1" = "-e" ] || exit 91
+IFS= read -r line || exit 93
+[ "$line" = 'alice:$6$test-hash' ] || exit 92
+IFS= read -r extra && exit 94
+[ -z "$extra" ] || exit 95"#,
+        );
+    }
+
+    #[test]
+    fn chpasswd_failure_keeps_username_context() {
+        run_caller_with_fake_binary(
+            "chpasswd-fail",
+            "chpasswd",
+            r#"[ "$#" -eq 1 ] && [ "$1" = "-e" ] || exit 91
+IFS= read -r line || exit 93
+[ "$line" = 'alice:$6$test-hash' ] || exit 92
+IFS= read -r extra && exit 94
+[ -z "$extra" ] || exit 95
+printf 'fixture chpasswd failure' >&2
+exit 24"#,
+        );
+    }
 }
