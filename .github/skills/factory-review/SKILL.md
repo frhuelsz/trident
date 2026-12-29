@@ -51,6 +51,8 @@ Assume a new test is weak until shown otherwise:
 - Does it exercise the real code path, or a mock that bypasses it?
 - Are the inputs representative of the spec's edge cases (empty, malformed, boundary values,
   errors)?
+- Compare each planned or implemented acceptance test with the criterion's exact input conditions,
+  observable boundary and expected assertions; a similar case at another boundary is not equivalent.
 - Is it deterministic (no timing, ordering or environment dependence)?
 
 **Mutation probe.** For each important behaviour, make a small deliberate break in the
