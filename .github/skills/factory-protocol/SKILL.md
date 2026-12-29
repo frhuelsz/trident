@@ -200,6 +200,9 @@ intake -> baseline -> spec -> design -> design review -> task loop -> integratio
    A check whose subject does not exist on the base revision (for example a validation group for
    a directory or tool the base does not contain) is irrelevant unless the change creates that
    subject: record it as not applicable and continue, rather than stopping the job over it.
+   A `must` suite that cannot run only because the environment lacks a capability it needs (an
+   *environment gap*, see "Ready") is not a reason to stop either: record the gap and continue;
+   the change is delivered under the environment-gap exception.
    If the repository has a test catalog, the tester also records the environment's capabilities
    (see `factory-tests`). The baseline can run while the spec and design are written.
 3. **Spec (architect).** Write `spec.md`. For a small job the spec and design may be one short
@@ -355,7 +358,8 @@ The supervisor resolves everything it can. It escalates to a human only for:
 - requirements that contradict each other with no defensible reading,
 - a blocker that persists after at least two materially different attempts;
 - a change that cannot reach "ready", including an environment that cannot run the validation
-  the change needs (see "Asking for help").
+  the change needs (see "Asking for help"), except an environment gap, which is delivered as a
+  draft (see "Ready").
 
 To escalate, follow "Asking for help" above. Record the escalation in `status.md`.
 
