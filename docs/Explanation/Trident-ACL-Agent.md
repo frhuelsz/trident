@@ -88,7 +88,10 @@ A request annotation looks like:
   `stage`/`finalize` requests, with **no static fallback** — a request
   missing them is rejected with `InvalidRequest` rather than falling back to
   a built-in endpoint, so a node can never update from a source the
-  orchestrator did not explicitly choose.
+  orchestrator did not explicitly choose. The `server` URL must use HTTPS.
+- URLs for the resolved primary package and every extra file in a Nebraska
+  update offer must use HTTPS or OCI. This applies after package names are
+  resolved, including when a package name is itself an absolute URL.
 
 `operation` maps to Trident invocations as follows:
 
