@@ -37,6 +37,25 @@ fn workspace() -> TempDir {
     tmp
 }
 
+fn workspace_with_skipped_prepare_edge() -> TempDir {
+    let tmp = workspace();
+    let prepare = tmp.path().join("prepare");
+    let image = prepare.join("image.yaml");
+    let contents = fs::read_to_string(&image).unwrap();
+    fs::write(
+        image,
+        contents.replace(
+            "name: prepare\ndependsOn:",
+            "name: prepare\nmatrix:\n  channel: [stable, edge]\ndependsOn:",
+        ),
+    )
+    .unwrap();
+    let fragments = prepare.join("by-channel");
+    fs::create_dir_all(&fragments).unwrap();
+    fs::write(fragments.join("edge.yaml"), "skip: true\n").unwrap();
+    tmp
+}
+
 fn tailor(dir: &Path) -> Command {
     let mut command = Command::cargo_bin("tailor").unwrap();
     command.current_dir(dir);
@@ -104,6 +123,68 @@ fn positional_consumer_slug_keeps_prerequisites_unfiltered() {
             "prepare_amd64_cosi",
             "payload_stable_amd64_cosi",
             "consumer_stable_amd64_cosi",
+        ],
+    );
+}
+
+#[test]
+fn explicitly_pinned_skipped_prerequisite_cell_is_unioned_with_enabled_cells_by_axis() {
+    let ws = workspace_with_skipped_prepare_edge();
+    let output = tailor(ws.path())
+        .args([
+            "build",
+            "--dry-run",
+            "consumer",
+            "prepare",
+            "-s",
+            "channel=edge",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_cell_markers(
+        &String::from_utf8(output.stdout).unwrap(),
+        &[
+            "foundation_stable_amd64_cosi",
+            "foundation_edge_amd64_cosi",
+            "prepare_edge_amd64_cosi",
+            "prepare_stable_amd64_cosi",
+            "payload_edge_amd64_cosi",
+            "consumer_edge_amd64_cosi",
+        ],
+    );
+}
+
+#[test]
+fn explicitly_pinned_skipped_prerequisite_cell_is_unioned_with_enabled_cells_by_slug() {
+    let ws = workspace_with_skipped_prepare_edge();
+    let output = tailor(ws.path())
+        .args([
+            "build",
+            "--dry-run",
+            "consumer_edge_amd64_cosi",
+            "prepare_edge_amd64_cosi",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_cell_markers(
+        &String::from_utf8(output.stdout).unwrap(),
+        &[
+            "foundation_stable_amd64_cosi",
+            "foundation_edge_amd64_cosi",
+            "prepare_edge_amd64_cosi",
+            "prepare_stable_amd64_cosi",
+            "payload_edge_amd64_cosi",
+            "consumer_edge_amd64_cosi",
         ],
     );
 }
