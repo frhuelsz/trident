@@ -28,18 +28,25 @@ and the reason in `status.md`.
 - Put the tests in new files wherever the language allows (in Rust, a new test module file or
   `tests/<name>.rs`), so the coder can still add its own tests to existing test files. List each
   file exactly; never a directory.
+- If a new test file only runs once an existing file declares it (in Rust, a unit-test module
+  for a private item needs `#[cfg(test)] mod <name>;` in its parent module, because integration
+  tests under `tests/` cannot reach private modules), add only that declaration and list the file
+  under `registrations`, not `paths`. The coder may change the rest of that file, but must keep
+  the lines you added.
 - Assert externally visible values the request specifies (file names, paths, keys, messages) as
   literals, not through production constants.
 - Each test must be able to fail with a wrong implementation. Prefer one clear assertion per
   behaviour over broad snapshots.
-- Write only test files and the minimum test fixtures they need. Never change product code.
+- Write only test files, the minimum test fixtures they need and the registration lines
+  above. Never change product code otherwise.
 
 ## Proving they fail on the base
 
 Run your tests on the base revision's product code and record how each one fails. On the first
 pass the working tree is still the base revision plus your files. When you revise tests after
 product commits exist, use a separate checkout of the base commit recorded in `status.md` (`git
-worktree add <temp dir> <base>`), copy in only your test files and fixtures, run them there, and
+worktree add <temp dir> <base>`), copy in only your test files and fixtures and re-apply your
+registration lines, run them there, and
 remove that worktree afterwards; then put the same files in the job's working tree.
 
 - `assertion` or `panic`: the test runs and fails. This is required for a bug fix.
@@ -71,6 +78,6 @@ These restate the binding rules in `factory-protocol` that apply to you.
 ## Outcome
 
 End with the outcome block from `factory-protocol` (`role: test-author`, `stage:
-reference-tests`, `verdict: done` or `blocked`), with `paths` listing every test file you wrote
-and `base_failures` giving the command, the change kind (`bug` or `feature`) and each test with
+reference-tests`, `verdict: done` or `blocked`), with `paths` listing every test file you wrote,
+`registrations` listing every file where you only added a test declaration, and `base_failures` giving the command, the change kind (`bug` or `feature`) and each test with
 how it fails. The supervisor validates it with `factory-check`.

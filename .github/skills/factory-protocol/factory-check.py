@@ -79,6 +79,7 @@ KNOWN_FIELDS = {
     "evidence",
     "reference_commit",
     "paths",
+    "registrations",
     "base_failures",
 }
 REQUIRED_FIELDS = ("role", "stage", "verdict", "summary")
@@ -399,6 +400,14 @@ def check_outcome(
                 "design or convention:<rule>"
             )
 
+    if outcome.get("verdict") == "approve":
+        for i, fd in enumerate(findings):
+            if isinstance(fd, dict) and fd.get("severity") in ("blocking", "major"):
+                errors.append(
+                    f"{where('findings', i)}: an approval cannot carry a {fd['severity']} "
+                    "finding; use request_changes"
+                )
+
     if outcome.get("role") == "test-author" and outcome.get("verdict") == "done":
         errors += check_reference_tests(outcome, where, repo)
     return errors, warnings
@@ -417,6 +426,21 @@ def check_reference_tests(outcome: dict, where, repo: Path | None) -> list[str]:
             errors.append(f"{where('paths')}: '{p}' is not a file path")
         elif repo is not None and not (repo / p).is_file():
             errors.append(f"{where('paths')}: '{p}' is not a file in the repository")
+    regs = outcome.get("registrations")
+    regs = [] if regs is None else regs
+    if not isinstance(regs, list):
+        errors.append(
+            f"{where('registrations')}: 'registrations' must be a list of files"
+        )
+        regs = []
+    for p in regs:
+        if not isinstance(p, str) or not p or p.endswith("/"):
+            errors.append(f"{where('registrations')}: '{p}' is not a file path")
+        elif p in paths:
+            errors.append(
+                f"{where('registrations')}: '{p}' is also in 'paths'; a registration file "
+                "is not a reference test"
+            )
     bf = outcome.get("base_failures")
     if not isinstance(bf, dict):
         errors.append(
@@ -525,19 +549,61 @@ def missing_reference_paths(root: Path, reference: str, paths: list[str]) -> lis
     return out
 
 
+def lost_registrations(
+    root: Path, reference: str, paths: list[str], worktree: bool
+) -> list[str]:
+    """Lines the reference commit added to registration files that are no longer present.
+
+    A registration file (for example a Rust source file declaring a test module) stays editable
+    by the coder; only the lines the reference commit added to it must survive.
+    """
+    lost = []
+    for p in paths:
+        diff = subprocess.run(
+            ["git", "diff", "-U0", f"{reference}^", reference, "--", p],
+            cwd=root,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        added = [
+            l[1:].strip()
+            for l in diff.splitlines()
+            if l.startswith("+") and not l.startswith("+++") and l[1:].strip()
+        ]
+        if worktree:
+            current = (
+                (root / p).read_text(encoding="utf-8") if (root / p).is_file() else ""
+            )
+        else:
+            r = subprocess.run(
+                ["git", "show", f"HEAD:{p}"], cwd=root, capture_output=True, text=True
+            )
+            current = r.stdout if r.returncode == 0 else ""
+        have = {l.strip() for l in current.splitlines()}
+        lost += [f"{p}: {l}" for l in added if l not in have]
+    return lost
+
+
 def run_reference(args) -> int:
     root = Path(".")
-    missing = missing_reference_paths(root, args.reference, args.paths)
+    missing = missing_reference_paths(
+        root, args.reference, args.paths + (args.registrations or [])
+    )
     for p in missing:
         print(f"error: {p}: not a file in the reference commit {args.reference}")
     changed = changed_reference_paths(root, args.reference, args.paths, args.worktree)
     for p in changed:
         print(f"error: {p}: reference test changed since {args.reference}")
-    if missing or changed:
+    lost = lost_registrations(
+        root, args.reference, args.registrations or [], args.worktree
+    )
+    for l in lost:
+        print(f"error: test registration removed: {l}")
+    if missing or changed or lost:
         return 1
-    if not changed:
-        print(f"ok: {len(args.paths)} reference test file(s) match {args.reference}")
-    return 1 if changed else 0
+    print(f"ok: {len(args.paths)} reference test file(s) match {args.reference}")
+    return 0
 
 
 # ---- Ready ---------------------------------------------------------------------------------
@@ -577,8 +643,10 @@ def judge_checks(
             ]
     else:
         pool = [c for c in every if c.get("bucket") != "skipping"]
-        if not pool:
+        if not every:
             problems.append("no checks have run on the pull request yet")
+        elif not pool and not draft:
+            problems.append("every check on the pull request was skipped")
         problems += [
             f"check '{c.get('name')}' is {c.get('bucket')}"
             for c in pool
@@ -636,9 +704,9 @@ def judge_threads(threads: list[dict], responders: set[str]) -> list[str]:
     return out
 
 
-def _gh_json(args: list[str]):
+def _gh_json(args: list[str], ok_codes: tuple[int, ...] = (0,)):
     r = subprocess.run(["gh"] + args, capture_output=True, text=True)
-    if r.returncode != 0:
+    if r.returncode not in ok_codes or (r.returncode != 0 and not r.stdout.strip()):
         return None, r.stderr.strip()
     try:
         return json.loads(r.stdout or "null"), None
@@ -687,7 +755,9 @@ def pr_state(pr: str, repo: str | None):
             required.update((rule or {}).get("requiredStatusCheckContexts") or [])
         responders = {d["viewer"]["login"], (pull["author"] or {}).get("login")}
         every, err = _gh_json(
-            ["pr", "checks", pr, "--json", "name,bucket", "--repo", f"{owner}/{name}"]
+            ["pr", "checks", pr, "--json", "name,bucket", "--repo", f"{owner}/{name}"],
+            # gh exits 1 when a check failed and 8 when one is pending, still printing JSON.
+            ok_codes=(0, 1, 8),
         )
         if every is None and "no checks reported" not in (err or ""):
             raise RuntimeError(f"gh pr checks: {err}")
@@ -825,6 +895,36 @@ outcome:
             self.assertTrue(any("unknown field 'colour'" in w for w in warns))
             self.assertTrue(check(sample.replace("role: quality", "role: wizard"))[0])
 
+        def test_approval_cannot_block(self):
+            approve = sample.replace("verdict: request_changes", "verdict: approve")
+            self.assertTrue(any("approval" in e for e in check(approve)[0]))
+            minor_only = approve.replace("severity: blocking", "severity: minor")
+            self.assertEqual(check(minor_only)[0], [])
+
+        def test_registrations(self):
+            with tempfile.TemporaryDirectory() as d:
+                git(d, "init", "-q")
+                Path(d, "lib.rs").write_text("mod a;\n")
+                git(d, "add", ".")
+                git(d, "commit", "-q", "-m", "base")
+                Path(d, "lib.rs").write_text("mod a;\n#[cfg(test)]\nmod fix_tests;\n")
+                Path(d, "fix_tests.rs").write_text("#[test] fn t() {}\n")
+                git(d, "add", ".")
+                git(d, "commit", "-q", "-m", "ref")
+                self.assertEqual(
+                    lost_registrations(Path(d), "HEAD", ["lib.rs"], True), []
+                )
+                Path(d, "lib.rs").write_text(
+                    "mod a;\nmod b;\n#[cfg(test)]\nmod fix_tests;\n"
+                )
+                self.assertEqual(
+                    lost_registrations(Path(d), "HEAD", ["lib.rs"], True), []
+                )
+                Path(d, "lib.rs").write_text("mod a;\nmod b;\n")
+                self.assertEqual(
+                    len(lost_registrations(Path(d), "HEAD", ["lib.rs"], True)), 2
+                )
+
         def test_test_author_outcome(self):
             ta = """outcome:
   role: test-author
@@ -910,6 +1010,11 @@ outcome:
             self.assertEqual(judge_checks(["a"], pending, False)[0], [])
             self.assertTrue(judge_checks([], every[1:], False)[0])
             self.assertTrue(judge_checks([], every, True)[1])
+            skipped = [{"name": "codeql", "bucket": "skipping"}]
+            self.assertEqual(judge_checks([], skipped, True)[0], [])
+            self.assertTrue(judge_checks([], skipped, True)[1])
+            self.assertTrue(judge_checks([], skipped, False)[0])
+            self.assertTrue(judge_checks([], [], True)[0])
 
         def test_judge_threads(self):
             bot = {"author": {"login": "copilot-pull-request-reviewer", "type": "Bot"}}
@@ -977,6 +1082,7 @@ def main(argv: list[str]) -> int:
     r = sub.add_parser("reference")
     r.add_argument("--reference", required=True)
     r.add_argument("--paths", nargs="+", required=True)
+    r.add_argument("--registrations", nargs="+")
     r.add_argument("--worktree", action="store_true")
     rd = sub.add_parser("ready")
     rd.add_argument("--pr")

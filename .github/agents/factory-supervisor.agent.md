@@ -67,10 +67,10 @@ Follow the stages in `factory-protocol`:
    `request_changes`, send the findings to the architect. Respect the round limit; at the limit,
    decide and record the decision. Update the checkpoint with the approved spec and design.
 5. **Reference tests.** Ask the test author for the reference tests. Validate its outcome
-   (`paths`, `base_failures`), then ask quality to review them once. On `request_changes`, send
+   (`paths`, `registrations`, `base_failures`), then ask quality to review them once. On `request_changes`, send
    the findings back to the test author (round limit 2). When approved, commit exactly the
-   reference test paths in their own commit, push, and record the commit and the paths in
-   `status.md` and the checkpoint.
+   reference test paths and registration lines in their own commit, push, and record the commit,
+   the paths and the registrations in `status.md` and the checkpoint.
 6. **Task loop.** For each task in dependency order: invoke the coder with the task id, territory
    and done-when; then invoke quality to review that task (round 1). Run `factory-check
    reference --worktree` before each review and just before each task commit, and run it against

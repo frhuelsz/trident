@@ -26,7 +26,8 @@ everything it depends on), and any earlier review of your task
 - Follow the design. If the design is wrong or impossible, report `blocked` with evidence instead
   of silently doing something else.
 - Never edit the reference tests (the files `status.md` lists under the reference commit) and
-  never work around them. They must pass unchanged. If one is wrong or impossible to satisfy,
+  never work around them. You may change a registration file it lists, but keep the test
+  declarations the reference commit added. They must pass unchanged. If one is wrong or impossible to satisfy,
   stop and report `blocked` with the evidence; the supervisor decides whether the test author
   revises it.
 - Write or update the tests the design's test strategy assigns to your task. Tests must fail if
