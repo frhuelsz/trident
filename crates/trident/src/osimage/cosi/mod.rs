@@ -748,6 +748,21 @@ mod tests {
     fn generate_sample_metadata_v1_0<'a>(
         images: impl Iterator<Item = (&'static str, u64, &'a str)>,
     ) -> String {
+        generate_sample_metadata_v1_0_with_os_release(images, "")
+    }
+
+    fn generate_sample_metadata_v1_0_with_os_release<'a>(
+        images: impl Iterator<Item = (&'static str, u64, &'a str)>,
+        os_release: &str,
+    ) -> String {
+        generate_sample_metadata_v1_0_with_os_release_and_arch(images, os_release, "x86_64")
+    }
+
+    fn generate_sample_metadata_v1_0_with_os_release_and_arch<'a>(
+        images: impl Iterator<Item = (&'static str, u64, &'a str)>,
+        os_release: &str,
+        os_arch: &str,
+    ) -> String {
         let images = images
             .map(|(path, size, hash)| {
                 format!(
@@ -781,8 +796,8 @@ mod tests {
                 {{
                     "version": "1.0",
                     "id": "{id}",
-                    "osArch": "x86_64",
-                    "osRelease": "",
+                    "osArch": "{os_arch}",
+                    "osRelease": {os_release},
                     "images": [
                         {}
                     ]
@@ -790,7 +805,189 @@ mod tests {
             "#},
             images,
             id = Uuid::new_v4(),
+            os_arch = os_arch,
+            os_release = serde_json::to_string(os_release).unwrap(),
         )
+    }
+
+    fn generate_update_cosi(os_release: &str) -> (NamedTempFile, String) {
+        let os_arch = match SystemArchitecture::current() {
+            SystemArchitecture::Amd64 => "x86_64",
+            SystemArchitecture::Aarch64 => "aarch64",
+        };
+        let metadata = generate_sample_metadata_v1_0_with_os_release_and_arch(
+            std::iter::empty::<(&'static str, u64, &str)>(),
+            os_release,
+            os_arch,
+        );
+        let metadata_sha384 = format!("{:x}", Sha384::digest(metadata.as_bytes()));
+        let cosi_file =
+            generate_test_tarball([(COSI_METADATA_PATH, metadata.as_bytes())].into_iter());
+
+        let mut temp_file = NamedTempFile::new().unwrap();
+        temp_file.write_all(&cosi_file).unwrap();
+        (temp_file, metadata_sha384)
+    }
+
+    #[test]
+    fn update_rejects_mismatching_cosi_before_servicing_dispatch() {
+        use trident_api::{
+            config::{
+                Disk, FileSystem, FileSystemSource, HostConfiguration, ImageSha384, MountOptions,
+                MountPoint, Operation, Operations, OsImage, Partition, PartitionTableType,
+                PartitionType, Storage,
+            },
+            error::{ErrorKind, InvalidInputError},
+            status::ServicingState,
+        };
+
+        let host_release = OsRelease::read().unwrap_or_default();
+        let mismatching_id = host_release
+            .id
+            .as_ref()
+            .map(|id| format!("{id}-trident-test-mismatch"))
+            .unwrap_or_else(|| "trident-test-mismatch".to_owned());
+        let cosi_release = format!("ID={mismatching_id}");
+        let (cosi_file, metadata_sha384) = generate_update_cosi(&cosi_release);
+        assert_ne!(Some(mismatching_id.as_str()), host_release.id.as_deref());
+
+        for (servicing_state, changed_spec, operations) in [
+            (ServicingState::NotProvisioned, true, Operations::all()),
+            (
+                ServicingState::AbUpdateStaged,
+                false,
+                Operation::Finalize.into(),
+            ),
+            (
+                ServicingState::RuntimeUpdateStaged,
+                false,
+                Operation::Finalize.into(),
+            ),
+        ] {
+            let host_config = HostConfiguration {
+                storage: Storage {
+                    disks: vec![Disk {
+                        id: "os".to_owned(),
+                        device: "/dev/sda".into(),
+                        partition_table_type: PartitionTableType::Gpt,
+                        partitions: vec![
+                            Partition {
+                                id: "esp".to_owned(),
+                                partition_type: PartitionType::Esp,
+                                size: 0x4000000u64.into(),
+                                uuid: None,
+                                label: None,
+                            },
+                            Partition {
+                                id: "root".to_owned(),
+                                partition_type: PartitionType::Root,
+                                size: 0x200000000u64.into(),
+                                uuid: None,
+                                label: None,
+                            },
+                        ],
+                        adopted_partitions: vec![],
+                    }],
+                    filesystems: vec![
+                        FileSystem {
+                            device_id: Some("esp".into()),
+                            mount_point: Some(MountPoint {
+                                path: trident_api::constants::DEFAULT_ESP_MOUNT_POINT_PATH.into(),
+                                options: MountOptions::new("umask=0077"),
+                            }),
+                            source: FileSystemSource::Image,
+                            is_esp: true,
+                        },
+                        FileSystem {
+                            device_id: Some("root".into()),
+                            mount_point: Some(MountPoint {
+                                path: trident_api::constants::ROOT_MOUNT_POINT_PATH.into(),
+                                options: MountOptions::defaults(),
+                            }),
+                            source: FileSystemSource::Image,
+                            is_esp: false,
+                        },
+                    ],
+                    ..Storage::default()
+                },
+                image: Some(OsImage {
+                    url: Url::from_file_path(cosi_file.path()).unwrap(),
+                    sha384: ImageSha384::Checksum(metadata_sha384.clone().into()),
+                }),
+                ..HostConfiguration::default()
+            };
+
+            let temp_dir = tempfile::tempdir().unwrap();
+            let datastore_path = temp_dir.path().join("datastore.sqlite");
+            let mut datastore = crate::DataStore::open_or_create(&datastore_path).unwrap();
+            if !changed_spec {
+                datastore
+                    .with_host_status(|status| {
+                        status.spec = host_config.clone();
+                        status.servicing_state = servicing_state;
+                    })
+                    .unwrap();
+            }
+            datastore.persist(&datastore_path).unwrap();
+            if changed_spec {
+                datastore
+                    .with_host_status(|status| status.servicing_state = servicing_state)
+                    .unwrap();
+            }
+
+            let before_state = datastore.host_status().servicing_state;
+            let before_spec = datastore.host_status().spec.clone();
+            let mut trident = crate::Trident {
+                host_config: Some(host_config),
+                orchestrator: None,
+            };
+
+            let error = trident
+                .update(&mut datastore, operations)
+                .expect_err("mismatching COSI must be rejected before servicing");
+            assert!(
+                matches!(
+                    error.kind(),
+                    ErrorKind::InvalidInput(InvalidInputError::MismatchedOsRelease)
+                ),
+                "expected typed OS-release mismatch, got {error:?}"
+            );
+            assert!(
+                format!("{error:?}").contains(&format!(
+                    "OS release ID mismatch: host='{}', COSI='{}'",
+                    host_release.id.as_deref().unwrap_or("(blank)"),
+                    mismatching_id
+                )),
+                "comparator detail was not preserved: {error:?}"
+            );
+            assert_eq!(datastore.host_status().servicing_state, before_state);
+            assert_eq!(datastore.host_status().spec, before_spec);
+        }
+    }
+
+    #[test]
+    fn update_os_release_check_uses_default_when_host_read_fails() {
+        use trident_api::error::{ErrorKind, InvalidInputError};
+
+        let host_read_error = || Err(anyhow::anyhow!("simulated host os-release read failure"));
+        assert!(crate::Trident::ensure_update_os_release_matches(
+            host_read_error(),
+            &OsRelease::default()
+        )
+        .is_ok());
+
+        let cosi_release = OsRelease {
+            id: Some("trident-test-mismatch".to_owned()),
+            ..OsRelease::default()
+        };
+        let error =
+            crate::Trident::ensure_update_os_release_matches(host_read_error(), &cosi_release)
+                .expect_err("a populated COSI ID must mismatch the default host release");
+        assert!(matches!(
+            error.kind(),
+            ErrorKind::InvalidInput(InvalidInputError::MismatchedOsRelease)
+        ));
+        assert!(format!("{error:?}").contains("OS release ID mismatch"));
     }
 
     /// Tests the [`read_entries`] function for reading tar archive entries.

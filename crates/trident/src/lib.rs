@@ -11,7 +11,7 @@ use semver::Version;
 use url::Url;
 
 use engine::{bootentries, EngineContext, EngineContextParams};
-use osutils::{block_devices, container, dependencies::Dependency};
+use osutils::{block_devices, container, dependencies::Dependency, osrelease::OsRelease};
 use trident_api::{
     config::{
         HostConfiguration, HostConfigurationSource, ImageSha384, Operations,
@@ -373,6 +373,15 @@ impl Trident {
         }
     }
 
+    fn ensure_update_os_release_matches(
+        host_release: Result<OsRelease, anyhow::Error>,
+        cosi_release: &OsRelease,
+    ) -> Result<(), TridentError> {
+        OsRelease::ensure_matching_distro(&host_release.unwrap_or_default(), cosi_release).map_err(
+            |error| TridentError::with_source(InvalidInputError::MismatchedOsRelease, error),
+        )
+    }
+
     /// Rebuilds RAID devices on replaced disks on the host
     pub fn rebuild_raid(&mut self, datastore: &mut DataStore) -> Result<(), TridentError> {
         info!("Rebuilding RAID devices");
@@ -618,6 +627,7 @@ impl Trident {
                 .message("Invalid Host Configuration provided")?;
 
             let image = Self::get_cosi_image(&mut host_config)?;
+            Self::ensure_update_os_release_matches(OsRelease::read(), image.os_release())?;
             let image_hash = Some(image.metadata_sha384());
 
             // If HS.spec in the datastore is different from the new HC, need to both stage and
