@@ -41,6 +41,14 @@ Within Rust, `make test` also stops at the first failing command. If the workspa
 run the unreached client check separately:
 `cargo test --locked -p trident-client --all-features --no-fail-fast`.
 
+Go validation has a generated-source prerequisite: `scripts/cloud-agent/validate.sh go` does
+not generate the ignored Harpoon protobuf files. If Go validation reports a missing
+`harpoonpbv1` package, run `go -C tools generate pkg/harpoon/harpoon.go`, then rerun the Go
+group; do not commit the generated files. Baseline and integration runs also observed an
+independent Go vet failure at `tools/storm/servicing/tests/update.go:221` (`logrus.Errorf`
+with `%w`) after generation. Recheck this against the current base rather than assuming it
+remains; distinguish it from the missing-generated-source failure and do not suppress vet.
+
 Baseline observations to recheck, not assumed current failures:
 - Storage tests in `crates/trident/src/subsystems/storage/mod.rs` use a fixture disk path
   that may not exist on a runner. Missing it caused two tests to fail at base `8f3b28e`;
