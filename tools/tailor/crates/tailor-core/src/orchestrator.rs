@@ -1351,6 +1351,70 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn explicit_dependency_cells_honor_skip_and_union_with_paired_slugs_once() {
+        let (tmp, target) = target_with(indoc! {"
+            name: producer
+            matrix:
+              channel: [stable, edge]
+            outputs:
+              - format: cosi
+            base:
+              path: ./b.img
+            config:
+              os:
+                hostname: producer
+        "});
+        write(tmp.path(), "by-channel/edge.yaml", "skip: true\n");
+        let all_cells = cells(&target).unwrap();
+        let stable = all_cells
+            .iter()
+            .find(|cell| {
+                cell.axes
+                    .get("channel")
+                    .is_some_and(|axis| axis == "stable")
+            })
+            .unwrap();
+        let edge = all_cells
+            .iter()
+            .find(|cell| cell.axes.get("channel").is_some_and(|axis| axis == "edge"))
+            .unwrap();
+        assert!(edge.skip, "fixture must mark the edge cell skipped");
+
+        // An ordinary dependsOn requirement is collected through cells_selected and therefore
+        // excludes the fragment-skipped cell.
+        let explicit_cells = cells_selected(&target, &Selector::default()).unwrap();
+        let explicit_required: BTreeSet<String> = explicit_cells
+            .iter()
+            .map(|cell| cell.slug.as_ref().to_owned())
+            .collect();
+        assert_eq!(
+            explicit_required,
+            BTreeSet::from([stable.slug.as_ref().to_owned()])
+        );
+
+        // Paired artifact requirements bypass fragment skip. The stable slug overlaps the
+        // explicit-dependency set; the final selection must deduplicate it.
+        let paired_required = BTreeSet::from([
+            stable.slug.as_ref().to_owned(),
+            edge.slug.as_ref().to_owned(),
+        ]);
+        let selected = select_node_cells(
+            &target,
+            &Selector::default(),
+            false,
+            Some(&paired_required),
+            Some(&explicit_required),
+        )
+        .unwrap();
+        let selected_slugs: Vec<&str> = selected.iter().map(|cell| cell.slug.as_ref()).collect();
+        assert_eq!(
+            selected_slugs,
+            [stable.slug.as_ref(), edge.slug.as_ref()],
+            "enabled explicit and paired cells are unioned exactly once"
+        );
+    }
+
     /// Build a single-cell target from `body`. With no `arch` axis and no base arch, a cell resolves
     /// to the built-in `amd64` default; a base's own `arch` (slot/path/oci) supplies it otherwise.
     fn target_with(body: &str) -> (TempDir, Arc<Target>) {

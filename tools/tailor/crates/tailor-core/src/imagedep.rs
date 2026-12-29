@@ -729,6 +729,48 @@ mod tests {
     }
 
     #[test]
+    fn transitive_explicit_dependencies_are_closed_and_ordered_once() {
+        let tmp = TempDir::new().unwrap();
+        let foundation = producer(tmp.path(), "foundation", false);
+        let prepare = target(
+            tmp.path(),
+            "prepare",
+            "name: prepare\nbase:\n  path: ./b.img\ndependsOn: [foundation]\nconfig:\n  os: { hostname: prepare }\n",
+        );
+        let consumer = target(
+            tmp.path(),
+            "consumer",
+            "name: consumer\nbase:\n  path: ./b.img\ndependsOn: [prepare, foundation]\nconfig:\n  os: { hostname: consumer }\n",
+        );
+        let members = vec![
+            Arc::clone(&foundation),
+            Arc::clone(&prepare),
+            Arc::clone(&consumer),
+        ];
+
+        let closure = dependency_closure(&[Arc::clone(&consumer)], &members).unwrap();
+        let ordered = topological_order(&closure, &members).unwrap();
+        let names: Vec<&str> = ordered.iter().map(|node| node.name()).collect();
+
+        assert_eq!(closure.len(), 3, "transitive duplicate is closed once");
+        assert_eq!(names.len(), 3);
+        assert_eq!(
+            names.iter().filter(|&&name| name == "foundation").count(),
+            1
+        );
+        assert_eq!(names.iter().filter(|&&name| name == "prepare").count(), 1);
+        assert_eq!(names.iter().filter(|&&name| name == "consumer").count(), 1);
+        assert!(
+            names.iter().position(|&name| name == "foundation")
+                < names.iter().position(|&name| name == "prepare")
+        );
+        assert!(
+            names.iter().position(|&name| name == "prepare")
+                < names.iter().position(|&name| name == "consumer")
+        );
+    }
+
+    #[test]
     fn a_cycle_is_rejected() {
         let tmp = TempDir::new().unwrap();
         // a bases on b, b depends on a → cycle.

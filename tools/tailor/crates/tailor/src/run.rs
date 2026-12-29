@@ -3144,6 +3144,80 @@ toolsDirSources:
     }
 
     #[test]
+    fn signing_targets_follow_scheduled_cells_and_keep_explicit_empty_target() {
+        let workspace = discover(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("tests")
+                .join("fixtures")
+                .join("signing"),
+        )
+        .unwrap();
+        let tool = tool_config(&workspace);
+        let members = build_targets(
+            &workspace,
+            &["ok-default".to_owned(), "unsigned".to_owned()],
+        )
+        .unwrap();
+        let signed = members
+            .iter()
+            .find(|target| target.name() == "ok-default")
+            .unwrap();
+        let signed_slug = cells(signed).unwrap()[0].slug.as_ref().to_owned();
+        let selector = Selector::default();
+
+        // A signed closure prerequisite is included when its cell is actually scheduled, and its
+        // profile requirement is attributed to that prerequisite.
+        let scheduled_selection = BuildSelection {
+            selector: &selector,
+            requested: BTreeSet::from(["unsigned".to_owned()]),
+            required: BTreeMap::from([("ok-default".to_owned(), BTreeSet::from([signed_slug]))]),
+            explicit_required: BTreeMap::new(),
+        };
+        let scheduled = scheduled_signing_targets(&members, &scheduled_selection).unwrap();
+        assert_eq!(
+            scheduled
+                .iter()
+                .map(|target| target.name())
+                .collect::<Vec<_>>(),
+            ["ok-default", "unsigned"]
+        );
+        let requirements = signing_requirements(&scheduled, tool.signing.as_ref()).unwrap();
+        assert_eq!(requirements.len(), 1);
+        assert_eq!(requirements[0].profile_id, "test-ca");
+        assert_eq!(requirements[0].images, ["ok-default"]);
+
+        // With no scheduled cells, an unrequested closure member is omitted from preflight.
+        let unscheduled_selection = BuildSelection {
+            selector: &selector,
+            requested: BTreeSet::from(["unsigned".to_owned()]),
+            required: BTreeMap::new(),
+            explicit_required: BTreeMap::new(),
+        };
+        let unscheduled = scheduled_signing_targets(&members, &unscheduled_selection).unwrap();
+        assert_eq!(
+            unscheduled
+                .iter()
+                .map(|target| target.name())
+                .collect::<Vec<_>>(),
+            ["unsigned"]
+        );
+
+        // An explicitly requested signed image keeps existing behavior even when its selector
+        // matches no cells; target derivation must not eagerly ask for those cells.
+        let empty_selector = Selector::parse(&["channel=missing".to_owned()], &[], &[]).unwrap();
+        let explicit_empty_selection = BuildSelection {
+            selector: &empty_selector,
+            requested: BTreeSet::from(["ok-default".to_owned()]),
+            required: BTreeMap::new(),
+            explicit_required: BTreeMap::new(),
+        };
+        let explicitly_kept =
+            scheduled_signing_targets(&[Arc::clone(signed)], &explicit_empty_selection).unwrap();
+        assert_eq!(explicitly_kept.len(), 1);
+        assert_eq!(explicitly_kept[0].name(), "ok-default");
+    }
+
+    #[test]
     fn local_toolchain_arch_preflight_allows_matching_arch() {
         preflight_toolchain_cell_arch("ic", Some("arm64"), Arch::Arm64, "app_arm64_cosi").unwrap();
     }
