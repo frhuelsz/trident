@@ -987,6 +987,29 @@ mod tests {
             published_artifact_name("img_amd64_raw", OutputFormat::Raw, Some(Compression::Zstd)),
             "img_amd64_raw.raw.zst"
         );
+        assert_eq!(
+            artifact_name(
+                "metal_amd64_baremetal-image",
+                OutputFormat::BaremetalImage
+            ),
+            "metal_amd64_baremetal-image.cosi"
+        );
+        assert_eq!(
+            published_artifact_name(
+                "metal_amd64_baremetal-image",
+                OutputFormat::BaremetalImage,
+                None
+            ),
+            "metal_amd64_baremetal-image.cosi"
+        );
+        assert_eq!(
+            published_artifact_name("img_amd64_cosi", OutputFormat::Cosi, None),
+            "img_amd64_cosi.cosi"
+        );
+        assert_eq!(
+            published_artifact_name("img_amd64_raw", OutputFormat::Raw, None),
+            "img_amd64_raw.raw"
+        );
     }
 
     /// Write `body` to `<root>/<rel>`, creating parent directories as needed.

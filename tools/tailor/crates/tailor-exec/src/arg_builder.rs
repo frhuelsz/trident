@@ -835,6 +835,43 @@ mod tests {
     }
 
     #[test]
+    fn baremetal_recipe_operations_keep_ic_format_and_use_cosi_artifact_names() {
+        for (operation, subcommand) in [
+            (Operation::Customize, SUBCOMMAND_CUSTOMIZE),
+            (Operation::Convert, SUBCOMMAND_CONVERT),
+        ] {
+            let mut cell = sample_cell(
+                operation,
+                BaseSource::Path {
+                    path: "/base.vhdx".into(),
+                    arch: None,
+                },
+            );
+            cell.output.format = OutputFormat::BaremetalImage;
+            let context = sample_context();
+
+            let argv = build_run_command(&cell, &context).unwrap();
+            let output_path = artifact_path(&cell, &context);
+
+            assert!(
+                argv.iter().any(|arg| arg == subcommand),
+                "missing {subcommand} subcommand in {argv:?}"
+            );
+            assert!(
+                argv.windows(2)
+                    .any(|pair| pair == [FLAG_OUTPUT_IMAGE_FORMAT, "baremetal-image"]),
+                "baremetal IC format changed in {argv:?}"
+            );
+            assert!(
+                argv.windows(2)
+                    .any(|pair| pair == [FLAG_OUTPUT_IMAGE_FILE, "/host/out/sample_cosi.cosi"]),
+                "baremetal IC output path did not use .cosi in {argv:?}"
+            );
+            assert_eq!(output_path, PathBuf::from("/out/sample_cosi.cosi"));
+        }
+    }
+
+    #[test]
     fn run_command_carries_the_docker_prelude() {
         let cell = sample_cell(
             Operation::Customize,
