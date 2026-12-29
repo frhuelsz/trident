@@ -331,6 +331,9 @@ pub(crate) enum BootloaderType {
     #[serde(rename = "systemd-boot")]
     SystemdBoot,
 
+    #[serde(rename = "efitreeloader-mshv-systemd-boot")]
+    EfitreeloaderMshvSystemdBoot,
+
     #[serde(rename = "grub")]
     Grub,
 
@@ -454,6 +457,30 @@ mod tests {
     use serde_json::{json, Value};
 
     const SAMPLE_SHA384: &str = "1d0f284efe3edea4b9ca3bd514fa134b17eae361ccc7a1eefeff801b9bd6604e01f21f6bf249ef030599f0c218f2ba8c";
+
+    #[test]
+    fn test_mshv_bootloader_type_deserialization() {
+        let mshv: Bootloader = serde_json::from_value(json!({
+            "type": "efitreeloader-mshv-systemd-boot",
+            "systemdBoot": {
+                "entries": []
+            }
+        }))
+        .unwrap();
+        assert_eq!(
+            mshv.bootloader_type,
+            BootloaderType::EfitreeloaderMshvSystemdBoot
+        );
+
+        let unknown: Bootloader = serde_json::from_value(json!({
+            "type": "another-unknown-type"
+        }))
+        .unwrap();
+        assert_eq!(
+            unknown.bootloader_type,
+            BootloaderType::Unknown("another-unknown-type".to_string())
+        );
+    }
 
     #[test]
     fn test_metadata_version_deserialization() {

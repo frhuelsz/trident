@@ -44,13 +44,20 @@ impl CosiMetadata {
                     return mk_err(CosiMetadataErrorKind::V1_1GrubWithSystemdBootEntries);
                 }
 
-                // Systemd-boot without entries is invalid
-                (BootloaderType::SystemdBoot, None) => {
+                // Systemd-boot-backed bootloaders without entries are invalid
+                (
+                    BootloaderType::SystemdBoot | BootloaderType::EfitreeloaderMshvSystemdBoot,
+                    None,
+                ) => {
                     return mk_err(CosiMetadataErrorKind::V1_1SystemdBootMissingEntries);
                 }
 
-                // Systemd-boot with not exactly 1 UKI entry is invalid for this version of Trident
-                (BootloaderType::SystemdBoot, Some(systemd_boot)) => {
+                // Systemd-boot-backed bootloaders with not exactly 1 UKI entry are validated
+                // using the existing systemd-boot rules.
+                (
+                    BootloaderType::SystemdBoot | BootloaderType::EfitreeloaderMshvSystemdBoot,
+                    Some(systemd_boot),
+                ) => {
                     match systemd_boot.entries.as_slice() {
                         // No entries is invalid
                         [] => {
@@ -255,6 +262,9 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use std::process::Command;
+
     use serde_json::{json, Value};
 
     const SAMPLE_SHA384: &str = "1d0f284efe3edea4b9ca3bd514fa134b17eae361ccc7a1eefeff801b9bd6604e01f21f6bf249ef030599f0c218f2ba8c";
@@ -356,6 +366,52 @@ mod tests {
         // Sanity: base should validate.
         let metadata = parse_and_validate(base.clone()).unwrap();
         assert_eq!(metadata.version, KnownMetadataVersion::V1_1);
+
+        // MSHV systemd-boot backed type should validate with a single standalone UKI.
+        let mut mshv_valid = base.clone();
+        mshv_valid["bootloader"]["type"] = json!("efitreeloader-mshv-systemd-boot");
+        parse_and_validate(mshv_valid.clone()).unwrap();
+
+        // MSHV without systemd-boot entries is invalid.
+        let mut mshv_missing_entries = mshv_valid.clone();
+        if let Some(obj) = mshv_missing_entries["bootloader"].as_object_mut() {
+            obj.remove("systemdBoot");
+        }
+        assert_validate_err_kind(
+            mshv_missing_entries,
+            CosiMetadataErrorKind::V1_1SystemdBootMissingEntries,
+        );
+
+        // MSHV with empty entries is invalid.
+        let mut mshv_empty_entries = mshv_valid.clone();
+        mshv_empty_entries["bootloader"]["systemdBoot"]["entries"] = json!([]);
+        assert_validate_err_kind(
+            mshv_empty_entries,
+            CosiMetadataErrorKind::V1_1SystemdBootEmptyEntries,
+        );
+
+        // MSHV with a first entry that is not uki-standalone only warns.
+        let mut mshv_first_not_uki = mshv_valid.clone();
+        mshv_first_not_uki["bootloader"]["systemdBoot"]["entries"][0]["type"] = json!("config");
+        parse_and_validate(mshv_first_not_uki).unwrap();
+
+        // MSHV with more than one entry only warns.
+        let mut mshv_multiple_entries = mshv_valid.clone();
+        mshv_multiple_entries["bootloader"]["systemdBoot"]["entries"] = json!([
+            {
+                "type": "uki-standalone",
+                "kernel": "vmlinuz",
+                "path": "EFI/Linux/uki.efi",
+                "cmdline": "quiet"
+            },
+            {
+                "type": "config",
+                "kernel": "vmlinuz2",
+                "path": "EFI/Linux/other.efi",
+                "cmdline": "debug"
+            }
+        ]);
+        parse_and_validate(mshv_multiple_entries).unwrap();
 
         // v1.0 does not require bootloader metadata.
         let mut v1_0 = base.clone();
@@ -466,6 +522,94 @@ mod tests {
             missing_arch,
             CosiMetadataErrorKind::V1_1OsPackageMissingArch("bash".to_string()),
         );
+    }
+
+    #[test]
+    fn test_mshv_warning_capture_parent() {
+        let test_binary = std::env::current_exe().unwrap();
+        let child_name = "osimage::cosi::validation::tests::test_mshv_warning_child";
+
+        let output = Command::new(test_binary)
+            .args(["--exact", child_name, "--nocapture"])
+            .output()
+            .unwrap();
+
+        assert!(
+            output.status.success(),
+            "warning child failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        let captured_output = format!("{stdout}{stderr}");
+        assert!(
+            captured_output.contains(
+                "First entry of bootloader type 'systemd-boot' is not of type 'uki-standalone'"
+            ),
+            "missing non-standalone warning in child output: {captured_output}"
+        );
+        assert!(
+            captured_output.contains(
+                "Bootloader type 'systemd-boot' has more than one entry, only the first entry will be used"
+            ),
+            "missing multiple-entry warning in child output: {captured_output}"
+        );
+    }
+
+    #[test]
+    fn test_mshv_warning_child() {
+        env_logger::builder()
+            .is_test(true)
+            .filter_level(log::LevelFilter::Warn)
+            .try_init()
+            .ok();
+
+        let base = json!({
+            "version": "1.1",
+            "osArch": "amd64",
+            "osRelease": "ID=azurelinux\nVERSION_ID=3.0\n",
+            "images": [],
+            "osPackages": [
+                {
+                    "name": "bash",
+                    "version": "1.0.0",
+                    "release": "1",
+                    "arch": "noarch"
+                }
+            ],
+            "bootloader": {
+                "type": "efitreeloader-mshv-systemd-boot",
+                "systemdBoot": {
+                    "entries": [
+                        {
+                            "type": "config",
+                            "kernel": "vmlinuz",
+                            "path": "EFI/Linux/uki.efi",
+                            "cmdline": "quiet"
+                        }
+                    ]
+                }
+            }
+        });
+
+        parse_and_validate(base.clone()).unwrap();
+
+        let mut multiple_entries = base;
+        multiple_entries["bootloader"]["systemdBoot"]["entries"] = json!([
+            {
+                "type": "uki-standalone",
+                "kernel": "vmlinuz",
+                "path": "EFI/Linux/uki.efi",
+                "cmdline": "quiet"
+            },
+            {
+                "type": "config",
+                "kernel": "vmlinuz2",
+                "path": "EFI/Linux/other.efi",
+                "cmdline": "debug"
+            }
+        ]);
+        parse_and_validate(multiple_entries).unwrap();
     }
 
     #[test]
