@@ -2867,7 +2867,12 @@ mod tests {
         let output = Path::new("out/disk.img");
 
         assert_eq!(
-            convert_output_path(Path::new("/images/disk.vhdx"), cwd, OutputFormat::BaremetalImage, Some(output)),
+            convert_output_path(
+                Path::new("/images/disk.vhdx"),
+                cwd,
+                OutputFormat::BaremetalImage,
+                Some(output)
+            ),
             PathBuf::from("/workspace/out/disk.img")
         );
     }

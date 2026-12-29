@@ -850,11 +850,15 @@ mod tests {
 
             let args = build_ic_args(&cell, &context).unwrap();
 
+            assert!(
+                args.windows(2)
+                    .any(|pair| { pair == [FLAG_OUTPUT_IMAGE_FORMAT, "baremetal-image"] })
+            );
             assert!(args.windows(2).any(|pair| {
-                pair == [FLAG_OUTPUT_IMAGE_FORMAT, "baremetal-image"]
-            }));
-            assert!(args.windows(2).any(|pair| {
-                pair == [FLAG_OUTPUT_IMAGE_FILE, "/host/out/sample_amd64_baremetal-image.cosi"]
+                pair == [
+                    FLAG_OUTPUT_IMAGE_FILE,
+                    "/host/out/sample_amd64_baremetal-image.cosi",
+                ]
             }));
         }
     }
