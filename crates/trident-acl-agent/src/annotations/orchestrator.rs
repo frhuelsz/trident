@@ -16,6 +16,7 @@ use futures::StreamExt;
 use k8s_openapi::api::core::v1::Node;
 use log::{debug, error, info, warn};
 use semver::Version;
+use serde::Deserialize;
 use tokio::{pin, select, task, time};
 use tokio_util::sync::CancellationToken;
 use url::Url;
@@ -1788,6 +1789,14 @@ struct InvalidRequest {
     reason: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RecoveredUpdateIdentity {
+    node_update_id: Uuid,
+    operation_id: Uuid,
+    operation: RequestedOperation,
+}
+
 #[derive(Debug, Clone, Default)]
 struct Snapshot {
     request: Option<UpdateRequest>,
@@ -1800,10 +1809,10 @@ impl Snapshot {
     fn from_node(node: &Node, keys: &AnnotationKeys) -> Self {
         let annotations = node.metadata.annotations.as_ref();
         let raw_request = annotations.and_then(|a| a.get(&keys.request));
-        let (request, invalid_request) =
-            match raw_request.map(|v| serde_json::from_str::<UpdateRequest>(v)) {
-                None => (None, None),
-                Some(Ok(candidate)) => match candidate.clone().validate() {
+        let (request, invalid_request) = match raw_request {
+            None => (None, None),
+            Some(v) => match serde_json::from_str::<UpdateRequest>(v) {
+                Ok(candidate) => match candidate.clone().validate() {
                     Ok(valid) => (Some(valid), None),
                     Err(reason) => (
                         None,
@@ -1815,18 +1824,33 @@ impl Snapshot {
                         }),
                     ),
                 },
-                Some(Err(err)) => {
-                    // Cannot attribute a status to an operationId we couldn't
-                    // even parse out of the annotation - log loudly instead so
-                    // this doesn't fail silently, but there's no request to
-                    // surface an InvalidRequest status against.
-                    warn!(
-                        "ignoring malformed {} annotation (JSON parse failed): {err}",
-                        keys.request
-                    );
-                    (None, None)
-                }
-            };
+                Err(err) => match serde_json::from_str::<RecoveredUpdateIdentity>(v) {
+                    Ok(identity) => (
+                        None,
+                        Some(InvalidRequest {
+                            node_update_id: identity.node_update_id,
+                            operation_id: identity.operation_id.to_string(),
+                            operation: identity.operation.into(),
+                            reason: err.to_string(),
+                        }),
+                    ),
+                    Err(identity_err) => {
+                        if serde_json::from_str::<serde_json::Value>(v).is_err() {
+                            warn!(
+                                "ignoring malformed {} annotation (JSON parse failed): {err}",
+                                keys.request
+                            );
+                        } else {
+                            warn!(
+                                "ignoring malformed {} annotation (identity recovery failed): {identity_err}",
+                                keys.request
+                            );
+                        }
+                        (None, None)
+                    }
+                },
+            },
+        };
         let operation_status = annotations
             .and_then(|a| a.get(&keys.status))
             .and_then(|v| serde_json::from_str::<UpdateStatus>(v).ok());
@@ -2330,6 +2354,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use chrono::Utc;
+    use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
     use uuid::Uuid;
 
     const MOCK_RPC_TIMEOUT: Duration = Duration::from_secs(5);
@@ -2340,6 +2365,128 @@ mod tests {
             trident::mock::{connect_mock_client, MockTridentdConfig, Outcome},
         },
     };
+
+    fn snapshot_for_request(raw_request: &str) -> Snapshot {
+        let keys = AnnotationKeys::default();
+        let mut annotations = BTreeMap::new();
+        annotations.insert(keys.request.clone(), raw_request.to_string());
+        let node = Node {
+            metadata: ObjectMeta {
+                annotations: Some(annotations),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        Snapshot::from_node(&node, &keys)
+    }
+
+    #[test]
+    fn malformed_request_with_unique_identity_produces_invalid_request() {
+        let node_id = Uuid::new_v4();
+        let operation_id = Uuid::new_v4();
+        let snapshot = snapshot_for_request(&format!(
+            r#"{{"nodeUpdateId":"{node_id}","operationId":"{operation_id}","operation":"stage","unknownProperty":true}}"#
+        ));
+
+        assert!(snapshot.request.is_none());
+        let invalid = snapshot.invalid_request.unwrap();
+        assert_eq!(invalid.node_update_id, node_id);
+        assert_eq!(invalid.operation_id, operation_id.to_string());
+        assert_eq!(invalid.operation, Operation::Stage);
+
+        let now = Utc::now();
+        let status = UpdateStatus {
+            schema_version: SCHEMA_VERSION.to_string(),
+            node_update_id: invalid.node_update_id,
+            operation_id: invalid.operation_id,
+            operation: invalid.operation,
+            code: StatusCode::InvalidRequest,
+            message: invalid.reason,
+            trident_error: None,
+            from_version: None,
+            to_version: None,
+            trident_version: None,
+            started_utc: now,
+            last_updated_utc: now,
+            finished_utc: Some(now),
+        };
+        let serialized = serde_json::to_value(status).unwrap();
+        let round_tripped: UpdateStatus = serde_json::from_value(serialized.clone()).unwrap();
+        assert_eq!(round_tripped.code, StatusCode::InvalidRequest);
+        assert_eq!(serialized["code"], "InvalidRequest");
+        assert_eq!(serialized["nodeUpdateId"], node_id.to_string());
+        assert_eq!(serialized["operationId"], operation_id.to_string());
+        assert_eq!(serialized["operation"], "stage");
+    }
+
+    #[test]
+    fn malformed_request_rejects_unusable_or_duplicate_identity() {
+        let node_id = Uuid::new_v4();
+        let operation_id = Uuid::new_v4();
+        let unusable = [
+            format!(r#"{{"nodeUpdateId":"not-a-uuid","operationId":"{operation_id}","operation":"stage"}}"#),
+            format!(r#"{{"nodeUpdateId":"{node_id}","operationId":"not-a-uuid","operation":"stage"}}"#),
+            format!(r#"{{"nodeUpdateId":"{node_id}","operationId":"{operation_id}","operation":"commit"}}"#),
+            format!(r#"{{"operationId":"{operation_id}","operation":"stage"}}"#),
+            format!(r#"{{"nodeUpdateId":"{node_id}","operation":"stage"}}"#),
+            format!(r#"{{"nodeUpdateId":"{node_id}","operationId":"{operation_id}"}}"#),
+            r#"{"nodeUpdateId":"00000000-0000-0000-0000-000000000001","operationId":"00000000-0000-0000-0000-000000000002"}"#.to_string(),
+            format!(r#"{{"nodeUpdateId":"{node_id}","nodeUpdateId":"{node_id}","operationId":"{operation_id}","operation":"stage"}}"#),
+            format!(r#"{{"nodeUpdateId":"{node_id}","operationId":"{operation_id}","operationId":"{operation_id}","operation":"stage"}}"#),
+            format!(r#"{{"nodeUpdateId":"{node_id}","operationId":"{operation_id}","operation":"stage","operation":"stage"}}"#),
+        ];
+
+        for raw in unusable {
+            let snapshot = snapshot_for_request(&raw);
+            assert!(snapshot.request.is_none(), "raw: {raw}");
+            assert!(snapshot.invalid_request.is_none(), "raw: {raw}");
+        }
+    }
+
+    #[test]
+    fn syntactically_invalid_json_has_no_request_or_status() {
+        let snapshot = snapshot_for_request("{not json");
+        assert!(snapshot.request.is_none());
+        assert!(snapshot.invalid_request.is_none());
+    }
+
+    #[test]
+    fn valid_request_retains_previous_behavior() {
+        let node_id = Uuid::new_v4();
+        let operation_id = Uuid::new_v4();
+        let raw = format!(
+            r#"{{"schemaVersion":"1.0","nodeUpdateId":"{node_id}","operationId":"{operation_id}","operation":"rollback","track":"stable"}}"#
+        );
+        let snapshot = snapshot_for_request(&raw);
+
+        let request = snapshot.request.unwrap();
+        assert_eq!(request.node_update_id, node_id);
+        assert_eq!(request.operation_id, operation_id.to_string());
+        assert_eq!(request.operation, RequestedOperation::Rollback);
+        assert!(snapshot.invalid_request.is_none());
+    }
+
+    #[test]
+    fn typed_semantic_validation_failures_remain_invalid_requests() {
+        let node_id = Uuid::new_v4();
+        let operation_id = Uuid::new_v4();
+        let missing_track = format!(
+            r#"{{"schemaVersion":"1.0","nodeUpdateId":"{node_id}","operationId":"{operation_id}","operation":"stage","targetVersion":"2.0.0","server":"https://example.com/v1/update","appId":"app-1"}}"#
+        );
+        let snapshot = snapshot_for_request(&missing_track);
+        let invalid = snapshot.invalid_request.unwrap();
+        assert_eq!(invalid.node_update_id, node_id);
+        assert_eq!(invalid.operation_id, operation_id.to_string());
+        assert!(invalid.reason.contains("track is required"));
+
+        let malformed_operation_id = format!(
+            r#"{{"schemaVersion":"1.0","nodeUpdateId":"{node_id}","operationId":"not-a-uuid","operation":"rollback"}}"#
+        );
+        let snapshot = snapshot_for_request(&malformed_operation_id);
+        let invalid = snapshot.invalid_request.unwrap();
+        assert_eq!(invalid.operation_id, "not-a-uuid");
+        assert!(invalid.reason.contains("operationId must be a UUID"));
+    }
 
     async fn cookie_orchestrator(
         dir: &std::path::Path,
