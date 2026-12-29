@@ -31,6 +31,14 @@ Within Rust, `make test` also stops at the first failing command. If the workspa
 run the unreached client check separately:
 `cargo test --locked -p trident-client --all-features --no-fail-fast`.
 
+Tailor is a self-contained Cargo workspace at `tools/tailor`, excluded from the root workspace.
+Run its package-scoped tests against that workspace (for example,
+`cd tools/tailor && cargo +1.98.1 test --locked -p tailor-core <filter>`), not as a root
+workspace package. Cargo may inherit ancestor `.cargo` configuration for in-tree invocations; if
+that interferes with dependency resolution, use `scripts/cloud-agent/validate.sh tailor` or an
+equivalent scratch copy of `tools/tailor`. The validation script's Tailor group copies the
+workspace to a scratch directory and runs format, clippy and the full workspace tests.
+
 Baseline observations to recheck, not assumed current failures:
 - Storage tests in `crates/trident/src/subsystems/storage/mod.rs` use a fixture disk path
   that may not exist on a runner. Missing it caused two tests to fail at base `8f3b28e`;
