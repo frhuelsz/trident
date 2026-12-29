@@ -19,7 +19,7 @@ use url::Url;
 
 use crate::core::{
     error::AgentError,
-    nebraska::{Client, MachineId, NebraskaError},
+    nebraska::{Client, MachineId},
     version::FALLBACK_ALWAYS_VERSION,
 };
 
@@ -58,13 +58,11 @@ fn build_machine_id(source: IdSource) -> Result<MachineId, AgentError> {
 }
 
 /// Checks that the Omaha/Nebraska server at `url` is reachable and speaking
-/// the Omaha protocol, without treating any app-level result (including a
-/// non-OK app/update-check status) as a failure. Unlike
-/// [`Client::check_for_update`], this only fails on network/transport
-/// problems or a response that isn't well-formed Omaha XML -- it's meant for
-/// a pure "can we talk to this server at all" check (e.g.
-/// `--validate-connection nebraska`), not for deciding whether an update is
-/// available.
+/// the Omaha protocol by sending a childless app request. A well-formed
+/// response with exactly one app matching `app_id` counts as reachable,
+/// regardless of its app-level status. Unlike [`Client::check_for_update`],
+/// this does not send an update check, ping, or event, and it is not meant to
+/// decide whether an update is available.
 pub fn check_nebraska_reachable(
     url: &Url,
     app_id: &str,
@@ -73,17 +71,12 @@ pub fn check_nebraska_reachable(
 ) -> Result<(), AgentError> {
     let machine_id = build_machine_id(machine_id_source)?;
     let client = Client::new(url.clone(), app_id, track, machine_id);
-    match client.check_for_update(
-        &Version::parse(FALLBACK_ALWAYS_VERSION)
-            .expect("invariant: FALLBACK_ALWAYS_VERSION is valid semver"),
-    ) {
-        Ok(_) => Ok(()),
-        // A well-formed response reporting a non-OK app/update-check status
-        // still proves the server is reachable and speaking Omaha; only a
-        // transport/parse-level failure means it is not.
-        Err(NebraskaError::ServerError(_)) => Ok(()),
-        Err(err) => Err(AgentError::Nebraska(err.to_string())),
-    }
+    client
+        .check_connection(
+            &Version::parse(FALLBACK_ALWAYS_VERSION)
+                .expect("invariant: FALLBACK_ALWAYS_VERSION is valid semver"),
+        )
+        .map_err(|err| AgentError::Nebraska(err.to_string()))
 }
 
 #[cfg(test)]
@@ -91,29 +84,25 @@ mod tests {
     use super::*;
 
     use indoc::indoc;
-    use mockito::Server;
+    use mockito::{Matcher, Server};
     use url::Url;
 
     #[test]
-    fn test_check_nebraska_reachable_succeeds_on_error_app_status() {
-        // check_nebraska_reachable() is meant to be a pure "can we reach this
-        // server and does it speak Omaha" check, unlike check_for_update()
-        // which also validates app-level semantics. A well-formed response
-        // with a non-OK app status should still count as "reachable" here,
-        // even though check_for_update() would reject the same response as a
-        // NebraskaError::ServerError.
+    fn test_check_nebraska_reachable_sends_bare_app_and_accepts_error_status() {
         let mut server = Server::new();
+        let expected_machine_id = IdSource::MachineIdHashed.produce_id().unwrap();
 
         let omaha_mock = server
             .mock("POST", "/")
+            .match_body(Matcher::Regex(format!(
+                r#"(?s).*<app appid="test" version="0\.0\.0" track="track" machineid="{expected_machine_id}"/>.*"#
+            )))
             .with_status(200)
             .with_body(indoc! {r#"
                 <?xml version="1.0" encoding="UTF-8"?>
                 <response protocol="3.0" server="mock">
                     <daystart elapsed_seconds="0"/>
-                    <app appid="test" status="error-unknownApplication">
-                        <updatecheck status="error-internal"></updatecheck>
-                    </app>
+                    <app appid="test" status="error-unknownApplication"/>
                 </response>"#})
             .expect(1)
             .create();
@@ -126,6 +115,73 @@ mod tests {
         )
         .unwrap();
 
+        omaha_mock.assert();
+    }
+
+    #[test]
+    fn test_check_nebraska_reachable_succeeds_on_ok_app_status() {
+        let mut server = Server::new();
+        let omaha_mock = server
+            .mock("POST", "/")
+            .with_status(200)
+            .with_body(
+                r#"<response protocol="3.0" server="mock"><app appid="test" status="ok"/></response>"#,
+            )
+            .expect(1)
+            .create();
+
+        check_nebraska_reachable(
+            &Url::parse(&server.url()).unwrap(),
+            "test",
+            "track",
+            IdSource::MachineIdHashed,
+        )
+        .unwrap();
+
+        omaha_mock.assert();
+    }
+
+    #[test]
+    fn test_check_nebraska_reachable_fails_on_unexpected_response() {
+        for body in [
+            "<response protocol=\"3.0\" server=\"mock\"/>",
+            r#"<response protocol="3.0" server="mock"><app appid="other" status="ok"/></response>"#,
+            r#"<response protocol="3.0" server="mock"><app appid="test" status="ok"/><app appid="test" status="ok"/></response>"#,
+            "<response",
+        ] {
+            let mut server = Server::new();
+            let omaha_mock = server
+                .mock("POST", "/")
+                .with_status(200)
+                .with_body(body)
+                .expect(1)
+                .create();
+
+            let err = check_nebraska_reachable(
+                &Url::parse(&server.url()).unwrap(),
+                "test",
+                "track",
+                IdSource::MachineIdHashed,
+            )
+            .unwrap_err();
+            assert!(matches!(err, AgentError::Nebraska(_)), "got {err:?}");
+            omaha_mock.assert();
+        }
+    }
+
+    #[test]
+    fn test_check_nebraska_reachable_fails_on_http_error() {
+        let mut server = Server::new();
+        let omaha_mock = server.mock("POST", "/").with_status(500).expect(1).create();
+
+        let err = check_nebraska_reachable(
+            &Url::parse(&server.url()).unwrap(),
+            "test",
+            "track",
+            IdSource::MachineIdHashed,
+        )
+        .unwrap_err();
+        assert!(matches!(err, AgentError::Nebraska(_)), "got {err:?}");
         omaha_mock.assert();
     }
 

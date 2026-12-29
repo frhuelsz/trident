@@ -419,6 +419,20 @@ impl<T: Transport> Client<T> {
         self.interpret_check(response)
     }
 
+    /// Checks that Nebraska responds with a well-formed response for this app,
+    /// without sending an update check, ping, or event.
+    ///
+    /// App-level status is deliberately ignored: a matching app in a valid
+    /// Omaha response proves reachability even when the server reports an
+    /// application error. The request keeps the supplied current version as
+    /// the app's identity attribute, but leaves all child elements absent so it
+    /// cannot register an instance or grant an update on Nebraska.
+    pub(crate) fn check_connection(&self, current_version: &Version) -> Result<(), NebraskaError> {
+        let response = self.send(self.app(current_version))?;
+        self.app_response(&response)?;
+        Ok(())
+    }
+
     /// Reports a [`ProgressEvent`] for an in-flight update.
     ///
     /// Only valid after a successful [`check_for_update`](Client::check_for_update)
