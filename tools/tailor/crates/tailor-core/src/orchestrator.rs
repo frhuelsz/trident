@@ -758,6 +758,7 @@ pub fn select_node_cells(
 ) -> Result<Vec<Cell>, CoreError> {
     let mut chosen = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
+    let has_required_cells = required.is_some_and(|slugs| !slugs.is_empty());
     if apply_selector {
         match cells_selected(target, selector) {
             Ok(selected) => {
@@ -766,11 +767,11 @@ pub fn select_node_cells(
                     chosen.push(cell);
                 }
             }
-            // This target was explicitly named too, but its prerequisite role must not require
-            // the consumer's cell/axis selector to match it. Other explicitly requested targets
-            // still validate the selector, so unrelated typos are not hidden.
+            // This target was explicitly named too, but its dependency role must not require the
+            // consumer's cell/axis selector to match it. Other explicitly requested targets still
+            // validate the selector, so unrelated typos are not hidden.
             Err(CoreError::NoCellsSelected { .. } | CoreError::UnknownSelectorAxis { .. })
-                if all_enabled => {}
+                if all_enabled || has_required_cells => {}
             Err(error) => return Err(error),
         }
     }

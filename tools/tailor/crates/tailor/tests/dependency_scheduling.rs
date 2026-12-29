@@ -411,6 +411,108 @@ fn image_base_pairing_schedules_required_skipped_producer_before_consumer() {
 }
 
 #[test]
+fn explicitly_requested_base_producer_unions_its_required_paired_cell() {
+    let output = tailor()
+        .args([
+            "build",
+            "--dry-run",
+            "base-consumer",
+            "base-producer",
+            "-s",
+            "channel=stable",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let slugs = scheduled_slugs(&stdout);
+    assert_eq!(
+        slugs,
+        [
+            "foundation_stable_amd64_cosi",
+            "foundation_edge_amd64_cosi",
+            "prepare_stable_amd64_cosi",
+            "base-producer_spicy_amd64_cosi",
+            "base-consumer_stable_amd64_cosi"
+        ],
+        "{stdout}"
+    );
+    assert_eq!(
+        slugs
+            .iter()
+            .filter(|slug| **slug == "base-producer_spicy_amd64_cosi")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn explicitly_requested_input_producer_unions_its_required_paired_cell() {
+    let output = tailor()
+        .args([
+            "build",
+            "--dry-run",
+            "input-consumer",
+            "paired",
+            "--cell",
+            "input-consumer_stable_amd64_cosi",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let slugs = scheduled_slugs(&stdout);
+    assert_eq!(
+        slugs,
+        [
+            "foundation_stable_amd64_cosi",
+            "foundation_edge_amd64_cosi",
+            "prepare_stable_amd64_cosi",
+            "paired_stable_amd64_cosi",
+            "input-consumer_stable_amd64_cosi"
+        ],
+        "{stdout}"
+    );
+    assert_eq!(
+        slugs
+            .iter()
+            .filter(|slug| **slug == "paired_stable_amd64_cosi")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn paired_required_selection_does_not_hide_unrelated_target_selector_error() {
+    let output = tailor()
+        .args([
+            "build",
+            "--dry-run",
+            "base-consumer",
+            "base-producer",
+            "skip-order-only",
+            "--cell",
+            "base-consumer_stable_amd64_cosi",
+        ])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("no cells match the selection for image `skip-order-only`"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn only_scheduled_targets_contribute_signing_reports_and_signed_passes() {
     let output = tailor()
         .args(["build", "--dry-run", "consumer", "-s", "channel=stable"])
