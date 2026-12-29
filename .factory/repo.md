@@ -41,7 +41,21 @@ Within Rust, `make test` also stops at the first failing command. If the workspa
 run the unreached client check separately:
 `cargo test --locked -p trident-client --all-features --no-fail-fast`.
 
+`scripts/cloud-agent/setup.sh` calls `make install-protoc`, but that target is absent in this
+checkout. On Ubuntu, the Rust baseline passed after installing `protobuf-compiler` and
+`libprotobuf-dev`; the latter supplies standard protobuf definitions needed by the build. Go
+validation also needs the generators pinned in the setup script. The failed setup script stops
+before its remaining toolchain and cache setup, so prepare those separately and record what was
+actually installed.
+
 Baseline observations to recheck, not assumed current failures:
+- At base `3a48ad8`, Go 1.25.14 reported that `logrus.Errorf` does not support `%w` in
+  `tools/storm/servicing/tests/update.go`; it failed identically on the change. Compare the
+  actual diagnostic and toolchain against the new baseline.
+- At the same base, `tools/tailor/` was absent, so `validate.sh tailor` could not run. Check
+  for the workspace before planning Tailor commands. If it is absent, record the group as
+  unavailable and seek the workspace or guidance for the full-validation gate; do not treat it
+  as passed or silently skip it.
 - Storage tests in `crates/trident/src/subsystems/storage/mod.rs` use a fixture disk path
   that may not exist on a runner. Missing it caused two tests to fail at base `8f3b28e`;
   compare the actual error and environment before classifying a failure.
@@ -51,7 +65,11 @@ Baseline observations to recheck, not assumed current failures:
   failure, not an environment limitation; recheck it on each baseline.
 Do not skip these tests; compare baseline and change results.
 
-Tailor (`tools/tailor/`) is a separate Cargo workspace with its own pinned toolchain
+`crates/trident-acl-agent/src/cli.rs` uses CRLF line endings; `git diff --check` reported the
+added CRLF lines as trailing whitespace in this checkout. Inspect the bytes and compare with the
+base before attributing such a report to line endings; do not ignore actual trailing whitespace.
+
+When present, Tailor (`tools/tailor/`) is a separate Cargo workspace with its own pinned toolchain
 (`tools/tailor/rust-toolchain.toml`); root-workspace Cargo commands and `make check` do not cover
 it. A coder or reviewer changing Tailor runs the Tailor lint row above, not only its tests:
 `validate.sh tailor` fails on any fmt or clippy finding. Its CLI integration tests live in
