@@ -113,6 +113,27 @@ impl OsRelease {
         confext_level: None,
     };
 
+    /// Ensure that the host OsRelease aligns to a COSI file.
+    pub fn ensure_matching_distro(host: &OsRelease, cosi: &OsRelease) -> Result<(), Error> {
+        if host.id != cosi.id {
+            return Err(Error::msg(format!(
+                "ID mismatch: host='{}', COSI='{}'",
+                host.id.as_deref().unwrap_or("(blank)"),
+                cosi.id.as_deref().unwrap_or("(blank)")
+            )));
+        }
+
+        if host.variant_id != cosi.variant_id {
+            return Err(Error::msg(format!(
+                "VARIANT_ID mismatch: host='{}', COSI='{}'",
+                host.variant_id.as_deref().unwrap_or("(blank)"),
+                cosi.variant_id.as_deref().unwrap_or("(blank)")
+            )));
+        }
+
+        Ok(())
+    }
+
     /// Reads the contents of /etc/os-release and parses it into an OsRelease struct.
     pub fn read() -> Result<Self, Error> {
         Ok(Self::parse(
@@ -339,6 +360,172 @@ pub enum AzureLinuxRelease {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn os_release(id: Option<&str>, variant_id: Option<&str>) -> OsRelease {
+        OsRelease {
+            id: id.map(str::to_string),
+            variant_id: variant_id.map(str::to_string),
+            ..OsRelease::default()
+        }
+    }
+
+    #[test]
+    fn test_ensure_matching_distro() {
+        let acl = os_release(Some("azurelinux"), Some("azurecontainerlinux"));
+        assert!(OsRelease::ensure_matching_distro(&acl, &acl).is_ok());
+
+        let plain = os_release(Some("azurelinux"), None);
+        assert!(OsRelease::ensure_matching_distro(&plain, &plain).is_ok());
+
+        let both_blank = os_release(None, None);
+        assert!(OsRelease::ensure_matching_distro(&both_blank, &both_blank).is_ok());
+
+        let id_mismatch = OsRelease::ensure_matching_distro(
+            &acl,
+            &os_release(Some("notmatching"), Some("azurecontainerlinux")),
+        )
+        .unwrap_err();
+        assert_eq!(
+            id_mismatch.to_string(),
+            "ID mismatch: host='azurelinux', COSI='notmatching'"
+        );
+
+        let variant_mismatch = OsRelease::ensure_matching_distro(
+            &acl,
+            &os_release(Some("azurelinux"), Some("notmatching")),
+        )
+        .unwrap_err();
+        assert_eq!(
+            variant_mismatch.to_string(),
+            "VARIANT_ID mismatch: host='azurecontainerlinux', COSI='notmatching'"
+        );
+
+        let blank_variant_mismatch =
+            OsRelease::ensure_matching_distro(&acl, &os_release(Some("azurelinux"), None))
+                .unwrap_err();
+        assert_eq!(
+            blank_variant_mismatch.to_string(),
+            "VARIANT_ID mismatch: host='azurecontainerlinux', COSI='(blank)'"
+        );
+
+        let reverse_blank_variant_mismatch =
+            OsRelease::ensure_matching_distro(&plain, &acl).unwrap_err();
+        assert_eq!(
+            reverse_blank_variant_mismatch.to_string(),
+            "VARIANT_ID mismatch: host='(blank)', COSI='azurecontainerlinux'"
+        );
+    }
+
+    #[test]
+    fn test_ensure_matching_distro_ignores_other_fields() {
+        let host = OsRelease {
+            name: Some("Azure Linux 2".to_string()),
+            id: Some("azurelinux".to_string()),
+            variant_id: Some("azurecontainerlinux".to_string()),
+            version_id: Some("2.0".to_string()),
+            ..OsRelease::default()
+        };
+        let cosi = OsRelease {
+            name: Some("Azure Linux 3".to_string()),
+            id: Some("azurelinux".to_string()),
+            variant_id: Some("azurecontainerlinux".to_string()),
+            version_id: Some("3.0".to_string()),
+            ..OsRelease::default()
+        };
+
+        assert!(OsRelease::ensure_matching_distro(&host, &cosi).is_ok());
+    }
+
+    #[test]
+    fn test_ensure_matching_distro_is_case_sensitive() {
+        let host = os_release(Some("azurelinux"), Some("azurecontainerlinux"));
+
+        let id_case_mismatch = OsRelease::ensure_matching_distro(
+            &host,
+            &os_release(Some("AzureLinux"), Some("azurecontainerlinux")),
+        )
+        .unwrap_err();
+        assert_eq!(
+            id_case_mismatch.to_string(),
+            "ID mismatch: host='azurelinux', COSI='AzureLinux'"
+        );
+
+        let variant_case_mismatch = OsRelease::ensure_matching_distro(
+            &host,
+            &os_release(Some("azurelinux"), Some("AzureContainerLinux")),
+        )
+        .unwrap_err();
+        assert_eq!(
+            variant_case_mismatch.to_string(),
+            "VARIANT_ID mismatch: host='azurecontainerlinux', COSI='AzureContainerLinux'"
+        );
+    }
+
+    #[test]
+    fn test_ensure_matching_distro_checks_id_before_variant() {
+        let host = os_release(Some("azurelinux"), Some("azurecontainerlinux"));
+        let cosi = os_release(Some("notmatching"), Some("notmatching"));
+
+        let mismatch = OsRelease::ensure_matching_distro(&host, &cosi).unwrap_err();
+        assert_eq!(
+            mismatch.to_string(),
+            "ID mismatch: host='azurelinux', COSI='notmatching'"
+        );
+    }
+
+    #[test]
+    fn test_ensure_matching_distro_missing_id_is_a_mismatch() {
+        let variant = Some("azurecontainerlinux");
+        let host_missing = os_release(None, variant);
+        let cosi_present = os_release(Some("azurelinux"), variant);
+
+        let host_missing_mismatch =
+            OsRelease::ensure_matching_distro(&host_missing, &cosi_present).unwrap_err();
+        assert_eq!(
+            host_missing_mismatch.to_string(),
+            "ID mismatch: host='(blank)', COSI='azurelinux'"
+        );
+
+        let host_present = os_release(Some("azurelinux"), variant);
+        let cosi_missing = os_release(None, variant);
+
+        let cosi_missing_mismatch =
+            OsRelease::ensure_matching_distro(&host_present, &cosi_missing).unwrap_err();
+        assert_eq!(
+            cosi_missing_mismatch.to_string(),
+            "ID mismatch: host='azurelinux', COSI='(blank)'"
+        );
+    }
+
+    #[test]
+    fn test_ensure_matching_distro_empty_and_missing_options_are_distinct() {
+        let host_empty_id = os_release(Some(""), Some("azurecontainerlinux"));
+        let cosi_missing_id = os_release(None, Some("azurecontainerlinux"));
+        let id_mismatch =
+            OsRelease::ensure_matching_distro(&host_empty_id, &cosi_missing_id).unwrap_err();
+        assert_eq!(
+            id_mismatch.to_string(),
+            "ID mismatch: host='', COSI='(blank)'"
+        );
+
+        let cosi_empty_id = os_release(Some(""), Some("azurecontainerlinux"));
+        assert!(OsRelease::ensure_matching_distro(&host_empty_id, &cosi_empty_id).is_ok());
+
+        let host_empty_variant = os_release(Some("azurelinux"), Some(""));
+        let cosi_missing_variant = os_release(Some("azurelinux"), None);
+        let variant_mismatch =
+            OsRelease::ensure_matching_distro(&host_empty_variant, &cosi_missing_variant)
+                .unwrap_err();
+        assert_eq!(
+            variant_mismatch.to_string(),
+            "VARIANT_ID mismatch: host='', COSI='(blank)'"
+        );
+
+        let cosi_empty_variant = os_release(Some("azurelinux"), Some(""));
+        assert!(
+            OsRelease::ensure_matching_distro(&host_empty_variant, &cosi_empty_variant).is_ok()
+        );
+    }
 
     #[test]
     fn test_parse_azl2() {
