@@ -1456,12 +1456,11 @@ async fn convert(args: &ConvertArgs, engine: &EngineOverride) -> Result<(), AppE
 /// directory/`pxe` forms, so every convert format has a real extension.
 fn format_extension(format: OutputFormat) -> &'static str {
     match format {
-        OutputFormat::Cosi => "cosi",
+        OutputFormat::Cosi | OutputFormat::BaremetalImage => "cosi",
         OutputFormat::Vhd | OutputFormat::VhdFixed => "vhd",
         OutputFormat::Vhdx => "vhdx",
         OutputFormat::Qcow2 => "qcow2",
         OutputFormat::Raw => "raw",
-        OutputFormat::BaremetalImage => "cosi",
         OutputFormat::Iso => "iso",
         OutputFormat::PxeTar => "tar.gz",
         OutputFormat::PxeDir => "",
@@ -1474,22 +1473,21 @@ fn resolve_convert_output(
     format: OutputFormat,
     explicit_output: Option<&Path>,
 ) -> PathBuf {
-    match explicit_output {
-        Some(path) => tailor_config::absolutize(path, cwd),
-        None => {
-            let input_parent = input
-                .parent()
-                .map_or_else(|| cwd.to_path_buf(), Path::to_path_buf);
-            let default_name = format!(
-                "{}.{}",
-                input
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("converted"),
-                format_extension(format)
-            );
-            input_parent.join(default_name)
-        }
+    if let Some(path) = explicit_output {
+        tailor_config::absolutize(path, cwd)
+    } else {
+        let input_parent = input
+            .parent()
+            .map_or_else(|| cwd.to_path_buf(), Path::to_path_buf);
+        let default_name = format!(
+            "{}.{}",
+            input
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("converted"),
+            format_extension(format)
+        );
+        input_parent.join(default_name)
     }
 }
 
