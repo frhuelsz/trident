@@ -42,9 +42,34 @@ pub enum ConnectionTarget {
     /// socket. Connecting is sufficient - no RPC call is needed, since the
     /// connection itself fails immediately if nothing is listening.
     Tridentd,
-    /// Validates reachability of the Nebraska/Omaha server by issuing a real
-    /// update-check query. Any well-formed Omaha response (including "no
-    /// update available") counts as success - only a network/transport
-    /// failure is treated as unreachable.
+    /// Validates Nebraska/Omaha reachability with one POST containing a
+    /// childless app (no updatecheck, ping, or event). A well-formed response
+    /// with exactly one matching app counts as success regardless of its status.
     Nebraska,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use clap::error::ErrorKind;
+
+    #[test]
+    fn nebraska_help_describes_childless_reachability_check() {
+        let error = Args::try_parse_from(["trident-acl-agent", "--help"]).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::DisplayHelp);
+
+        let help = error
+            .to_string()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let nebraska = help.split("- nebraska:").nth(1).unwrap();
+        assert!(nebraska.contains("one POST containing a childless app"));
+        assert!(nebraska.contains("no updatecheck, ping, or event"));
+        assert!(nebraska
+            .contains("exactly one matching app counts as success regardless of its status"));
+        assert!(!nebraska.contains("update-check query"));
+        assert!(!nebraska.contains("only a network/transport failure"));
+    }
 }
