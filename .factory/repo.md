@@ -26,6 +26,7 @@ stop_new_work_at: 0.7       # start no new rework loop or task after this fracti
 | Rust lint | `make check` |
 | Full source validation (integration test) | `scripts/cloud-agent/validate.sh all` |
 | Validation groups | `scripts/cloud-agent/validate.sh format`, `rust`, `go` or `tailor` |
+| Tailor CLI integration tests | From `tools/tailor`, `cargo test -p tailor --test <integration-test-target>` |
 
 `validate.sh` runs source-only validation that does not need virtual machine images. Tests that
 need images, hardware or the end-to-end environments cannot run in the factory; record the
@@ -37,6 +38,12 @@ If it fails, run each validation group it did not reach separately so all groups
 Within Rust, `make test` also stops at the first failing command. If the workspace tests fail,
 run the unreached client check separately:
 `cargo test --locked -p trident-client --all-features --no-fail-fast`.
+
+Tailor CLI integration tests are under `tools/tailor/crates/tailor/tests/`; dry-run tests exercise
+the real CLI without requiring a container daemon. For dependency scheduling and signing changes,
+`cd tools/tailor && cargo test -p tailor --test dependencies --test signing` runs the focused
+regression suites. The Tailor workspace validation currently reports four ignored live-network
+tests; a passing run does not mean those tests executed.
 
 Baseline observations to recheck, not assumed current failures:
 - Storage tests in `crates/trident/src/subsystems/storage/mod.rs` use a fixture disk path
