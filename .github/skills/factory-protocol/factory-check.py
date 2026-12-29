@@ -1,0 +1,1001 @@
+#!/usr/bin/env python3
+"""Mechanical checks for the software factory's outcome-deciding rules.
+
+The prose in factory-protocol states the rules; this script enforces the ones that decide an
+outcome, so a violation fails instead of depending on an agent remembering the rule. Rules are
+versioned (`--rules 1`) so that an older job can be re-validated without reinterpretation.
+
+Subcommands (rules version 1):
+
+  outcome FILE [--spec SPEC] [--repo DIR]
+      Validate the last outcome block in FILE: required fields and values, `breaks` on every
+      blocking or major finding (an AC id that exists in SPEC, regression, introduced, design or
+      convention:<rule>), and a test author's `paths` and `base_failures`. Unknown fields are
+      warnings, not errors.
+  reference --reference COMMIT --paths P [P ...] [--worktree]
+      Fail if any reference test differs from COMMIT: in HEAD's tree, or with --worktree in the
+      working tree. Trees are compared, not ancestry, so a rebase alone does not fail it.
+  ready [--pr N] [--repo OWNER/NAME]
+      Fail on conflict markers in tracked files. With --pr, also fail while a required check
+      (every non-skipped check when none is required) is pending, failing or cancelled, or while
+      a review thread is neither resolved nor answered.
+  self-test
+      Run the script's own tests.
+
+Exit status: 0 when no rule is violated, 1 on a violation, 2 on a usage or tool error.
+Python 3 standard library only.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+RULE_VERSIONS = (1,)
+
+ROLES = {
+    "supervisor",
+    "architect",
+    "test-author",
+    "coder",
+    "quality",
+    "tester",
+    "analyst",
+}
+STAGES = {
+    "baseline",
+    "spec",
+    "design",
+    "design-review",
+    "reference-tests",
+    "reference-review",
+    "task",
+    "task-review",
+    "integration-test",
+    "acceptance",
+    "retrospective",
+}
+VERDICTS = {"done", "approve", "request_changes", "pass", "fail", "blocked"}
+SEVERITIES = {"blocking", "major", "minor"}
+KNOWN_FIELDS = {
+    "role",
+    "stage",
+    "task",
+    "round",
+    "verdict",
+    "summary",
+    "findings",
+    "forwarded",
+    "files",
+    "unmapped",
+    "environment_gaps",
+    "friction",
+    "evidence",
+    "reference_commit",
+    "paths",
+    "base_failures",
+}
+REQUIRED_FIELDS = ("role", "stage", "verdict", "summary")
+BREAKS_FIXED = {"regression", "introduced", "design"}
+FAILURE_KINDS = {"assertion", "panic", "missing-api"}
+CONFLICT_MARKER = r"^(<<<<<<<|>>>>>>>)( |$)"
+# `=======` is deliberately not a marker: it is a Markdown and reStructuredText underline.
+
+
+class ParseError(Exception):
+    def __init__(self, line: int, message: str):
+        super().__init__(message)
+        self.line = line
+
+
+# ---- Minimal YAML subset -------------------------------------------------------------------
+# Outcome blocks use block mappings and lists, flow lists and mappings, plain, quoted and
+# block (| or >) scalars, and comments. That subset is parsed here; anything else is an error.
+
+
+def _strip_comment(text: str) -> str:
+    quote = None
+    for i, ch in enumerate(text):
+        if quote:
+            if ch == quote:
+                quote = None
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "#" and (i == 0 or text[i - 1] in " \t"):
+            return text[:i].rstrip()
+    return text.rstrip()
+
+
+def _split_flow(text: str, line: int) -> list[str]:
+    parts, depth, quote, cur = [], 0, None, ""
+    for ch in text:
+        if quote:
+            cur += ch
+            if ch == quote:
+                quote = None
+            continue
+        if ch in "'\"":
+            quote = ch
+        elif ch in "[{":
+            depth += 1
+        elif ch in "]}":
+            depth -= 1
+        if ch == "," and depth == 0:
+            parts.append(cur.strip())
+            cur = ""
+        else:
+            cur += ch
+    if depth or quote:
+        raise ParseError(line, f"unbalanced flow value: {text}")
+    if cur.strip():
+        parts.append(cur.strip())
+    return parts
+
+
+def _split_key(text: str) -> tuple[str, str] | None:
+    """Split `key: value` outside quotes and brackets; None if the text is not a mapping entry."""
+    quote, depth = None, 0
+    for i, ch in enumerate(text):
+        if quote:
+            if ch == quote:
+                quote = None
+        elif ch in "'\"":
+            quote = ch
+        elif ch in "[{":
+            depth += 1
+        elif ch in "]}":
+            depth -= 1
+        elif ch == ":" and depth == 0 and (i + 1 == len(text) or text[i + 1] == " "):
+            return text[:i].strip().strip("'\""), text[i + 1 :].strip()
+    return None
+
+
+def _scalar(text: str, line: int):
+    text = text.strip()
+    if text.startswith("[") and text.endswith("]"):
+        return [_scalar(p, line) for p in _split_flow(text[1:-1], line)]
+    if text.startswith("{") and text.endswith("}"):
+        out = {}
+        for part in _split_flow(text[1:-1], line):
+            kv = _split_key(part)
+            if kv is None:
+                raise ParseError(line, f"expected key: value in {text}")
+            out[kv[0]] = _scalar(kv[1], line) if kv[1] else None
+        return out
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in "'\"":
+        return text[1:-1]
+    if text in ("", "~", "null"):
+        return None
+    if text in ("true", "false"):
+        return text == "true"
+    if re.fullmatch(r"-?\d+", text):
+        return int(text)
+    return text
+
+
+def parse_yaml(text: str, first_line: int = 1):
+    """Parse the outcome-block subset of YAML. Line numbers in errors count from first_line."""
+    lines = []
+    for n, raw in enumerate(text.splitlines()):
+        if "\t" in raw[: len(raw) - len(raw.lstrip())]:
+            raise ParseError(first_line + n, "tabs are not allowed in indentation")
+        lines.append((first_line + n, raw))
+    pos = 0
+
+    def next_content(i):
+        while i < len(lines) and not _strip_comment(lines[i][1]).strip():
+            i += 1
+        return i
+
+    def indent_of(raw):
+        return len(raw) - len(raw.lstrip(" "))
+
+    def block_scalar(style, parent_indent):
+        nonlocal pos
+        body = []
+        ind = None
+        while pos < len(lines):
+            n, raw = lines[pos]
+            if raw.strip() and indent_of(raw) <= parent_indent:
+                break
+            if raw.strip():
+                ind = indent_of(raw) if ind is None else ind
+                body.append(raw[ind:])
+            else:
+                body.append("")
+            pos += 1
+        joined = "\n".join(body).rstrip("\n")
+        return joined if style == "|" else re.sub(r"(?<!\n)\n(?!\n)", " ", joined)
+
+    def node(indent):
+        nonlocal pos
+        pos = next_content(pos)
+        if pos >= len(lines):
+            return None
+        n, raw = lines[pos]
+        if indent_of(raw) < indent:
+            return None
+        content = _strip_comment(raw).strip()
+        if content.startswith("- ") or content == "-":
+            return seq(indent_of(raw))
+        return mapping(indent_of(raw))
+
+    def value_after(rest, line_no, own_indent):
+        nonlocal pos
+        if rest in ("|", ">", "|-", ">-"):
+            return block_scalar(rest[0], own_indent)
+        if rest:
+            return _scalar(rest, line_no)
+        nxt = next_content(pos)
+        if nxt < len(lines) and indent_of(lines[nxt][1]) > own_indent:
+            return node(indent_of(lines[nxt][1]))
+        if nxt < len(lines) and indent_of(lines[nxt][1]) == own_indent:
+            c = _strip_comment(lines[nxt][1]).strip()
+            if c.startswith("- ") or c == "-":
+                return seq(own_indent)
+        return None
+
+    def mapping(indent):
+        nonlocal pos
+        out = {}
+        while True:
+            pos = next_content(pos)
+            if pos >= len(lines):
+                return out
+            n, raw = lines[pos]
+            ind = indent_of(raw)
+            content = _strip_comment(raw).strip()
+            if ind < indent or (ind == indent and content.startswith("-")):
+                return out
+            if ind > indent:
+                raise ParseError(n, "unexpected indentation")
+            kv = _split_key(content)
+            if kv is None:
+                raise ParseError(n, f"expected 'key: value', got: {content}")
+            pos += 1
+            out[kv[0]] = value_after(kv[1], n, indent)
+            out.setdefault("__lines__", {})[kv[0]] = n
+
+    def seq(indent):
+        nonlocal pos
+        out = []
+        while True:
+            pos = next_content(pos)
+            if pos >= len(lines):
+                return out
+            n, raw = lines[pos]
+            ind = indent_of(raw)
+            content = _strip_comment(raw).strip()
+            if ind != indent or not (content.startswith("- ") or content == "-"):
+                if ind > indent:
+                    raise ParseError(n, "unexpected indentation")
+                return out
+            item = content[1:].strip()
+            if item in ("|", ">", "|-", ">-"):
+                pos += 1
+                out.append(block_scalar(item[0], indent))
+                continue
+            if not item:
+                pos += 1
+                out.append(node(indent + 1))
+                continue
+            kv = _split_key(item) if not item.startswith(("{", "[", "'", '"')) else None
+            if kv is None:
+                pos += 1
+                out.append(_scalar(item, n))
+                continue
+            # A mapping that starts on the dash line: rewrite the line as an indented key.
+            item_indent = indent + (len(content) - len(item)) + (ind - indent)
+            lines[pos] = (n, " " * item_indent + item)
+            out.append(mapping(item_indent))
+
+    result = node(0)
+    pos = next_content(pos)
+    if pos < len(lines):
+        raise ParseError(lines[pos][0], "unexpected content")
+    return result
+
+
+def strip_lines(obj):
+    if isinstance(obj, dict):
+        return {k: strip_lines(v) for k, v in obj.items() if k != "__lines__"}
+    if isinstance(obj, list):
+        return [strip_lines(v) for v in obj]
+    return obj
+
+
+# ---- Outcome blocks ------------------------------------------------------------------------
+
+
+def find_outcome_block(text: str) -> tuple[int, str] | None:
+    """Return (1-based line of `outcome:`, block text) for the last outcome block in text."""
+    lines = text.splitlines()
+    starts = [i for i, l in enumerate(lines) if re.match(r"^\s*outcome:\s*(#.*)?$", l)]
+    if not starts:
+        return None
+    start = starts[-1]
+    base = len(lines[start]) - len(lines[start].lstrip())
+    end = start + 1
+    while end < len(lines):
+        l = lines[end]
+        if l.strip().startswith("```"):
+            break
+        if l.strip().startswith("#"):
+            end += 1
+            continue
+        if l.strip() and len(l) - len(l.lstrip()) <= base:
+            break
+        end += 1
+    block = "\n".join(l[base:] if len(l) >= base else l for l in lines[start:end])
+    return start + 1, block
+
+
+def spec_ac_ids(spec_text: str) -> set[str]:
+    return set(re.findall(r"^\s*(?:[-*]\s*)?\**(AC-\d+)\**\s*[:.]", spec_text, re.M))
+
+
+def check_outcome(
+    outcome: dict, where, spec_ids: set[str] | None, repo: Path | None
+) -> tuple[list[str], list[str]]:
+    """Return (errors, warnings) for one parsed outcome mapping. `where(path)` locates a field."""
+    errors, warnings = [], []
+    if not isinstance(outcome, dict):
+        return [f"{where('outcome')}: outcome must be a mapping"], warnings
+    for f in REQUIRED_FIELDS:
+        if outcome.get(f) in (None, ""):
+            errors.append(f"{where(f)}: missing required field '{f}'")
+    for f in outcome:
+        if f != "__lines__" and f not in KNOWN_FIELDS:
+            warnings.append(f"{where(f)}: unknown field '{f}'")
+    for f, allowed in (("role", ROLES), ("stage", STAGES), ("verdict", VERDICTS)):
+        v = outcome.get(f)
+        if v not in (None, "") and (not isinstance(v, str) or v not in allowed):
+            errors.append(
+                f"{where(f)}: '{f}' is '{v}', expected one of {sorted(allowed)}"
+            )
+
+    findings = outcome.get("findings")
+    findings = [] if findings is None else findings
+    if not isinstance(findings, list):
+        errors.append(f"{where('findings')}: 'findings' must be a list")
+        findings = []
+    for i, fd in enumerate(findings):
+        loc = where("findings", i)
+        if not isinstance(fd, dict):
+            errors.append(f"{loc}: finding must be a mapping")
+            continue
+        sev = fd.get("severity")
+        if not isinstance(sev, str) or sev not in SEVERITIES:
+            errors.append(
+                f"{loc}: severity is '{sev}', expected one of {sorted(SEVERITIES)}"
+            )
+            continue
+        if sev == "minor":
+            continue
+        brk = fd.get("breaks")
+        if brk in (None, ""):
+            errors.append(f"{loc}: a {sev} finding needs 'breaks'")
+        elif not isinstance(brk, str):
+            errors.append(f"{loc}: 'breaks' must be a single value")
+        elif re.fullmatch(r"AC-\d+", brk):
+            if spec_ids is None:
+                warnings.append(f"{loc}: cannot verify {brk} without --spec")
+            elif brk not in spec_ids:
+                errors.append(
+                    f"{loc}: 'breaks: {brk}' names no acceptance criterion in the spec"
+                )
+        elif brk.startswith("convention:"):
+            if not brk[len("convention:") :].strip():
+                errors.append(f"{loc}: 'breaks: convention:' must name the rule")
+        elif brk not in BREAKS_FIXED:
+            errors.append(
+                f"{loc}: 'breaks' is '{brk}', expected an AC id, regression, introduced, "
+                "design or convention:<rule>"
+            )
+
+    if outcome.get("role") == "test-author" and outcome.get("verdict") == "done":
+        errors += check_reference_tests(outcome, where, repo)
+    return errors, warnings
+
+
+def check_reference_tests(outcome: dict, where, repo: Path | None) -> list[str]:
+    errors = []
+    paths = outcome.get("paths")
+    if not isinstance(paths, list) or not paths:
+        errors.append(
+            f"{where('paths')}: a test author's 'paths' must list the test files"
+        )
+        paths = []
+    for p in paths:
+        if not isinstance(p, str) or not p or p.endswith("/"):
+            errors.append(f"{where('paths')}: '{p}' is not a file path")
+        elif repo is not None and not (repo / p).is_file():
+            errors.append(f"{where('paths')}: '{p}' is not a file in the repository")
+    bf = outcome.get("base_failures")
+    if not isinstance(bf, dict):
+        errors.append(
+            f"{where('base_failures')}: 'base_failures' must give the command, the change "
+            "kind and each failing test"
+        )
+        return errors
+    if not isinstance(bf.get("command"), str) or not bf.get("command"):
+        errors.append(f"{where('base_failures')}: 'base_failures.command' is required")
+    change = bf.get("change")
+    if not isinstance(change, str) or change not in ("bug", "feature"):
+        errors.append(
+            f"{where('base_failures')}: 'base_failures.change' must be bug or feature"
+        )
+    tests = bf.get("tests")
+    if not isinstance(tests, list) or not tests:
+        errors.append(
+            f"{where('base_failures')}: 'base_failures.tests' must list each failing test"
+        )
+        tests = []
+    for t in tests:
+        if not isinstance(t, dict) or not t.get("id"):
+            errors.append(f"{where('base_failures')}: each failing test needs an 'id'")
+            continue
+        how = t.get("how")
+        if not isinstance(how, str) or how not in FAILURE_KINDS:
+            errors.append(
+                f"{where('base_failures')}: test '{t['id']}' fails as '{how}', expected one of "
+                f"{sorted(FAILURE_KINDS)}"
+            )
+        elif how == "missing-api" and change != "feature":
+            errors.append(
+                f"{where('base_failures')}: test '{t['id']}' only fails to compile; a bug fix "
+                "needs a test that fails by assertion or panic"
+            )
+        elif how == "missing-api" and not t.get("detail"):
+            errors.append(
+                f"{where('base_failures')}: test '{t['id']}' must name the missing API in 'detail'"
+            )
+    return errors
+
+
+def run_outcome(args) -> int:
+    path = Path(args.file)
+    text = path.read_text(encoding="utf-8")
+    found = find_outcome_block(text)
+    if found is None:
+        print(f"{path}: error: no outcome block found")
+        return 1
+    start, block = found
+    try:
+        parsed = parse_yaml(block, start)
+    except ParseError as e:
+        print(f"{path}:{e.line}: error: outcome block does not parse: {e}")
+        return 1
+    outcome = parsed.get("outcome") if isinstance(parsed, dict) else None
+    lines = outcome.get("__lines__", {}) if isinstance(outcome, dict) else {}
+
+    def where(field, index=None):
+        suffix = f"[{index}]" if index is not None else ""
+        return f"{path}:{lines.get(field, start)}: outcome.{field}{suffix}"
+
+    spec_ids = (
+        spec_ac_ids(Path(args.spec).read_text(encoding="utf-8")) if args.spec else None
+    )
+    errors, warnings = check_outcome(
+        outcome, where, spec_ids, Path(args.repo) if args.repo else None
+    )
+    for w in warnings:
+        print(f"warning: {w}")
+    for e in errors:
+        print(f"error: {e}")
+    if not errors:
+        print(f"ok: {path} (outcome block at line {start}, rules {args.rules})")
+    return 1 if errors else 0
+
+
+# ---- Reference tests -----------------------------------------------------------------------
+
+
+def changed_reference_paths(
+    root: Path, reference: str, paths: list[str], worktree: bool
+) -> list[str]:
+    cmd = ["git", "diff", "--name-only", reference] + ([] if worktree else ["HEAD"])
+    out = subprocess.run(
+        cmd + ["--"] + paths, cwd=root, check=True, capture_output=True, text=True
+    ).stdout
+    return sorted({l for l in out.splitlines() if l})
+
+
+def missing_reference_paths(root: Path, reference: str, paths: list[str]) -> list[str]:
+    """Paths that are not a plain repository-relative file in the reference commit."""
+    out = []
+    for p in paths:
+        if p.startswith(("/", "./", "../")) or "/../" in p or p.endswith("/"):
+            out.append(p)
+            continue
+        kind = subprocess.run(
+            ["git", "cat-file", "-t", f"{reference}:{p}"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        if kind != "blob":
+            out.append(p)
+    return out
+
+
+def run_reference(args) -> int:
+    root = Path(".")
+    missing = missing_reference_paths(root, args.reference, args.paths)
+    for p in missing:
+        print(f"error: {p}: not a file in the reference commit {args.reference}")
+    changed = changed_reference_paths(root, args.reference, args.paths, args.worktree)
+    for p in changed:
+        print(f"error: {p}: reference test changed since {args.reference}")
+    if missing or changed:
+        return 1
+    if not changed:
+        print(f"ok: {len(args.paths)} reference test file(s) match {args.reference}")
+    return 1 if changed else 0
+
+
+# ---- Ready ---------------------------------------------------------------------------------
+
+
+def conflict_markers(root: Path) -> list[str]:
+    r = subprocess.run(
+        ["git", "grep", "-nE", CONFLICT_MARKER],
+        cwd=root,
+        capture_output=True,
+        text=True,
+    )
+    if r.returncode not in (0, 1):
+        raise RuntimeError(r.stderr.strip())
+    return [l for l in r.stdout.splitlines() if l]
+
+
+def judge_checks(
+    required: list[str], every: list[dict], draft: bool
+) -> tuple[list[str], list[str]]:
+    """(problems, warnings) for the pull request's checks.
+
+    `required` names the required checks of the base branch. When there are none, every check
+    that is not skipped counts. A required check that has not reported, or any counted check that
+    is pending, failing, cancelled or skipped-but-required, blocks Ready.
+    """
+    problems, warnings = [], []
+    if required:
+        for name in required:
+            runs = [c for c in every if c.get("name") == name]
+            if not runs:
+                problems.append(f"required check '{name}' has not reported")
+            problems += [
+                f"required check '{name}' is {c.get('bucket')}"
+                for c in runs
+                if c.get("bucket") != "pass"
+            ]
+    else:
+        pool = [c for c in every if c.get("bucket") != "skipping"]
+        if not pool:
+            problems.append("no checks have run on the pull request yet")
+        problems += [
+            f"check '{c.get('name')}' is {c.get('bucket')}"
+            for c in pool
+            if c.get("bucket") != "pass"
+        ]
+    if draft:
+        warnings += [
+            f"check '{c.get('name')}' was skipped on the draft; check again after marking it ready"
+            for c in every
+            if c.get("bucket") == "skipping" and c.get("name") not in required
+        ]
+    return problems, warnings
+
+
+def is_bot(author: dict | None) -> bool:
+    author = author or {}
+    login = author.get("login") or ""
+    return author.get("type") == "Bot" or login.endswith("[bot]")
+
+
+def judge_threads(threads: list[dict], responders: set[str]) -> list[str]:
+    """Review threads that block Ready.
+
+    A thread an AI or bot reviewer started must be resolved (fixed, or declined with a reason).
+    A thread a person started needs a reply from a responder (the pull request author or the
+    account running the check) after that person's last comment; the person resolves it.
+    """
+    out = []
+    for t in threads:
+        comments = t.get("comments") or []
+        if t.get("isResolved") or not comments:
+            continue
+        where = f"{t.get('path')}:{t.get('line')}"
+        if is_bot(comments[0].get("author")):
+            out.append(f"review thread on {where} from a bot reviewer is not resolved")
+            continue
+        last_other = max(
+            (
+                i
+                for i, c in enumerate(comments)
+                if (c.get("author") or {}).get("login") not in responders
+            ),
+            default=-1,
+        )
+        last_reply = max(
+            (
+                i
+                for i, c in enumerate(comments)
+                if (c.get("author") or {}).get("login") in responders
+            ),
+            default=-1,
+        )
+        if last_reply < last_other:
+            out.append(f"review thread on {where} has no reply to its last comment")
+    return out
+
+
+def _gh_json(args: list[str]):
+    r = subprocess.run(["gh"] + args, capture_output=True, text=True)
+    if r.returncode != 0:
+        return None, r.stderr.strip()
+    try:
+        return json.loads(r.stdout or "null"), None
+    except json.JSONDecodeError as e:
+        raise RuntimeError(f"gh {' '.join(args[:2])}: unreadable output: {e}")
+
+
+THREADS_QUERY = (
+    "query($o:String!,$n:String!,$p:Int!,$after:String){repository(owner:$o,name:$n)"
+    "{pullRequest(number:$p){reviewThreads(first:50,after:$after){pageInfo{hasNextPage "
+    "endCursor} nodes{isResolved path line comments(first:100){totalCount nodes{author"
+    "{__typename login}}}}}}}}"
+)
+RULES_QUERY = (
+    "query($o:String!,$n:String!,$p:Int!){viewer{login} repository(owner:$o,name:$n)"
+    "{pullRequest(number:$p){isDraft author{login} baseRef{name refUpdateRule"
+    "{requiredStatusCheckContexts} branchProtectionRule{requiredStatusCheckContexts}}}}}"
+)
+
+
+def _graphql(query: str, **variables) -> dict:
+    args = ["api", "graphql", "-f", f"query={query}"]
+    for k, v in variables.items():
+        if v is not None:
+            args += ["-F", f"{k}={v}"]
+    data, err = _gh_json(args)
+    if data is None or "errors" in (data or {}):
+        raise RuntimeError(f"gh api graphql: {err or data.get('errors')}")
+    return data["data"]
+
+
+def pr_state(pr: str, repo: str | None):
+    if repo:
+        owner, name = repo.split("/", 1)
+    else:
+        info, err = _gh_json(["repo", "view", "--json", "owner,name"])
+        if info is None:
+            raise RuntimeError(f"gh repo view: {err}")
+        owner, name = info["owner"]["login"], info["name"]
+    try:
+        d = _graphql(RULES_QUERY, o=owner, n=name, p=pr)
+        pull = d["repository"]["pullRequest"]
+        base = pull["baseRef"] or {}
+        required = set()
+        for rule in (base.get("refUpdateRule"), base.get("branchProtectionRule")):
+            required.update((rule or {}).get("requiredStatusCheckContexts") or [])
+        responders = {d["viewer"]["login"], (pull["author"] or {}).get("login")}
+        every, err = _gh_json(
+            ["pr", "checks", pr, "--json", "name,bucket", "--repo", f"{owner}/{name}"]
+        )
+        if every is None and "no checks reported" not in (err or ""):
+            raise RuntimeError(f"gh pr checks: {err}")
+        threads, after = [], None
+        while True:
+            page = _graphql(THREADS_QUERY, o=owner, n=name, p=pr, after=after)
+            rt = page["repository"]["pullRequest"]["reviewThreads"]
+            for n in rt["nodes"]:
+                if n["comments"]["totalCount"] > len(n["comments"]["nodes"]):
+                    raise RuntimeError(
+                        f"review thread on {n['path']} has too many comments to read"
+                    )
+                threads.append(
+                    {
+                        "isResolved": n["isResolved"],
+                        "path": n["path"],
+                        "line": n["line"],
+                        "comments": [
+                            {
+                                "author": {
+                                    "login": (c["author"] or {}).get("login"),
+                                    "type": (c["author"] or {}).get("__typename"),
+                                }
+                            }
+                            for c in n["comments"]["nodes"]
+                        ],
+                    }
+                )
+            if not rt["pageInfo"]["hasNextPage"]:
+                break
+            after = rt["pageInfo"]["endCursor"]
+    except (KeyError, TypeError) as e:
+        raise RuntimeError(f"unexpected response from GitHub: missing {e}")
+    return sorted(required), every or [], threads, responders, pull["isDraft"]
+
+
+def run_ready(args) -> int:
+    problems = [f"conflict marker: {m}" for m in conflict_markers(Path("."))]
+    if args.pr:
+        required, every, threads, responders, draft = pr_state(args.pr, args.repo)
+        check_problems, warnings = judge_checks(required, every, draft)
+        problems += check_problems + judge_threads(threads, responders)
+        for w in warnings:
+            print(f"warning: {w}")
+    for p in problems:
+        print(f"error: {p}")
+    if not problems:
+        print(
+            "ok: no rule blocks Ready"
+            + ("" if args.pr else " (pull request not checked)")
+        )
+    return 1 if problems else 0
+
+
+# ---- Self-test -----------------------------------------------------------------------------
+
+
+def self_test() -> int:
+    import unittest
+
+    sample = """Some report text.
+
+```yaml
+outcome:
+  role: quality            # comment
+  stage: task-review
+  task: 2
+  verdict: request_changes
+  summary: "Two findings: one blocking."
+  findings:
+    - severity: blocking
+      where: src/a.rs:10
+      breaks: AC-2
+      issue: Wrong value.
+      fix: Return the right value.
+    - {severity: minor, where: src/b.rs, issue: Naming, fix: Rename}
+  files: []
+  evidence:
+    - "cargo test -p a -> 3 passed"
+```
+"""
+
+    def check(text, spec="- AC-1: a\n- AC-2: b\n", repo=None):
+        start, block = find_outcome_block(text)
+        outcome = parse_yaml(block, start)["outcome"]
+        ids = spec_ac_ids(spec) if spec is not None else None
+        return check_outcome(outcome, lambda f, i=None: f"x:{f}", ids, repo)
+
+    def git(d, *a):
+        subprocess.run(
+            ["git", "-c", "user.email=t@t", "-c", "user.name=t", *a],
+            cwd=d,
+            check=True,
+            capture_output=True,
+        )
+
+    class T(unittest.TestCase):
+        def test_parses_subset(self):
+            start, block = find_outcome_block(sample)
+            self.assertEqual(start, 4)
+            o = strip_lines(parse_yaml(block, start))["outcome"]
+            self.assertEqual(o["task"], 2)
+            self.assertEqual(o["summary"], "Two findings: one blocking.")
+            self.assertEqual(
+                o["findings"][1],
+                {
+                    "severity": "minor",
+                    "where": "src/b.rs",
+                    "issue": "Naming",
+                    "fix": "Rename",
+                },
+            )
+            self.assertEqual(o["evidence"], ["cargo test -p a -> 3 passed"])
+
+        def test_valid_outcome_passes(self):
+            self.assertEqual(check(sample), ([], []))
+
+        def test_blocking_finding_needs_breaks(self):
+            errs, _ = check(sample.replace("      breaks: AC-2\n", ""))
+            self.assertTrue(any("needs 'breaks'" in e for e in errs))
+
+        def test_breaks_values(self):
+            for good in ("regression", "introduced", "design", "convention:rule-9"):
+                self.assertEqual(check(sample.replace("AC-2", good))[0], [])
+            for bad in ("AC-7", "style", "convention:"):
+                self.assertNotEqual(check(sample.replace("AC-2", bad))[0], [], bad)
+            _, warns = check(sample, spec=None)
+            self.assertTrue(any("without --spec" in w for w in warns))
+
+        def test_required_fields_and_unknown_fields(self):
+            errs, warns = check(
+                sample.replace("  stage: task-review\n", "  colour: red\n")
+            )
+            self.assertTrue(any("'stage'" in e for e in errs))
+            self.assertTrue(any("unknown field 'colour'" in w for w in warns))
+            self.assertTrue(check(sample.replace("role: quality", "role: wizard"))[0])
+
+        def test_test_author_outcome(self):
+            ta = """outcome:
+  role: test-author
+  stage: reference-tests
+  verdict: done
+  summary: One regression test.
+  paths: [crates/a/tests/fix.rs]
+  base_failures:
+    command: cargo test -p a --test fix
+    change: bug
+    tests:
+      - {id: fix::rejects_symlink, how: assertion, detail: "left: Ok, right: Err"}
+"""
+            with tempfile.TemporaryDirectory() as d:
+                Path(d, "crates/a/tests").mkdir(parents=True)
+                Path(d, "crates/a/tests/fix.rs").write_text("")
+                self.assertEqual(check(ta, repo=Path(d))[0], [])
+                self.assertTrue(
+                    check(ta.replace("tests/fix.rs", "tests/"), repo=Path(d))[0]
+                )
+            bug_compile = ta.replace("how: assertion", "how: missing-api")
+            self.assertTrue(
+                any("assertion or panic" in e for e in check(bug_compile)[0])
+            )
+            feature = bug_compile.replace("change: bug", "change: feature")
+            self.assertEqual(check(feature)[0], [])
+            self.assertTrue(check(ta.replace("    tests:\n", "    cases:\n"))[0])
+
+        def test_block_scalar(self):
+            o = parse_yaml(
+                "outcome:\n  summary: |\n    line one\n    line two\n  role: coder\n"
+            )
+            self.assertEqual(o["outcome"]["summary"], "line one\nline two")
+            self.assertEqual(o["outcome"]["role"], "coder")
+
+        def test_reference_paths(self):
+            with tempfile.TemporaryDirectory() as d:
+                git(d, "init", "-q")
+                Path(d, "t.rs").write_text("a")
+                Path(d, "u.rs").write_text("a")
+                git(d, "add", ".")
+                git(d, "commit", "-q", "-m", "ref")
+                ref = subprocess.run(
+                    ["git", "rev-parse", "HEAD"], cwd=d, capture_output=True, text=True
+                ).stdout.strip()
+                Path(d, "u.rs").write_text("b")
+                git(d, "commit", "-qam", "other")
+                self.assertEqual(
+                    changed_reference_paths(Path(d), ref, ["t.rs"], False), []
+                )
+                Path(d, "t.rs").write_text("edited")
+                self.assertEqual(
+                    changed_reference_paths(Path(d), ref, ["t.rs"], True), ["t.rs"]
+                )
+                self.assertEqual(
+                    changed_reference_paths(Path(d), ref, ["t.rs"], False), []
+                )
+                git(d, "commit", "-qam", "edit")
+                self.assertEqual(
+                    changed_reference_paths(Path(d), ref, ["t.rs"], False), ["t.rs"]
+                )
+
+        def test_conflict_markers(self):
+            with tempfile.TemporaryDirectory() as d:
+                git(d, "init", "-q")
+                Path(d, "a.md").write_text("Title\n=======\n>>>>>>>>>> arrows\n")
+                git(d, "add", ".")
+                self.assertEqual(conflict_markers(Path(d)), [])
+                Path(d, "b.rs").write_text("<<<<<<< HEAD\nx\n>>>>>>> topic\n")
+                git(d, "add", ".")
+                self.assertEqual(len(conflict_markers(Path(d))), 2)
+
+        def test_judge_checks(self):
+            every = [
+                {"name": "a", "bucket": "pass"},
+                {"name": "b", "bucket": "skipping"},
+            ]
+            self.assertEqual(judge_checks([], every, False), ([], []))
+            pending = every + [{"name": "c", "bucket": "pending"}]
+            self.assertTrue(judge_checks([], pending, False)[0])
+            self.assertTrue(judge_checks(["a", "r"], every, False)[0])
+            self.assertTrue(judge_checks(["b"], every, False)[0])
+            self.assertEqual(judge_checks(["a"], pending, False)[0], [])
+            self.assertTrue(judge_checks([], every[1:], False)[0])
+            self.assertTrue(judge_checks([], every, True)[1])
+
+        def test_judge_threads(self):
+            bot = {"author": {"login": "copilot-pull-request-reviewer", "type": "Bot"}}
+            me = {"author": {"login": "me", "type": "User"}}
+            human = {"author": {"login": "reviewer", "type": "User"}}
+            other = {"author": {"login": "passer-by", "type": "User"}}
+            mine = {"me"}
+
+            def judge(resolved, *comments):
+                return judge_threads(
+                    [{"isResolved": resolved, "comments": list(comments)}], mine
+                )
+
+            self.assertEqual(judge(True, bot), [])
+            self.assertTrue(judge(False, bot, me))
+            self.assertEqual(judge(False, human, me), [])
+            self.assertTrue(judge(False, human, me, human))
+            self.assertTrue(judge(False, human, other))
+
+        def test_parser_edge_cases(self):
+            text = "outcome:\n  role: coder\n# note\n  stage: task\n  evidence:\n    - |\n      a\n      b\n"
+            start, block = find_outcome_block(text)
+            o = strip_lines(parse_yaml(block, start))["outcome"]
+            self.assertEqual(o["stage"], "task")
+            self.assertEqual(o["evidence"], ["a\nb"])
+            self.assertTrue(
+                check(sample.replace("role: quality", "role: [quality]"))[0]
+            )
+            self.assertTrue(
+                check(
+                    sample.replace(
+                        "  files: []", "  files: []\n  findings: false"
+                    ).replace("  findings:\n    - severity", "  old:\n    - severity")
+                )[0]
+            )
+
+        def test_reference_paths_exist(self):
+            with tempfile.TemporaryDirectory() as d:
+                git(d, "init", "-q")
+                Path(d, "t.rs").write_text("a")
+                git(d, "add", ".")
+                git(d, "commit", "-q", "-m", "ref")
+                self.assertEqual(missing_reference_paths(Path(d), "HEAD", ["t.rs"]), [])
+                self.assertEqual(
+                    missing_reference_paths(
+                        Path(d), "HEAD", ["x.rs", "./t.rs", "/t.rs"]
+                    ),
+                    ["x.rs", "./t.rs", "/t.rs"],
+                )
+
+    suite = unittest.defaultTestLoader.loadTestsFromTestCase(T)
+    return 0 if unittest.TextTestRunner(verbosity=1).run(suite).wasSuccessful() else 1
+
+
+def main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument(
+        "--rules", type=int, help="rule version to apply (required except self-test)"
+    )
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    o = sub.add_parser("outcome")
+    o.add_argument("file")
+    o.add_argument("--spec")
+    o.add_argument("--repo")
+    r = sub.add_parser("reference")
+    r.add_argument("--reference", required=True)
+    r.add_argument("--paths", nargs="+", required=True)
+    r.add_argument("--worktree", action="store_true")
+    rd = sub.add_parser("ready")
+    rd.add_argument("--pr")
+    rd.add_argument("--repo")
+    sub.add_parser("self-test")
+    args = ap.parse_args(argv)
+    if args.cmd == "self-test":
+        return self_test()
+    if args.rules not in RULE_VERSIONS:
+        print(f"error: --rules must be one of {list(RULE_VERSIONS)}", file=sys.stderr)
+        return 2
+    try:
+        return {"outcome": run_outcome, "reference": run_reference, "ready": run_ready}[
+            args.cmd
+        ](args)
+    except (OSError, RuntimeError, subprocess.CalledProcessError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
