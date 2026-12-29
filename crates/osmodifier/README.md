@@ -153,12 +153,8 @@ inventory of runtime dependencies.
 | `Useradd` | `users.rs` — create new users |
 | `Usermod` | `users.rs` — modify groups |
 | `Chown` | `users.rs` — set file ownership |
-
-Two tools still use `std::process::Command` directly because the Dependency
-`Command` wrapper does not yet support stdin piping:
-
-- **`openssl passwd`** (`hash_password`) — reads plaintext from stdin
-- **`chpasswd -e`** (`set_password_via_chpasswd`) — reads `user:hash` from stdin
+| `Openssl` | `users.rs` — hash passwords using stdin |
+| `Chpasswd` | `users.rs` — set password hashes using stdin |
 
 ## Keeping the Port in Sync
 
