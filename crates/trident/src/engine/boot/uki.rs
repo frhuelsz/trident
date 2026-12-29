@@ -654,6 +654,46 @@ mod tests {
     }
 
     #[test]
+    fn test_update_uki_boot_files_without_staged_addons_creates_no_addon_directory() {
+        let esp = tempdir().unwrap();
+        let uki_dir = esp.path().join(UKI_DIRECTORY);
+        fs::create_dir_all(&uki_dir).unwrap();
+        fs::write(uki_dir.join(TMP_UKI_NAME), b"new-uki").unwrap();
+
+        let ctx = EngineContext {
+            ab_active_volume: Some(AbVolumeSelection::VolumeB),
+            install_index: 1,
+            ..Default::default()
+        };
+        let name = update_uki_boot_files(&ctx, esp.path()).unwrap();
+
+        assert_eq!(name, "vmlinuz-100-azla1.efi");
+        assert!(uki_dir.join(&name).is_file());
+        assert!(!uki_dir.join("vmlinuz-100-azla1.efi.extra.d").exists());
+    }
+
+    #[test]
+    fn test_update_uki_boot_files_ignores_high_index_directory() {
+        let esp = tempdir().unwrap();
+        let uki_dir = esp.path().join(UKI_DIRECTORY);
+        fs::create_dir_all(&uki_dir).unwrap();
+        fs::write(uki_dir.join(TMP_UKI_NAME), b"new-uki").unwrap();
+        fs::write(uki_dir.join("vmlinuz-105-azlb2.efi"), b"existing-uki").unwrap();
+        fs::create_dir(uki_dir.join("vmlinuz-999-azlb9.efi")).unwrap();
+
+        let ctx = EngineContext {
+            ab_active_volume: Some(AbVolumeSelection::VolumeB),
+            install_index: 1,
+            ..Default::default()
+        };
+        let name = update_uki_boot_files(&ctx, esp.path()).unwrap();
+
+        assert_eq!(name, "vmlinuz-106-azla1.efi");
+        assert!(uki_dir.join("vmlinuz-105-azlb2.efi").is_file());
+        assert!(uki_dir.join("vmlinuz-999-azlb9.efi").is_dir());
+    }
+
+    #[test]
     fn test_update_uki_boot_files_rejects_malformed_addons_before_removal() {
         let esp = tempdir().unwrap();
         let uki_dir = esp.path().join(UKI_DIRECTORY);
