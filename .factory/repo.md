@@ -5,10 +5,8 @@ Maintained by `factory-analyst`.
 
 ## Conventions
 
-- `.github/copilot-instructions.md` is the authoritative guide to this repository's conventions:
-  Rust nits (imports, visibility, error handling, logging, tests, serde types, Cargo hygiene),
-  the crate map, "where does this code go", layering rules, code reuse, review etiquette and pull
-  request descriptions. Read the sections relevant to your role before acting.
+- Follow `CONTRIBUTING.md` and the guides under `docs/Development/Contributing/`. If
+  `.github/copilot-instructions.md` exists in the checkout, also read its relevant sections.
 - `AGENTS.md` files, where present in a directory, add local rules for that directory.
 
 ## Session limit
@@ -38,21 +36,24 @@ On a standard hosted runner with a cold build cache, `validate.sh all` takes abo
 give it a timeout of at least 25 minutes and the integration run at least twice the baseline.
 The `all` group runs format, Rust, Go, then Tailor and stops on the first failure (`set -e`).
 If it fails, run each validation group it did not reach separately so all groups are covered.
-Within Rust, `make test` also stops at the first failing command. If the workspace tests fail,
-run the unreached client check separately:
-`cargo test --locked -p trident-client --all-features --no-fail-fast`.
+Within Rust, `make check`, schema validation and `make test` are separate steps; if an earlier
+step fails, run the unreached steps separately. `make test` runs the root workspace tests.
 
 Baseline observations to recheck, not assumed current failures:
 - Storage tests in `crates/trident/src/subsystems/storage/mod.rs` use a fixture disk path
   that may not exist on a runner. Missing it caused two tests to fail on a hosted runner;
   compare the actual error and environment before classifying a failure.
+- An earlier base had a Clippy `unnecessary_unwrap` finding in
+  `crates/trident/src/engine/storage/partitioning.rs` and a Go vet format finding in
+  `tools/storm/servicing/tests/update.go`. Compare baseline and change results; do not
+  suppress these checks as a substitute for validation.
 - On an earlier base, `TestUefiFallbackScriptMatchesLegacy` failed because the embedded script
   in `tools/storm/e2e/scenario/uefi_fallback.go` differed from
   `tests/e2e_tests/helpers/uefi_fallback_validation_script.txt`. This was a source/test
   failure, not an environment limitation; recheck it on each baseline.
 Do not skip these tests; compare baseline and change results.
 
-Tailor (`tools/tailor/`) is a separate Cargo workspace with its own pinned toolchain
+When present, Tailor (`tools/tailor/`) is a separate Cargo workspace with its own pinned toolchain
 (`tools/tailor/rust-toolchain.toml`); root-workspace Cargo commands and `make check` do not cover
 it. A coder or reviewer changing Tailor runs the Tailor lint row above, not only its tests:
 `validate.sh tailor` fails on any fmt or clippy finding. Its CLI integration tests live in
@@ -61,10 +62,24 @@ reports four ignored live-network tests; a pass does not mean they ran. When pro
 a copy of the workspace, also give the copy its own `CARGO_TARGET_DIR`: a shared target kept
 mutated artifacts after the copy was removed.
 
+For runtime extension changes in `crates/trident/src/subsystems/osconfig/`, consider the
+`rollback` catalog suite as additional coverage: its scenario exercises runtime sysext
+updates, but the path selector does not select it from this directory. The OS-config
+invocation tests use a recording callback; user setup in
+`crates/trident/src/subsystems/osconfig/users.rs` can modify the host SSH configuration,
+so exercise it only in an isolated environment.
+
+The `make-build` suite stops on its first failed step. Container builds depend on external
+package repositories; if a build fails, record the failure and run unreached independent
+checks such as `make check-sh` separately.
+
+`python3 .github/skills/factory-tests/select.py check` reports many catalog paths absent
+from this checkout. Treat those diagnostics as catalog drift to investigate, not as evidence
+that the corresponding suites ran.
+
 ## Rules
 
-- Follow the "Pull request descriptions" section of `.github/copilot-instructions.md` for the
-  final pull request.
+- Follow `docs/Development/Contributing/Pull-Requests.md` for the final pull request.
 - Documentation under `docs/` is part of the contract; when behaviour changes, update the
   documentation in the same change.
 - Do not modify generated API schema or documentation files by hand; regenerate them with

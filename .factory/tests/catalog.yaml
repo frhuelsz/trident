@@ -104,7 +104,7 @@ rules:
     must: [rust-unit-trident, rollback]
     should: [storm-e2e-extensions]
     reason: >-
-      The rollback scenario performs runtime updates of sysext/confext images
+      The rollback scenario performs runtime updates of sysext images
       and netplan; the extensions e2e configuration needs a container registry.
 
   # ---- Boot -----------------------------------------------------------------
