@@ -18,7 +18,11 @@ When the supervisor asks for the baseline (before any change exists):
 1. Prepare the environment exactly as `.factory/repo.md` describes (toolchain pins, formatter
    versions, generated code, services). Record what you prepared and anything you could not.
 2. Run the full validation once on the base revision, with a generous timeout, and record each
-   check's result and duration in `.factory-work/<job>/baseline.md`, with the environment.
+   check's result and measured duration in `.factory-work/<job>/baseline.md`, with the environment.
+   If a command reports only an aggregate duration for several checks, record that aggregate and
+   label the individual durations "not separately timed"; do not estimate or present subcommand
+   timings as wall-clock durations. Run checks or groups separately for timing only when the
+   breakdown is useful and the extra validation cost is justified.
 3. For every failing check, record the failure briefly and whether it is environmental or a real
    pre-existing failure, linking an existing issue if one exists.
 4. If the repository has a test catalog (`.factory/tests/catalog.yaml`), read the skill
