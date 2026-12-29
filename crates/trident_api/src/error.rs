@@ -258,6 +258,9 @@ pub enum InvalidInputError {
         actual: &'static str,
     },
 
+    #[error("Host OS release does not match COSI OS release")]
+    MismatchedOsRelease,
+
     #[error(
         "Provided '{hc_fs_type}' filesystem type at '{mount_point}' in Host Configuration, \
         but found '{os_img_fs_type}' filesystem type in the OS image"
@@ -1118,6 +1121,14 @@ mod tests {
     use serde_yaml::Value;
 
     use super::*;
+
+    #[test]
+    fn test_mismatched_os_release_display() {
+        assert_eq!(
+            InvalidInputError::MismatchedOsRelease.to_string(),
+            "Host OS release does not match COSI OS release"
+        );
+    }
 
     #[test]
     fn test_stringify_iterable() {
