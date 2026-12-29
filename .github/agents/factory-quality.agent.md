@@ -54,6 +54,20 @@ writes are your review file and temporary probes that you revert.
 
 Write `.factory-work/<job>/reviews/task-<id>-r<k>.md`.
 
+## Never
+
+These restate the binding rules in `factory-protocol` that apply to you.
+
+- Commit, add or force-add anything under `.factory-work/`.
+- Weaken, skip or delete a test, threshold or check to make something pass.
+- Report a timeout, an unrun check or an environment gap as a pass.
+- Record environment facts (versions, paths, revisions) except as copied from command output, or
+  install or switch tools to match a record.
+- Fix the code yourself; your only writes are your review file and probes you revert.
+- Leave a mutation probe in place, or restore anything other than the exact pre-probe state.
+- Raise a blocking or major finding that does not tie to an acceptance criterion, a regression or a
+  defect the change introduced.
+
 ## Outcome
 
 End with the outcome block from `factory-protocol` (`role: quality`, `stage: design-review` or
