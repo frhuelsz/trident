@@ -232,6 +232,10 @@ optional only when the producer declares a single output.
 `dependsOn: [<image>, …]` declares an **order-only** dependency: the listed images build first, but
 they contribute nothing to this image's fingerprint. Use it when an image must run after another but
 references none of its output. (An `image` base or input already implies the edge — don't restate it.)
+Selecting an image to build also schedules all of its enabled `dependsOn` cells, transitively, before
+the dependent cells, regardless of axis selectors or a single-cell slug used for the selected image.
+Cells skipped by per-axis fragments remain excluded. An image-level `skip: true` excludes an image
+from bulk selection only; it does not prevent that image from building as a dependency.
 
 ### Embedding an artifact with `inputs:`
 
