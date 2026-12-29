@@ -302,6 +302,8 @@ task, it records it as a forwarded finding naming that task; that is progress, n
 - Distinguish a check that failed from a check that did not run, and say why it did not run.
 - A timeout is reported as a timeout, with the limit and the step, never as a pass or a code
   failure.
+- If an external checker forbids retry after timing out or has no runnable jobs, report it as
+  unavailable; do not rerun or weaken the check.
 - Never weaken, skip or delete a test, threshold or check to make something pass. If a check is
   wrong, say so with evidence and let the supervisor decide.
 
@@ -330,6 +332,10 @@ task, it records it as a forwarded finding naming that task; that is progress, n
   report, acceptance). The checkpoint, not the branch, carries the factory's progress.
 - In a Copilot cloud agent session, use the session's own progress-reporting tool to commit and
   push; it also updates the pull request.
+- A progress-reporting tool that commits may commit pending working-tree changes before task
+  approval. Scope-check it before reporting, name it as an implementation commit rather than an
+  approved task, and do not treat the commit itself as review approval. Any follow-up review
+  rework must be committed as a separate change.
 
 ## Resuming
 

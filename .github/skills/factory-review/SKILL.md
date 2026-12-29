@@ -53,6 +53,18 @@ Assume a new test is weak until shown otherwise:
   errors)?
 - Is it deterministic (no timing, ordering or environment dependence)?
 
+When a change recovers identity or other structured values from malformed text or JSON, review
+the ambiguity boundary explicitly:
+
+- duplicate keys and non-string or missing required fields must not produce an attributed result;
+- truncated structures must remain unattributed even if the required values appeared earlier;
+- a complete first object followed by invalid trailing text may be handled only if a second
+  complete value or object can not be hidden in that suffix;
+- nested lookalikes must not be mistaken for top-level fields.
+
+A test that uses only a generic syntax error or a missing key is weak if the specification
+requires duplicate, truncated-prefix, or second-value rejection.
+
 **Mutation probe.** For each important behaviour, make a small deliberate break in the
 implementation (invert a condition, drop a branch, return early), run only the relevant tests, and
 confirm at least one fails. Then restore the code exactly (`git diff` must be empty for that file
