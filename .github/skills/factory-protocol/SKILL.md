@@ -103,7 +103,8 @@ this protocol; everything else applies unchanged.
   when the session ends, under a generic message. Before the final report the supervisor runs
   `git status`. The analyst's declared `files` are part of the job's delivery: commit them with
   the `factory: ` / `factory(agents): ` split, never revert them as unrelated. Revert only
-  changes no agent declared. If a path can be neither committed nor reverted, list it under
+  changes this job made that no agent declared; the job started from a clean tree (see Intake), so
+  nothing else is there to lose. If a path can be neither committed nor reverted, list it under
   "Factory configuration updates" as left for the reviewer, and still publish the description:
   never end the session waiting on it.
 - **Verification by factory agents.** Some runtimes tell the main agent not to re-run builds,
@@ -185,7 +186,11 @@ failing test id with its reason, and each environment gap with its evidence. Kee
 intake -> baseline -> spec -> design -> design review -> task loop -> integration test -> acceptance -> deliver -> retrospective
 ```
 
-1. **Intake (supervisor).** Read the request and repository guidance. Create or adopt the work
+1. **Intake (supervisor).** Read the request and repository guidance. The job must start from a
+   clean working tree: `git status --porcelain` lists nothing (ignored files do not count). If it
+   is not clean, as can happen in Copilot CLI or VS Code, do not commit, stash or revert the
+   existing changes: run the job in a new worktree created from the base revision (`git worktree
+   add`), or stop and ask. Create or adopt the work
    branch (see "Runtime differences"),
    confirm `.factory-work/` is ignored, write `request.md` and `status.md`, and create the checkpoint.
    Size the job: *small* (one task, an

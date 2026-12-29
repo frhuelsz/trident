@@ -34,7 +34,8 @@ if [[ -f artifacts/id_rsa.pub ]]; then
 fi
 
 if $rcp; then
-    make bin/rcp-agent
+    # -B: the rcp-agent target does not list every package it imports (such as tools/storm/utils).
+    make -B bin/rcp-agent
     common=tests/images/tailor/common/files
     install -D -m 755 bin/rcp-agent "$common/rcp-agent"
     install -D -m 755 bin/rcp-agent tests/images/tailor/trident-mos/files/rcp-agent

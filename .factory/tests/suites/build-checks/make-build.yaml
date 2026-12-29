@@ -5,9 +5,10 @@ description: >-
   validate`, builds the Trident RPMs and the runtime container image, and
   syntax-checks every shell script.
 run: |
-  make validate-configs
-  # -B: the Makefile does not list every source file the release binaries are built from.
+  # -B: the Makefile does not list every source file the release binaries are built from. Build
+  # first, so validate-configs checks the current implementation.
   make -B bin/trident-rpms.tar.gz
+  make validate-configs
   make docker-build
   make check-sh
 pipeline: ".pipelines/templates/stages/validate_makefile/dev-build.yml: Make"
