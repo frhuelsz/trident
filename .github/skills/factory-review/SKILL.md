@@ -51,6 +51,8 @@ that are matters of taste.
 
 Assume a new test is weak until shown otherwise:
 
+- Does every test the design's test strategy assigns to this task exist? A planned test that is
+  missing is a blocking finding, unless the supervisor recorded a decision to drop it.
 - Would the test fail if the behaviour it claims to cover were broken? Check that the assertions
   test the outcome, not just that the code ran.
 - Does it exercise the real code path, or a mock that bypasses it?
