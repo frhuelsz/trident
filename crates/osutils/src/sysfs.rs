@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, Error};
+use anyhow::{bail, Context, Error};
 
 /// Read-only access to one block device's sysfs attributes.
 pub struct SysfsBlockDevice {
@@ -77,6 +77,27 @@ fn read_flag(path: &Path) -> Result<bool, Error> {
     }
 }
 
+/// Reads whether the kernel's OverlayFS index feature is enabled.
+pub fn overlay_index_enabled() -> Result<bool, Error> {
+    overlay_index_enabled_from(Path::new("/sys"))
+}
+
+/// Reads the OverlayFS index parameter beneath a sysfs root.
+fn overlay_index_enabled_from(sysfs_root: &Path) -> Result<bool, Error> {
+    let path = sysfs_root.join("module/overlay/parameters/index");
+    let value = fs::read_to_string(&path).with_context(|| {
+        format!(
+            "Failed to read OverlayFS index parameter '{}'",
+            path.display()
+        )
+    })?;
+    match value.trim() {
+        "N" => Ok(false),
+        "Y" => Ok(true),
+        value => bail!("Unexpected OverlayFS index parameter value: {value:?}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -97,6 +118,41 @@ mod tests {
         fs::write(directory.path().join("removable"), "").unwrap();
         assert!(device.is_read_only().is_err());
         assert!(device.is_removable().is_err());
+    }
+
+    #[test]
+    fn reads_overlay_index_parameter_and_rejects_unexpected_values() {
+        let directory = tempfile::tempdir().unwrap();
+        let parameter = directory.path().join("module/overlay/parameters/index");
+
+        assert!(overlay_index_enabled_from(directory.path())
+            .unwrap_err()
+            .is::<std::io::Error>());
+
+        fs::create_dir_all(parameter.parent().unwrap()).unwrap();
+        for (value, expected) in [
+            ("N\n", false),
+            ("Y\n", true),
+            (" \tN\r\n", false),
+            ("\nY \t", true),
+        ] {
+            fs::write(&parameter, value).unwrap();
+            assert_eq!(
+                overlay_index_enabled_from(directory.path()).unwrap(),
+                expected
+            );
+        }
+
+        for value in ["", "off", "0", "y", "N\nY"] {
+            fs::write(&parameter, value).unwrap();
+            let error = overlay_index_enabled_from(directory.path()).unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("Unexpected OverlayFS index parameter value"),
+                "unexpected error for {value:?}: {error:#}"
+            );
+        }
     }
 
     #[test]
