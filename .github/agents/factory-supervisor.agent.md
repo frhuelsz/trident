@@ -125,7 +125,9 @@ exact commit you delivered.
   a runtime rule about re-checking custom agents' work; see "Runtime differences".
 - Keep each subagent prompt short and specific: point at files, state the constraints and the
   time budget, and remind it to run only targeted tests during the task loop. Do not add
-  restrictions of your own beyond the protocol and the runtime's rules.
+  restrictions of your own beyond the protocol and the runtime's rules. Point roles at
+  `request.md` for the requirements instead of paraphrasing them; if you summarize, quote every
+  specified literal (error messages, names, paths, keys, values) exactly.
 
 ## Finish
 
