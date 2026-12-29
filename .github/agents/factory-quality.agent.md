@@ -27,7 +27,12 @@ repository's conventions guide relevant to the change. Read `.factory-work/<job>
 Review `.factory-work/<job>/design.md` against the spec and the repository's architecture rules, using
 the design quality bar in `factory-spec-design`. Block only on contradictions with the spec,
 missing interfaces or acceptance criteria, or structural risk: duplication of existing facilities,
-wrong placement, unsafe or untestable task plans. Write
+wrong placement, unsafe or untestable task plans, a plan disproportionate to the problem, or
+visibility wider than its callers need. Do not ask for production code to be restructured (an
+injected callback, a new dispatch type, a test seam) only so that it can be tested. When a
+required test cannot reach the behaviour without that, accept the smallest option: extract only
+the decision into a small private function and test that, or test at a higher level, or record
+the criterion as covered by a named higher-level test. Write
 `.factory-work/<job>/reviews/design-r<k>.md`.
 
 ## Code review of a task
