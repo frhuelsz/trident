@@ -5,7 +5,7 @@ An image definition lives in an `image.yaml`. The top level belongs to tailor. T
 | Field | Type | Required | Notes |
 | --- | --- | --- | --- |
 | `name` | string | yes | Image id used by CLI and slugs. Use `[A-Za-z0-9.-]+`; `_` is reserved as the slug separator. |
-| `skip` | bool | no | Default `false`. When `true`, the image is excluded from **bulk** selection — any command run with no image named (`build`, `matrix`, `slugs`, `validate`, `render`, `export`, `clean`, …), so a pipeline that runs those over all images never picks it up. Build it by naming it explicitly (`tailor build <name>`); `tailor list` marks it `(skip)`. Useful for an experimental config that isn't ready to build in CI. **Also valid in a `by-<axis>/<value>.yaml` fragment** — there it drops every cell that picks that value from bulk selection, unless the run pins that value (`-s <axis>=<value>`) or names the cell (`--cell <slug>`); a non-pinning selector like `-s arch=amd64` does *not* resurrect it. Fragment `skip` merges last-wins (a more-specific fragment may set `skip: false`). |
+| `skip` | bool | no | Default `false`. When `true`, the image is excluded from **bulk** selection — any command run with no image named (`build`, `matrix`, `slugs`, `validate`, `render`, `export`, `clean`, …), so a pipeline that runs those over all images never picks it up. Build it by naming it explicitly (`tailor build <name>`); `tailor list` marks it `(skip)`. This image-level setting does not prevent the image being built as a dependency of a selected image. Useful for an experimental config that isn't ready to build in CI. **Also valid in a `by-<axis>/<value>.yaml` fragment** — there it drops every matching cell from ordinary selection unless the run pins that value (`-s <axis>=<value>`) or names the cell (`--cell <slug>`); a non-pinning selector like `-s arch=amd64` does *not* resurrect it. Fragment `skip` merges last-wins (a more-specific fragment may set `skip: false`). |
 | `toolchain` | string or `{name, container, version?, tag?, pull?}` | no | Workspace toolchain name or inline standalone toolchain. Defaults to workspace default or built-in `latest`; `pull` defaults to `missing`. |
 | `toolsDir` | `{source}` | no | Tailor-managed IC `--tools-dir`. `source` is a `toolsDirSources` name or inline `{container, tag?, pull?}`. Always bound writable as a per-cell copy under `runtime.buildDirBase` (which defaults to `<output>/.tailor/build`). |
 | `matrix` | ordered map `axis: [values]` | no | User-defined axes; their cartesian product is the candidate cells. Omit for one cell. Declaration order controls slug order and fragment precedence — order axes widest → most-specific (so `arch` is first). |
@@ -215,9 +215,10 @@ base:
 
 `base: { image }` resolves, **per cell**, to the producer's published artifact for the paired cell,
 then behaves exactly like a `path` base. tailor builds the producer first: a single `tailor build`
-orders the images topologically, and `tailor build derived` builds `base-os` before `derived`. A
-producer rebuild re-fingerprints its consumers (their base content-hash changes), so incremental
-builds stay correct. A dependency **cycle** is a hard error.
+orders the images topologically, and `tailor build derived` builds `base-os` before `derived`. The
+paired producer cell is scheduled as required by the artifact edge, even if a fragment would
+otherwise skip that cell. A producer rebuild re-fingerprints its consumers (their base content-hash
+changes), so incremental builds stay correct. A dependency **cycle** is a hard error.
 
 **Cell pairing.** For each consuming cell, the producer cell is chosen by matching axes the two share
 (canonically `arch` — an `arm64` consumer pairs with the producer's `arm64` output), plus any
@@ -229,9 +230,15 @@ all surfaced by `tailor validate`.
 extension; tailor derives the extension (and appends `.zst` if that output is compressed). It is
 optional only when the producer declares a single output.
 
-`dependsOn: [<image>, …]` declares an **order-only** dependency: the listed images build first, but
-they contribute nothing to this image's fingerprint. Use it when an image must run after another but
-references none of its output. (An `image` base or input already implies the edge — don't restate it.)
+`dependsOn: [<image>, …]` declares an **order-only** dependency: when building a selected image,
+Tailor schedules all enabled cells of each listed prerequisite before its dependent, recursively
+including their own prerequisites. “Enabled” means the cells remaining after the prerequisite's
+matrix `selectors.include`/`exclude` rules and fragment-level `skip` are applied. The consumer's
+cell or axis selection does not narrow these prerequisite cells. An image-level `skip: true` only
+excludes that image from bulk selection; it does not stop it from being scheduled as a prerequisite.
+Unlike an artifact edge, `dependsOn` contributes nothing to the dependent's fingerprint. Use it when
+an image must run after another but references none of its output. (An `image` base or input already
+implies the edge — don't restate it.)
 
 ### Embedding an artifact with `inputs:`
 
@@ -253,8 +260,9 @@ config:
 ```
 
 `${inputs.<name>}` is substituted with the resolved producer artifact path (same per-cell pairing and
-`output`/`cell` rules as `base: { image }` above), and the artifact is content-hashed into the
-fingerprint — so a producer rebuild rebuilds this image, and you never hand-write a
+`output`/`cell` rules as `base: { image }` above). The paired producer cell is scheduled as required
+by the artifact edge, even if a fragment would otherwise skip it. The artifact is content-hashed into
+the fingerprint — so a producer rebuild rebuilds this image, and you never hand-write a
 `../…/artifacts/…` path. A `${inputs.<name>}` that names no declared input is an error. `inputs`
 entries whose kind is `image` add a build-order edge; each input `name` is unique per image.
 
