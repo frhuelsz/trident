@@ -375,7 +375,7 @@ mod tests {
         status::ServicingType,
     };
 
-    use crate::{engine::EngineContext, OS_MODIFIER_BINARY_PATH, OS_MODIFIER_NEWROOT_PATH};
+    use crate::engine::EngineContext;
 
     fn extension() -> Extension {
         Extension {
@@ -514,7 +514,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].0, Path::new(OS_MODIFIER_NEWROOT_PATH));
+        assert_eq!(calls[0].0, Path::new("/tmp/osmodifier"));
         assert_eq!(
             calls[0].1.as_ref().unwrap().enable,
             vec![SYSTEMD_SYSEXT.to_string()]
@@ -536,7 +536,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].0, Path::new(OS_MODIFIER_NEWROOT_PATH));
+        assert_eq!(calls[0].0, Path::new("/tmp/osmodifier"));
         assert_eq!(
             calls[0].1.as_ref().unwrap().enable,
             vec![SYSTEMD_CONFEXT.to_string()]
@@ -544,6 +544,7 @@ mod tests {
         assert!(calls[0].1.as_ref().unwrap().disable.is_empty());
 
         let mut ctx = empty_ctx(ServicingType::AbUpdate);
+        ctx.spec.internal_params = serde_yaml::from_str("disableHostnameCarryOver: true").unwrap();
         ctx.spec.os.sysexts.push(extension());
 
         calls.clear();
@@ -558,7 +559,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].0, Path::new(OS_MODIFIER_NEWROOT_PATH));
+        assert_eq!(calls[0].0, Path::new("/tmp/osmodifier"));
         assert_eq!(
             calls[0].1.as_ref().unwrap().enable,
             vec![SYSTEMD_SYSEXT.to_string()]
@@ -566,6 +567,7 @@ mod tests {
         assert!(calls[0].1.as_ref().unwrap().disable.is_empty());
 
         let mut ctx = empty_ctx(ServicingType::AbUpdate);
+        ctx.spec.internal_params = serde_yaml::from_str("disableHostnameCarryOver: true").unwrap();
         ctx.spec.os.confexts.push(extension());
 
         calls.clear();
@@ -580,7 +582,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].0, Path::new(OS_MODIFIER_NEWROOT_PATH));
+        assert_eq!(calls[0].0, Path::new("/tmp/osmodifier"));
         assert_eq!(
             calls[0].1.as_ref().unwrap().enable,
             vec![SYSTEMD_CONFEXT.to_string()]
@@ -640,7 +642,7 @@ mod tests {
                 })
                 .unwrap();
             assert_eq!(calls.len(), 1);
-            assert_eq!(calls[0].0, Path::new(OS_MODIFIER_BINARY_PATH));
+            assert_eq!(calls[0].0, Path::new("/usr/bin/osmodifier"));
             let services = calls[0].1.as_ref().unwrap();
             assert_eq!(
                 services.enable,
