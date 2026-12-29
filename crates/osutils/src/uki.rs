@@ -10,6 +10,8 @@ use anyhow::{Context, Error, Result};
 pub const UKI_ADDON_DIR_SUFFIX: &str = ".extra.d";
 /// UKI Addon file suffix.
 pub const UKI_ADDON_FILE_SUFFIX: &str = ".addon.efi";
+/// UKI credential file suffix.
+pub const UKI_CREDENTIAL_FILE_SUFFIX: &str = ".cred";
 
 /// Returns the path to the addon directory associated with the given UKI file,
 /// which is expected to be named `<UKI_filename>.extra.d/`. For example, if the
