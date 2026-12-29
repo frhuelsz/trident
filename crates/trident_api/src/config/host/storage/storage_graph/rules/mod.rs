@@ -528,10 +528,33 @@ impl PartitionType {
             Self::Tmp => AllowBlockList::new_allow(["/var/tmp"]),
             Self::Usr => AllowBlockList::new_allow(["/usr"]),
             Self::UsrVerity => AllowBlockList::None,
+            Self::UsrVeritySig => AllowBlockList::None,
             Self::Var => AllowBlockList::new_allow(["/var"]),
             Self::Xbootldr => AllowBlockList::new_allow(["/boot"]),
             Self::Unknown(_) => AllowBlockList::Any,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn usr_verity_signature_has_no_mountpoints_or_verity_role() {
+        let partition_type = PartitionType::UsrVeritySig;
+
+        assert_eq!(partition_type.valid_mountpoints(), AllowBlockList::None);
+        assert_eq!(partition_type.to_verity(), None);
+
+        assert!(!SpecialReferenceKind::VerityDataDevice
+            .allowed_partition_types()
+            .unwrap()
+            .contains(partition_type));
+        assert!(!SpecialReferenceKind::VerityHashDevice
+            .allowed_partition_types()
+            .unwrap()
+            .contains(partition_type));
     }
 }
 
