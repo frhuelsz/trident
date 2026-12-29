@@ -42,6 +42,17 @@ Within Rust, `make test` also stops at the first failing command. If the workspa
 run the unreached client check separately:
 `cargo test --locked -p trident-client --all-features --no-fail-fast`.
 
+When a task introduces a helper before dependent tasks add its callers, the package Clippy
+commands above can fail on the expected denied `dead_code` lint in that intermediate state.
+Do not suppress the lint; verify the focused tests and formatting, then run both Clippy variants
+after the callers are integrated.
+
+The test-impact selector's catalog consistency command is
+`python3 .github/skills/factory-tests/select.py check`. It has reported catalog paths absent
+from the checkout on the base revision as well as on changes. Compare against the base before
+attributing such a report to the current change, and avoid unrelated catalog cleanup during a
+product task.
+
 Baseline observations to recheck, not assumed current failures:
 - Storage tests in `crates/trident/src/subsystems/storage/mod.rs` use a fixture disk path
   that may not exist on a runner. Missing it caused two tests to fail on a hosted runner;
