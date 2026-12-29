@@ -957,43 +957,69 @@ impl Debug for TridentError {
         }
 
         writeln!(f, "\nContext:")?;
-        writeln!(
-            f,
-            "    0: {} at {}:{}",
-            self.0.kind,
-            self.0.location.file(),
-            self.0.location.line()
-        )?;
 
-        let mut index = 1;
-        for (context, location) in self.0.context.iter() {
-            for (j, line) in context.split('\n').enumerate() {
-                if j == 0 {
-                    write!(f, "{index: >5}: ")?;
-                } else {
-                    f.write_str("\n       ")?;
-                }
-                f.write_str(line)?;
-            }
-            writeln!(f, " at {}:{}", location.file(), location.line())?;
-            index += 1;
-        }
-
+        let mut sources = Vec::new();
         if let Some(ref source) = self.0.source {
             let mut source: Option<&dyn std::error::Error> = Some(source.as_ref());
-            while let Some(e) = source {
-                for (i, line) in e.to_string().split('\n').enumerate() {
-                    if i == 0 {
-                        write!(f, "{index: >5}: ")?;
+            while let Some(error) = source {
+                sources.push(error.to_string());
+                source = error.source();
+            }
+        }
+
+        let entry_count = self.0.context.len() + 1 + sources.len();
+        let max_index = entry_count - 1;
+
+        // Keep the historical bytes for the no-message, single-digit-index case.
+        if self.0.context.is_empty() && max_index < 10 {
+            writeln!(
+                f,
+                "    0: {} at {}:{}",
+                self.0.kind,
+                self.0.location.file(),
+                self.0.location.line()
+            )?;
+
+            for (index, source) in sources.iter().enumerate() {
+                for (line_index, line) in source.split('\n').enumerate() {
+                    if line_index == 0 {
+                        write!(f, "{: >5}: ", index + 1)?;
                     } else {
                         f.write_str("\n       ")?;
                     }
                     f.write_str(line)?;
                 }
                 f.write_char('\n')?;
-                source = e.source();
-                index += 1;
             }
+            return Ok(());
+        }
+
+        let index_width = 4 + max_index.to_string().len();
+        let continuation_indent = " ".repeat(index_width + 2);
+        let mut index = 0;
+        let mut write_entry = |text: &str, location: Option<&Location<'_>>| {
+            for (line_index, line) in text.split('\n').enumerate() {
+                if line_index == 0 {
+                    write!(f, "{index:>index_width$}: ")?;
+                } else {
+                    write!(f, "\n{continuation_indent}")?;
+                }
+                f.write_str(line)?;
+            }
+            if let Some(location) = location {
+                write!(f, " at {}:{}", location.file(), location.line())?;
+            }
+            f.write_char('\n')?;
+            index += 1;
+            Ok::<(), std::fmt::Error>(())
+        };
+
+        for (context, location) in self.0.context.iter().rev() {
+            write_entry(context, Some(location))?;
+        }
+        write_entry(&self.0.kind.to_string(), Some(self.0.location))?;
+        for source in &sources {
+            write_entry(source, None)?;
         }
         Ok(())
     }
@@ -1124,6 +1150,128 @@ mod tests {
                 error.0.location.file(),
                 error.0.location.line(),
             ),
+        );
+    }
+
+    #[test]
+    fn test_error_debug_issue_144_one_message() {
+        let error = Err::<(), _>(anyhow::anyhow!("z"))
+            .context("x\ny")
+            .structured(InternalError::Internal("w"))
+            .message("some message")
+            .unwrap_err();
+        let message_location = error.0.context[0].1;
+        let kind_location = error.0.location;
+        assert_eq!(
+            format!("{error:?}"),
+            format!(
+                "Trident failed due to an internal error\n\nContext:\n    0: some message at {}:{}\n    1: Internal error: w at {}:{}\n    2: x\n       y\n    3: z\n",
+                message_location.file(),
+                message_location.line(),
+                kind_location.file(),
+                kind_location.line(),
+            ),
+        );
+    }
+
+    #[test]
+    fn test_error_debug_messages_are_newest_first() {
+        let error = Err::<(), _>(
+            Err::<(), _>(anyhow::anyhow!("source"))
+                .structured(InternalError::Internal("kind"))
+                .unwrap_err(),
+        )
+        .message("first")
+        .message("second")
+        .unwrap_err();
+        let first = error.0.context[0].1;
+        let second = error.0.context[1].1;
+        assert_eq!(
+            format!("{error:?}"),
+            format!(
+                "Trident failed due to an internal error\n\nContext:\n    0: second at {}:{}\n    1: first at {}:{}\n    2: Internal error: kind at {}:{}\n    3: source\n",
+                second.file(),
+                second.line(),
+                first.file(),
+                first.line(),
+                error.0.location.file(),
+                error.0.location.line(),
+            ),
+        );
+    }
+
+    #[test]
+    fn test_error_debug_index_width_and_multiline_kind() {
+        for (context_count, width) in [(9, 5), (10, 6), (99, 6), (100, 7)] {
+            let mut error = TridentError::new(InternalError::Internal("kind\ncontinued"));
+            for _ in 0..context_count {
+                error
+                    .0
+                    .context
+                    .push((Cow::Borrowed("context"), Location::caller()));
+            }
+
+            let output = format!("{error:?}");
+            assert!(
+                output.contains(&format!(
+                    "{:>width$}: Internal error: kind\n{}continued at ",
+                    context_count,
+                    " ".repeat(width + 2),
+                )),
+                "{output:?}"
+            );
+            assert!(output.ends_with('\n'));
+        }
+    }
+
+    #[test]
+    fn test_error_debug_legacy_multiline_kind_without_messages() {
+        let error = TridentError::new(InternalError::Internal("kind\ncontinued"));
+        assert_eq!(
+            format!("{error:?}"),
+            format!(
+                "Trident failed due to an internal error\n\nContext:\n    0: Internal error: kind\ncontinued at {}:{}\n",
+                error.0.location.file(),
+                error.0.location.line(),
+            ),
+        );
+    }
+
+    #[test]
+    fn test_error_debug_multiline_context_and_source_at_width_six() {
+        let mut source = anyhow::anyhow!("leaf\nsource-continuation");
+        for index in 0..9 {
+            source = source.context(format!("source-{index}\nsource-continuation"));
+        }
+        let error = Err::<(), _>(TridentError::with_source(
+            InternalError::Internal("kind"),
+            source,
+        ))
+        .message("message\nmessage-continuation")
+        .unwrap_err();
+        let output = format!("{error:?}");
+        let continuation = " ".repeat(8);
+
+        assert!(output.contains(&format!("{continuation}message-continuation at ")));
+        assert!(output.contains(&format!("\n{continuation}source-continuation\n")));
+        assert!(output.ends_with('\n'));
+    }
+
+    #[test]
+    fn test_error_debug_source_chain_controls_index_width_and_order() {
+        let mut source = anyhow::anyhow!("leaf");
+        for index in 0..10 {
+            source = source.context(format!("source-{index}"));
+        }
+        let error = TridentError::with_source(InternalError::Internal("kind"), source);
+        let output = format!("{error:?}");
+
+        assert!(output.contains(&format!("{:>6}: Internal error: kind at ", 0)));
+        assert!(output.contains(&format!("{:>6}: source-9\n", 1)));
+        assert!(output.contains(&format!("{:>6}: leaf\n", 11)));
+        assert!(
+            output.find("source-9").unwrap() < output.find("source-0").unwrap()
+                && output.find("source-0").unwrap() < output.find("leaf").unwrap()
         );
     }
 }
