@@ -96,9 +96,11 @@ this protocol; everything else applies unchanged.
   `Pull request description (use verbatim)`, so the main agent can publish it unchanged.
 - **Clean working tree at the end.** A runtime may commit whatever is left in the working tree
   when the session ends, under a generic message. Before the final report the supervisor runs
-  `git status`: every remaining change is either committed under the rules above, with the
-  `factory: ` / `factory(agents): ` split, or reverted. Never leave a change you chose not to
-  publish in the tree.
+  `git status`. The analyst's declared `files` are part of the job's delivery: commit them with
+  the `factory: ` / `factory(agents): ` split, never revert them as unrelated. Revert only
+  changes no agent declared. If a path can be neither committed nor reverted, list it under
+  "Factory configuration updates" as left for the reviewer, and still publish the description:
+  never end the session waiting on it.
 - **Verification by factory agents.** Some runtimes tell the main agent not to re-run builds,
   linters or tests on work a custom agent has completed. That rule is about the supervisor
   repeating work itself. It does not apply to `factory-quality` and `factory-tester`, whose role
