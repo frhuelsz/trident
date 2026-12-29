@@ -8,7 +8,7 @@
 
 use quick_xml::{
     events::{BytesDecl, Event},
-    Writer,
+    Reader, Writer,
 };
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -346,6 +346,69 @@ pub(super) struct Package {
 pub(super) fn parse_response(body: &str) -> Result<Response, String> {
     let deserializer = &mut quick_xml::de::Deserializer::from_str(body);
     serde_path_to_error::deserialize(deserializer).map_err(|e| e.to_string())
+}
+
+/// Parses the diagnostic response after requiring one `<response>` document
+/// root and complete input consumption. Normal Omaha operations intentionally
+/// continue to use `parse_response()` directly.
+pub(super) fn parse_reachability_response(body: &str) -> Result<Response, String> {
+    let mut reader = Reader::from_str(body);
+    let mut depth = 0usize;
+    let mut root_seen = false;
+    let mut root_closed = false;
+
+    loop {
+        match reader.read_event().map_err(|err| err.to_string())? {
+            Event::Start(start) => {
+                if depth == 0 {
+                    if root_seen || start.name().as_ref() != b"response" {
+                        return Err("expected exactly one <response> root".to_string());
+                    }
+                    root_seen = true;
+                }
+                depth += 1;
+            }
+            Event::Empty(empty) => {
+                if depth == 0 {
+                    if root_seen || empty.name().as_ref() != b"response" {
+                        return Err("expected exactly one <response> root".to_string());
+                    }
+                    root_seen = true;
+                    root_closed = true;
+                }
+            }
+            Event::End(_) => {
+                if depth == 0 {
+                    return Err("unexpected closing element outside <response>".to_string());
+                }
+                depth -= 1;
+                if depth == 0 {
+                    root_closed = true;
+                }
+            }
+            Event::Text(text) if depth == 0 || root_closed => {
+                let text = text.decode().map_err(|err| err.to_string())?;
+                if !text.trim().is_empty() {
+                    return Err("unexpected content outside <response>".to_string());
+                }
+            }
+            Event::CData(_) if depth == 0 || root_closed => {
+                return Err("unexpected content outside <response>".to_string());
+            }
+            Event::DocType(_) if root_seen => {
+                return Err("unexpected doctype after <response>".to_string());
+            }
+            Event::Eof => {
+                if root_seen && depth == 0 && root_closed {
+                    break;
+                }
+                return Err("incomplete or missing <response> root".to_string());
+            }
+            _ => {}
+        }
+    }
+
+    parse_response(body)
 }
 
 #[cfg(test)]

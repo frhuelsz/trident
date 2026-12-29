@@ -181,6 +181,33 @@ mod tests {
     }
 
     #[test]
+    fn test_check_nebraska_reachable_rejects_wrong_root_and_trailing_garbage() {
+        for response in [
+            r#"<?xml version="1.0" encoding="UTF-8"?><notresponse protocol="3.0" server="mock"><app appid="test" status="ok"/></notresponse>"#,
+            r#"<?xml version="1.0" encoding="UTF-8"?><response protocol="3.0" server="mock"><app appid="test" status="ok"/></response>garbage"#,
+        ] {
+            let mut server = Server::new();
+            let omaha_mock = server
+                .mock("POST", "/")
+                .with_status(200)
+                .with_body(response)
+                .expect(1)
+                .create();
+
+            let err = check_nebraska_reachable(
+                &Url::parse(&server.url()).unwrap(),
+                "test",
+                "track",
+                IdSource::MachineIdHashed,
+            )
+            .unwrap_err();
+            assert!(matches!(err, AgentError::Nebraska(_)));
+
+            omaha_mock.assert();
+        }
+    }
+
+    #[test]
     fn test_check_nebraska_reachable_fails_on_http_error() {
         for http_status in [400, 500] {
             let mut server = Server::new();

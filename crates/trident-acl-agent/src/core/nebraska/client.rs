@@ -424,7 +424,7 @@ impl<T: Transport> Client<T> {
     /// an update check, ping, or event.
     pub(crate) fn check_reachable(&self, current_version: &Version) -> Result<(), NebraskaError> {
         let app = self.app(current_version);
-        let response = self.send(app)?;
+        let response = self.send_reachable(app)?;
         self.app_response(&response)?;
         Ok(())
     }
@@ -601,6 +601,19 @@ impl<T: Transport> Client<T> {
 
     /// Serializes, sends, and parses a request/response round-trip.
     fn send(&self, app: App) -> Result<wire::Response, NebraskaError> {
+        self.send_with_parser(app, wire::parse_response)
+    }
+
+    /// Sends a reachability request using its stricter, diagnostic-only parser.
+    fn send_reachable(&self, app: App) -> Result<wire::Response, NebraskaError> {
+        self.send_with_parser(app, wire::parse_reachability_response)
+    }
+
+    fn send_with_parser(
+        &self,
+        app: App,
+        parser: fn(&str) -> Result<wire::Response, String>,
+    ) -> Result<wire::Response, NebraskaError> {
         let request = wire::request_for(app, self.client_version.clone());
         let body = request
             .to_xml()
@@ -612,7 +625,7 @@ impl<T: Transport> Client<T> {
         );
         let text = self.transport.post_xml(&self.endpoint, &body)?;
         trace!("Nebraska response: {} bytes", text.len());
-        let response = wire::parse_response(&text).map_err(NebraskaError::Parse)?;
+        let response = parser(&text).map_err(NebraskaError::Parse)?;
         trace!("Nebraska response: {}", summarize(&response));
         Ok(response)
     }
