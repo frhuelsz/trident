@@ -70,6 +70,18 @@ These are mandatory, and review blocks on them.
 Address every blocking and major finding in the latest review. For each one, either fix it or
 explain with evidence why it is wrong. Do not reopen unrelated parts of the change.
 
+## Never
+
+These restate the binding rules in `factory-protocol` that apply to you.
+
+- Commit, add or force-add anything under `.factory-work/`.
+- Weaken, skip or delete a test, threshold or check to make something pass.
+- Report a timeout, an unrun check or an environment gap as a pass.
+- Record environment facts (versions, paths, revisions) except as copied from command output, or
+  install or switch tools to match a record.
+- Commit, push or switch branches.
+- Change files outside your task's territory.
+
 ## Finishing
 
 - Do not commit, push or switch branches; the supervisor commits approved work.

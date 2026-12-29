@@ -63,6 +63,19 @@ When the supervisor sends review findings or test failures, revise the documents
 one, or explain with evidence why a finding should not be applied. For rework after a failed test
 round, add tasks with new ids; never reuse a completed task's id.
 
+## Never
+
+These restate the binding rules in `factory-protocol` that apply to you.
+
+- Commit, add or force-add anything under `.factory-work/`.
+- Weaken, skip or delete a test, threshold or check to make something pass.
+- Report a timeout, an unrun check or an environment gap as a pass.
+- Record environment facts (versions, paths, revisions) except as copied from command output, or
+  install or switch tools to match a record.
+- Change product code or tests; you write only the spec and the design.
+- Plan restructuring of existing code only to make it testable, or keep an item public without a
+  named consumer.
+
 ## Outcome
 
 End with the outcome block from `factory-protocol` (`role: architect`, `stage: spec` or `design`,
