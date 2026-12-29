@@ -7,6 +7,7 @@ use std::{
 use anyhow::{bail, Context, Error};
 use filesystem::FileSystemData;
 use log::{debug, trace};
+use osutils::osrelease::{Distro, OsRelease};
 
 use trident_api::{
     config::{HostConfiguration, Partition, VerityDevice},
@@ -395,6 +396,21 @@ impl EngineContext {
             .and_then(|p| p.max_window_log)
     }
 
+    /// Returns the OS release from the image, or an empty OS release when no image is present.
+    #[allow(dead_code)]
+    pub(crate) fn image_os_release(&self) -> &OsRelease {
+        match self.image.as_ref() {
+            Some(image) => image.os_release(),
+            None => &OsRelease::EMPTY,
+        }
+    }
+
+    /// Returns the distro classified from the OS release in the image.
+    #[allow(dead_code)]
+    pub(crate) fn image_distro(&self) -> Distro {
+        self.image_os_release().get_distro()
+    }
+
     /// Returns the threshold and interval for reporting slow streaming speed.
     pub(crate) fn read_monitor_params(&self) -> Result<(f64, Duration), TridentError> {
         Ok((
@@ -425,6 +441,7 @@ mod tests {
     use const_format::formatcp;
     use maplit::btreemap;
 
+    use crate::osimage::mock::MockOsImage;
     use osutils::testutils::repart::TEST_DISK_DEVICE_PATH;
 
     use trident_api::config::{
@@ -432,6 +449,30 @@ mod tests {
         MountOptions, MountPoint, Partition, PartitionSize, PartitionType, Raid, RaidLevel,
         SoftwareRaidArray, Storage, VerityDevice,
     };
+
+    #[test]
+    fn test_image_os_release_and_distro() {
+        let os_release = OsRelease {
+            id: Some("ubuntu".into()),
+            version_id: Some("24.04".into()),
+            ..Default::default()
+        };
+        let mut mock_image = MockOsImage::new();
+        mock_image.os_release = os_release.clone();
+
+        let ctx = EngineContext::default().with_image(mock_image);
+
+        assert_eq!(ctx.image_os_release(), &os_release);
+        assert_eq!(ctx.image_distro(), Distro::Ubuntu);
+    }
+
+    #[test]
+    fn test_image_os_release_empty_without_image() {
+        let ctx = EngineContext::default();
+
+        assert_eq!(ctx.image_os_release(), &OsRelease::EMPTY);
+        assert_eq!(ctx.image_distro(), Distro::Other);
+    }
 
     #[test]
     fn test_get_root_block_device_path() {
