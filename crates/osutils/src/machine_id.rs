@@ -2,10 +2,12 @@ use std::{fs, path::Path};
 
 use anyhow::{ensure, Context, Error};
 use sha2::{Digest, Sha384};
+use sysdefs::osuuid::OsUuid;
 use uuid::Uuid;
 
 const MACHINE_ID_FILE: &str = "/etc/machine-id";
 const BOOT_ID_FILE: &str = "/proc/sys/kernel/random/boot_id";
+const PRODUCT_UUID_FILE: &str = "/sys/class/dmi/id/product_uuid";
 const PROC_STAT_FILE: &str = "/proc/stat";
 
 #[derive(Debug, Clone, Copy)]
@@ -76,6 +78,17 @@ pub fn boot_id() -> Result<String, Error> {
     MachineId::boot_id()
 }
 
+pub fn read_product_uuid() -> Result<OsUuid, Error> {
+    read_product_uuid_inner(PRODUCT_UUID_FILE)
+}
+
+fn read_product_uuid_inner(path: impl AsRef<Path>) -> Result<OsUuid, Error> {
+    let path = path.as_ref();
+    let contents = fs::read_to_string(path)
+        .with_context(|| format!("Failed to read product UUID from '{}'", path.display()))?;
+    Ok(OsUuid::from(contents.trim()))
+}
+
 /// Returns the current boot's start time as Unix epoch seconds, read from
 /// `/proc/stat`'s `btime` line - the same absolute wall-clock boot
 /// timestamp `systemctl show -p KernelTimestamp` exposes, but read directly
@@ -138,5 +151,39 @@ mod tests {
     #[test]
     fn boot_time_inner_errors_for_missing_file() {
         assert!(boot_time_inner("/nonexistent/proc-stat-for-test").is_err());
+    }
+
+    #[test]
+    fn read_product_uuid_inner_trims_and_parses_uuid() {
+        let dir = tempfile::tempdir().expect("failed to create temp dir");
+        let path = dir.path().join("product_uuid");
+        fs::write(&path, "  12345678-1234-5678-90ab-cdef12345678\n")
+            .expect("failed to write test file");
+
+        let uuid = read_product_uuid_inner(&path).expect("should read product UUID");
+
+        assert_eq!(uuid, OsUuid::from("12345678-1234-5678-90ab-cdef12345678"));
+        assert_eq!(uuid.to_string(), "12345678-1234-5678-90ab-cdef12345678");
+    }
+
+    #[test]
+    fn read_product_uuid_inner_trims_relaxed_uuid_text() {
+        let dir = tempfile::tempdir().expect("failed to create temp dir");
+        let path = dir.path().join("product_uuid");
+        fs::write(&path, "  product-id\n").expect("failed to write test file");
+
+        let uuid = read_product_uuid_inner(&path).expect("should read product UUID");
+
+        assert_eq!(uuid, OsUuid::Relaxed("product-id".to_string()));
+    }
+
+    #[test]
+    fn read_product_uuid_inner_errors_for_missing_file() {
+        let dir = tempfile::tempdir().expect("failed to create temp dir");
+        let path = dir.path().join("missing_product_uuid");
+
+        let error = read_product_uuid_inner(&path).unwrap_err();
+
+        assert!(error.to_string().contains("product UUID"));
     }
 }
