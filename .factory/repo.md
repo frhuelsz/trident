@@ -27,6 +27,16 @@ stop_new_work_at: 0.7       # start no new rework loop or task after this fracti
 | Full source validation (integration test) | `scripts/cloud-agent/validate.sh all` |
 | Validation groups | `scripts/cloud-agent/validate.sh format`, `rust`, `go` or `tailor` |
 
+Tailor is a separate Cargo workspace. Run its targeted checks from `tools/tailor`, for example
+`cd tools/tailor && cargo +1.98.1 test --locked -p tailor --test dependencies` and
+`cd tools/tailor && cargo +1.98.1 fmt --all -- --check`; its toolchain is pinned in
+`tools/tailor/rust-toolchain.toml`. The full Tailor group copies the workspace to a scratch
+directory; see `scripts/cloud-agent/validate.sh`.
+
+When testing mutations in a disposable Tailor workspace, use a separate Cargo target directory
+as well. A shared target retained mutated artifacts after the source copy was removed; isolating
+both source and target avoided contaminating the unmodified run.
+
 `validate.sh` runs source-only validation that does not need virtual machine images. Tests that
 need images, hardware or the end-to-end environments cannot run in the factory; record the
 acceptance criteria that depend on them as `unverified (environment)` with what a human must run.
