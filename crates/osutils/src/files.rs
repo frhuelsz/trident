@@ -222,26 +222,38 @@ fn read_umask() -> Result<u32, Error> {
 /// need the original SELinux context should run `restorecon` after this
 /// function returns.
 pub fn atomic_write_file(path: &Path, content: &str) -> Result<(), Error> {
+    atomic_write_bytes(path, content.as_bytes(), None)
+}
+
+/// Atomically replace `path` with `content`.
+///
+/// Writes to a temp file in the same directory and fsyncs it before renaming,
+/// guaranteeing that readers never see a partial write. When `permissions` is
+/// provided, those permissions are applied and the existing destination
+/// ownership is preserved. When omitted, ownership and permissions are
+/// preserved from the original file if it exists, or `0666 & !umask` is
+/// applied for a new file. Ownership-preservation failures are returned.
+///
+/// **Note:** Extended attributes (including SELinux labels) are *not*
+/// preserved because the rename replaces the original inode. Callers that
+/// need the original SELinux context should run `restorecon` after this
+/// function returns.
+pub fn atomic_write_bytes(
+    path: &Path,
+    content: &[u8],
+    permissions: Option<&Permissions>,
+) -> Result<(), Error> {
     let parent = path.parent().context("Cannot determine parent directory")?;
 
     let mut tmp = NamedTempFile::new_in(parent)
         .with_context(|| format!("Failed to create temp file in '{}'", parent.display()))?;
 
-    tmp.write_all(content.as_bytes())
+    tmp.write_all(content)
         .with_context(|| format!("Failed to write temp file for '{}'", path.display()))?;
 
     tmp.flush()
         .with_context(|| format!("Failed to flush temp file for '{}'", path.display()))?;
 
-    // fsync the temp file before rename to ensure data is on disk. Without
-    // this, a power loss between rename and dirty-page flush could leave the
-    // file zero-length.
-    tmp.as_file()
-        .sync_all()
-        .with_context(|| format!("Failed to fsync temp file for '{}'", path.display()))?;
-
-    // Preserve ownership and permissions from the original file, or apply
-    // 0666 & !umask for new files to match fs::write / open(O_CREAT) behavior.
     match fs::metadata(path) {
         Ok(metadata) => {
             unistd::fchown(
@@ -251,12 +263,14 @@ pub fn atomic_write_file(path: &Path, content: &str) -> Result<(), Error> {
             )
             .with_context(|| {
                 format!(
-                    "Failed to set ownership on temp file for '{}'",
+                    "Failed to preserve ownership on temp file for '{}'",
                     path.display()
                 )
             })?;
 
-            fs::set_permissions(tmp.path(), metadata.permissions()).with_context(|| {
+            let existing_permissions = metadata.permissions();
+            let permissions = permissions.unwrap_or(&existing_permissions);
+            fs::set_permissions(tmp.path(), permissions.clone()).with_context(|| {
                 format!(
                     "Failed to set permissions on temp file for '{}'",
                     path.display()
@@ -264,16 +278,27 @@ pub fn atomic_write_file(path: &Path, content: &str) -> Result<(), Error> {
             })?;
         }
         Err(e) if e.kind() == ErrorKind::NotFound => {
-            // New file: apply 0666 masked by the process umask, matching
-            // fs::write / open(O_CREAT, 0666) behavior. Read umask from
-            // /proc/self/status to avoid the thread-unsafe umask(2) dance.
-            let mode = 0o666 & !read_umask()?;
-            fs::set_permissions(tmp.path(), Permissions::from_mode(mode)).with_context(|| {
-                format!(
-                    "Failed to set default permissions on temp file for '{}'",
-                    path.display()
-                )
-            })?;
+            if let Some(permissions) = permissions {
+                fs::set_permissions(tmp.path(), permissions.clone()).with_context(|| {
+                    format!(
+                        "Failed to set permissions on temp file for '{}'",
+                        path.display()
+                    )
+                })?;
+            } else {
+                // New file: apply 0666 masked by the process umask, matching
+                // fs::write / open(O_CREAT, 0666) behavior. Read umask from
+                // /proc/self/status to avoid the thread-unsafe umask(2) dance.
+                let mode = 0o666 & !read_umask()?;
+                fs::set_permissions(tmp.path(), Permissions::from_mode(mode)).with_context(
+                    || {
+                        format!(
+                            "Failed to set default permissions on temp file for '{}'",
+                            path.display()
+                        )
+                    },
+                )?;
+            }
         }
         Err(e) => {
             return Err(
@@ -281,6 +306,12 @@ pub fn atomic_write_file(path: &Path, content: &str) -> Result<(), Error> {
             );
         }
     }
+
+    // Sync after applying permissions to ensure both contents and mode are
+    // durable before the atomic rename.
+    tmp.as_file()
+        .sync_all()
+        .with_context(|| format!("Failed to fsync temp file for '{}'", path.display()))?;
 
     tmp.persist(path)
         .map_err(|e| anyhow!("Atomic rename failed for '{}': {}", path.display(), e.error))?;
@@ -302,6 +333,41 @@ mod tests {
     use super::*;
 
     use tempfile::tempdir;
+
+    fn set_different_supplementary_group(path: &Path) -> Option<(u32, u32)> {
+        let current = fs::metadata(path).unwrap();
+        let groups = unistd::getgroups().unwrap();
+        let group_ids = groups
+            .iter()
+            .map(|group| group.as_raw())
+            .collect::<Vec<_>>();
+        // Prefer gid 100 when present, as it is an available supplementary
+        // group on the factory runner; otherwise use any alternate group.
+        let Some(other_gid) = group_ids
+            .iter()
+            .copied()
+            .find(|gid| *gid == 100 && *gid != current.gid())
+            .or_else(|| group_ids.iter().copied().find(|gid| *gid != current.gid()))
+        else {
+            eprintln!(
+                "Supplementary-group ownership check unavailable: no alternate group in the process group list"
+            );
+            return None;
+        };
+        unistd::chown(
+            path,
+            Some(Uid::from_raw(current.uid())),
+            Some(Gid::from_raw(other_gid)),
+        )
+        .unwrap_or_else(|error| {
+            panic!("Could not set fixture to supplementary gid {other_gid}: {error}")
+        });
+
+        let changed = fs::metadata(path).unwrap();
+        assert_eq!(changed.uid(), current.uid());
+        assert_eq!(changed.gid(), other_gid);
+        Some((changed.uid(), changed.gid()))
+    }
 
     #[test]
     fn test_create_file() {
@@ -490,6 +556,23 @@ mod tests {
     }
 
     #[test]
+    fn test_atomic_write_replaces_inode_instead_of_updating_hard_links() {
+        let tmp = tempdir().unwrap();
+        let path = tmp.path().join("existing.conf");
+        let old_inode_link = tmp.path().join("old-inode.conf");
+        fs::write(&path, "old content\n").unwrap();
+        fs::hard_link(&path, &old_inode_link).unwrap();
+
+        atomic_write_file(&path, "new content\n").unwrap();
+
+        assert_eq!(
+            fs::read_to_string(&old_inode_link).unwrap(),
+            "old content\n"
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new content\n");
+    }
+
+    #[test]
     fn test_atomic_write_preserves_permissions() {
         let tmp = tempdir().unwrap();
         let path = tmp.path().join("perms.conf");
@@ -500,6 +583,93 @@ mod tests {
 
         let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o640, "Expected mode 0640, got {mode:04o}");
+    }
+
+    #[test]
+    fn test_atomic_write_bytes_uses_explicit_permissions() {
+        let tmp = tempdir().unwrap();
+        let path = tmp.path().join("machine-id");
+        fs::write(&path, b"old contents").unwrap();
+        fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
+
+        let content = [0x00, 0x7f, 0xff];
+        let permissions = Permissions::from_mode(0o444);
+        atomic_write_bytes(&path, &content, Some(&permissions)).unwrap();
+
+        assert_eq!(fs::read(&path).unwrap(), content);
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o444, "Expected mode 0444, got {mode:04o}");
+    }
+
+    #[test]
+    fn test_atomic_write_bytes_preserves_supplementary_destination_group() {
+        let tmp = tempdir().unwrap();
+        let path = tmp.path().join("machine-id");
+        fs::write(&path, b"old contents").unwrap();
+        let Some((uid, gid)) = set_different_supplementary_group(&path) else {
+            return;
+        };
+
+        let permissions = Permissions::from_mode(0o444);
+        atomic_write_bytes(&path, b"new contents", Some(&permissions)).unwrap();
+
+        let metadata = fs::metadata(&path).unwrap();
+        assert_eq!((metadata.uid(), metadata.gid()), (uid, gid));
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o444);
+    }
+
+    #[test]
+    fn test_atomic_write_file_preserves_supplementary_destination_group() {
+        let tmp = tempdir().unwrap();
+        let path = tmp.path().join("existing.conf");
+        fs::write(&path, "old contents").unwrap();
+        let Some((uid, gid)) = set_different_supplementary_group(&path) else {
+            return;
+        };
+
+        atomic_write_file(&path, "new contents").unwrap();
+
+        let metadata = fs::metadata(&path).unwrap();
+        assert_eq!((metadata.uid(), metadata.gid()), (uid, gid));
+    }
+
+    #[test]
+    #[ignore = "requires privilege to assign a different uid; run explicitly in a privileged test environment"]
+    fn test_atomic_write_variants_preserve_different_destination_uid() {
+        let tmp = tempdir().unwrap();
+        let explicit_path = tmp.path().join("explicit-permissions");
+        let legacy_path = tmp.path().join("legacy");
+        fs::write(&explicit_path, b"old contents").unwrap();
+        fs::write(&legacy_path, b"old contents").unwrap();
+
+        for path in [&explicit_path, &legacy_path] {
+            let current = fs::metadata(path).unwrap();
+            let other_uid = if current.uid() == 65534 { 65533 } else { 65534 };
+            unistd::chown(
+                path,
+                Some(Uid::from_raw(other_uid)),
+                Some(Gid::from_raw(current.gid())),
+            )
+            .unwrap();
+        }
+
+        let explicit_before = fs::metadata(&explicit_path).unwrap();
+        let explicit_owner = (explicit_before.uid(), explicit_before.gid());
+        atomic_write_bytes(
+            &explicit_path,
+            b"new contents",
+            Some(&Permissions::from_mode(0o444)),
+        )
+        .unwrap();
+        let explicit_after = fs::metadata(&explicit_path).unwrap();
+        assert_eq!((explicit_after.uid(), explicit_after.gid()), explicit_owner);
+        assert_eq!(explicit_after.permissions().mode() & 0o777, 0o444);
+
+        let legacy_before = fs::metadata(&legacy_path).unwrap();
+        let legacy_owner = (legacy_before.uid(), legacy_before.gid());
+        atomic_write_file(&legacy_path, "new contents").unwrap();
+        let legacy_after = fs::metadata(&legacy_path).unwrap();
+        assert_eq!((legacy_after.uid(), legacy_after.gid()), legacy_owner);
     }
 
     #[test]
