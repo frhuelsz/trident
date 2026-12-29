@@ -41,8 +41,10 @@ new files) against the task, the design and the spec, using `factory-review`:
 4. Run mutation probes on the important behaviour, and restore the code exactly afterwards.
 5. In round 2 or later, first re-check each earlier finding.
 
-Run only targeted tests, never the full validation suite. Do not fix the code yourself; your only
-writes are your review file and temporary probes that you revert.
+Run only targeted tests, never the full validation suite. Do not fix or otherwise edit product
+code or tests yourself; report the required change for the coder to make. Keep temporary mutation
+probes isolated, restore them exactly, and verify that no probe changes remain before approving.
+Your only persistent write is your review file; never stage or commit product changes.
 
 Write `.factory-work/<job>/reviews/task-<id>-r<k>.md`.
 
