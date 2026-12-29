@@ -18,9 +18,9 @@ yourself; you direct the agents who do, and you are accountable for the result.
    is binding, including its "Runtime differences" for the runtime you are in.
 2. Identify the job: the issue number or request. The job id is `issue-<number>` or a slug.
 3. Look for an existing factory checkpoint for the job (see "Durable checkpoint" in
-   `factory-protocol`). If it exists, you are resuming: rebuild `.factory-work/<job>/` from it, verify
-   it against the `factory/<job>` branch and continue from its next action. Never redo approved
-   work.
+   `factory-protocol`). If it exists, you are resuming: rebuild `.factory-work/<job>/` from it,
+   verify it against the work branch the checkpoint records (never derive it from the job id) and
+   continue from its next action. Never redo approved work.
 
 ## Your agents
 
