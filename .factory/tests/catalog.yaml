@@ -32,10 +32,9 @@
 # - `minutes` is a planning upper bound taken from the pipeline timeout of the
 #   job or step that runs the suite. Where the suite also builds images, the
 #   description says how long the pipeline allows for those builds.
-# - Storm e2e scenario names are `<configuration>_vm-<runtime>`; list them with
-#   `bin/storm-trident list scenarios -t e2e`. Configurations live in
-#   tools/storm/e2e/configurations/trident_configurations/ and their test
-#   rings in tools/storm/e2e/configurations/configurations.yaml.
+# - Check suite commands against the current tree: parts of this catalog describe
+#   a different layout. Storm configurations are generated; see
+#   tools/storm/e2e/README.md for their tracked sources and scenario discovery.
 
 schema_version: 1
 
