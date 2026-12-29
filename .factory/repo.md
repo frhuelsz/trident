@@ -20,6 +20,14 @@ Maintained by `factory-analyst`.
 | Full source validation (integration test) | `scripts/cloud-agent/validate.sh all` |
 | Validation groups | `scripts/cloud-agent/validate.sh format`, `rust`, `go` or `tailor` |
 
+Tailor is a separate Cargo workspace under `tools/tailor` and pins its toolchain in
+`tools/tailor/rust-toolchain.toml`. Root-workspace Cargo commands do not cover Tailor packages or
+formatting. Run focused Tailor commands from `tools/tailor` (for example,
+`cargo test --locked -p tailor-core <test-filter>`). Check Tailor formatting with
+`cd tools/tailor && cargo fmt --all -- --check`, which uses the pinned toolchain, or run
+`scripts/cloud-agent/validate.sh tailor` for the full Tailor validation. Do not use the root
+`cargo fmt` check as evidence that Tailor code is formatted.
+
 `validate.sh` runs source-only validation that does not need virtual machine images. Tests that
 need images, hardware or the end-to-end environments cannot run in the factory; record the
 acceptance criteria that depend on them as `unverified (environment)` with what a human must run.
