@@ -30,6 +30,10 @@ pub use fstab::DEFAULT_FSTAB_PATH;
 const ENCRYPTION_SUBSYSTEM_NAME: &str = "encryption";
 const OSIMAGE_SUBSYSTEM_NAME: &str = "osimage";
 
+fn should_generate_fstab(ctx: &EngineContext) -> bool {
+    !ctx.image_distro().is_acl()
+}
+
 #[derive(Default, Debug)]
 pub(crate) struct StorageSubsystem;
 impl Subsystem for StorageSubsystem {
@@ -183,11 +187,13 @@ impl Subsystem for StorageSubsystem {
             return Ok(());
         }
 
-        fstab::generate_fstab(ctx, Path::new(fstab::DEFAULT_FSTAB_PATH)).structured(
-            ServicingError::GenerateFstab {
-                fstab_path: fstab::DEFAULT_FSTAB_PATH.to_string(),
-            },
-        )?;
+        if should_generate_fstab(ctx) {
+            fstab::generate_fstab(ctx, Path::new(fstab::DEFAULT_FSTAB_PATH)).structured(
+                ServicingError::GenerateFstab {
+                    fstab_path: fstab::DEFAULT_FSTAB_PATH.to_string(),
+                },
+            )?;
+        }
 
         // TODO: Update /etc/repart.d directly for the matching disk, derive it from where the root
         // is located
@@ -216,17 +222,53 @@ mod tests {
     use tempfile::NamedTempFile;
     use url::Url;
 
-    use osutils::encryption;
+    use osutils::{encryption, osrelease::OsRelease};
     use trident_api::{
         config::{
-            AbUpdate, Disk as DiskConfig, Encryption, FileSystem, HostConfiguration, MountPoint,
+            AbUpdate, Disk as DiskConfig, EncryptedVolume, Encryption, FileSystem,
+            HostConfiguration, HostConfigurationStaticValidationError, MountPoint,
             Partition as PartitionConfig, PartitionSize, PartitionType, Raid, RaidLevel,
-            SoftwareRaidArray, Storage as StorageConfig,
+            SoftwareRaidArray, Storage as StorageConfig, Swap,
         },
         error::ErrorKind,
     };
 
     use sysdefs::tpm2::Pcr;
+
+    use crate::osimage::mock::MockOsImage;
+
+    #[test]
+    fn should_generate_fstab_is_false_for_acl_image() {
+        let ctx = EngineContext::default().with_image(MockOsImage {
+            os_release: OsRelease {
+                id: Some("azurelinux".to_string()),
+                variant_id: Some("azurecontainerlinux".to_string()),
+                ..OsRelease::default()
+            },
+            ..MockOsImage::new()
+        });
+
+        assert!(!should_generate_fstab(&ctx));
+    }
+
+    #[test]
+    fn should_generate_fstab_is_true_for_azure_linux_without_acl_variant() {
+        let ctx = EngineContext::default().with_image(MockOsImage {
+            os_release: OsRelease {
+                id: Some("azurelinux".to_string()),
+                variant_id: None,
+                ..OsRelease::default()
+            },
+            ..MockOsImage::new()
+        });
+
+        assert!(should_generate_fstab(&ctx));
+    }
+
+    #[test]
+    fn should_generate_fstab_is_true_without_os_image() {
+        assert!(should_generate_fstab(&EngineContext::default()));
+    }
 
     fn get_ctx() -> EngineContext {
         EngineContext {
@@ -234,6 +276,83 @@ mod tests {
             is_uki: Some(false),
             ..Default::default()
         }
+    }
+
+    // Missing swap mapping makes fstab generation fail before opening /etc/fstab.
+    fn configure_test_context(variant_id: Option<&str>, with_image: bool) -> EngineContext {
+        let mut ctx = get_ctx();
+        ctx.spec.storage.swap.push(Swap {
+            device_id: "missing-swap".to_string(),
+        });
+        if with_image {
+            ctx = ctx.with_image(MockOsImage {
+                os_release: OsRelease {
+                    id: Some("azurelinux".to_string()),
+                    variant_id: variant_id.map(str::to_string),
+                    ..OsRelease::default()
+                },
+                ..MockOsImage::new()
+            });
+        }
+        assert!(ctx
+            .get_block_device_path(&"missing-swap".to_string())
+            .is_none());
+        ctx
+    }
+
+    #[test]
+    fn test_configure_skips_fstab_for_acl_image() {
+        let ctx = configure_test_context(Some("azurecontainerlinux"), true);
+        StorageSubsystem.configure(&ctx).unwrap();
+    }
+
+    #[test]
+    fn test_configure_generates_fstab_for_non_acl_and_no_image() {
+        for mut ctx in [
+            configure_test_context(None, true),
+            configure_test_context(None, false),
+        ] {
+            ctx.host_os_release = OsRelease {
+                id: Some("azurelinux".to_string()),
+                variant_id: Some("azurecontainerlinux".to_string()),
+                ..OsRelease::default()
+            };
+            assert_eq!(
+                StorageSubsystem.configure(&ctx).unwrap_err().kind(),
+                &ErrorKind::Servicing(ServicingError::GenerateFstab {
+                    fstab_path: fstab::DEFAULT_FSTAB_PATH.to_string(),
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn test_configure_acl_continues_to_encryption() {
+        let mut ctx = configure_test_context(Some("azurecontainerlinux"), true);
+        ctx.spec.storage.encryption = Some(Encryption {
+            volumes: vec![EncryptedVolume {
+                id: "encrypted".to_string(),
+                device_name: "encrypted".to_string(),
+                device_id: "missing-partition".to_string(),
+            }],
+            ..Default::default()
+        });
+
+        assert_eq!(
+            StorageSubsystem.configure(&ctx).unwrap_err().kind(),
+            &ErrorKind::InvalidInput(InvalidInputError::InvalidHostConfigurationStatic {
+                inner: HostConfigurationStaticValidationError::EncryptedVolumeNotPartitionOrRaid {
+                    encrypted_volume: "encrypted".to_string(),
+                }
+            })
+        );
+    }
+
+    #[test]
+    fn test_configure_stream_image_returns_before_fstab() {
+        let mut ctx = configure_test_context(None, false);
+        ctx.is_stream_image = true;
+        StorageSubsystem.configure(&ctx).unwrap();
     }
 
     // Create a temporary recovery key file. The file will be deleted once
