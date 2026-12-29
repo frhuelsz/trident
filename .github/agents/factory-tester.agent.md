@@ -37,7 +37,8 @@ any earlier test report.
 2. Use the environment recorded in `baseline.md`. Run the repository's full validation once
    (see `.factory/repo.md`), with a timeout of at least twice the baseline's duration. A timeout is
    a timeout: say which step was running and which were not reached, and rerun with a longer
-   limit before reporting rather than reporting an incomplete run as the result.
+   limit before reporting rather than reporting an incomplete run as the result. Retain the full
+   validation output under `.factory-work/<job>/logs/` and reference it in the report.
 3. For each acceptance criterion, find the evidence that proves it: the specific tests, and where
    the spec calls for it, a direct observation (run the binary, inspect the output). Judge the
    tests with the skepticism in `factory-review`; a test that cannot fail is not evidence.

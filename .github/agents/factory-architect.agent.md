@@ -24,7 +24,9 @@ and `status.md`.
 
 Write `.factory-work/<job>/spec.md` in the format of `factory-spec-design`.
 
-- Trace every requirement to the request. Do not add scope the request did not ask for.
+- Trace every requirement to the request. Do not add scope the request did not ask for. When
+  matching existing behavior is requested, inspect and preserve the reference behavior
+  unless the request explicitly calls for changing it.
 - When the request leaves a choice open, choose, and record why.
 - Make every acceptance criterion observable and say how to verify it.
 - Record assumptions and open questions with the default the factory will use.

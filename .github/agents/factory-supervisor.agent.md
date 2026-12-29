@@ -56,7 +56,8 @@ Follow the stages in `factory-protocol`:
    sensible? Send it back with specific points if not.
 4. **Design review.** Ask quality to review the design. On `request_changes`, send the findings
    to the architect. Respect the round limit; at the limit, decide and record the decision.
-   Update the checkpoint with the approved spec and design.
+   Populate the task table in `status.md` from the approved plan before invoking a coder, and
+   update the checkpoint with the approved spec, design and task table.
 5. **Task loop.** For each task in dependency order: invoke the coder with the task id, territory
    and done-when; then invoke quality to review that task (round 1). Loop coder and quality on
    findings until approved or the round limit, then decide. When a task is approved, commit it

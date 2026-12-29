@@ -22,10 +22,26 @@ stop_new_work_at: 0.7       # start no new rework loop or task after this fracti
 
 | Purpose | Command |
 |---|---|
-| Targeted Rust tests (task loop) | `cargo test -p <crate> <module or test name>` |
+| Targeted Rust tests, root workspace (task loop) | `cargo test -p <crate> <module or test name>` |
+| Targeted Tailor CLI tests | `cargo +1.98.1 test --manifest-path tools/tailor/Cargo.toml --locked -p tailor --test cli <test filter>` |
 | Rust lint | `make check` |
 | Full source validation (integration test) | `scripts/cloud-agent/validate.sh all` |
 | Validation groups | `scripts/cloud-agent/validate.sh format`, `rust`, `go` or `tailor` |
+
+Tailor is a separate Cargo workspace with its own toolchain (`tools/tailor/Cargo.toml` and
+`tools/tailor/rust-toolchain.toml`); root-workspace `cargo test -p tailor` cannot find it.
+The Tailor validation group copies that workspace before testing; see `validate.sh` for the
+pinned validation toolchain and isolation details.
+
+For baseline worktrees nested in the main tree, Cargo can inherit the parent Cargo configuration.
+If the baseline needs the Makefile feed override, prepare it in that worktree with
+`make -C <baseline-worktree> .cargo/config` before validation. Main-tree Black also scans nested
+worktrees; remove a baseline worktree when it is no longer needed before main-tree formatting,
+or account for its files when comparing results. Do not exclude files to make a check pass.
+
+The root `.gitignore` currently joins the `.factory-work/` entry to the previous line. Confirm
+with `git check-ignore -v .factory-work/<job>/request.md`; if it is not ignored, add the
+entry to `.git/info/exclude` before working, and never stage job files.
 
 `validate.sh` runs source-only validation that does not need virtual machine images. Tests that
 need images, hardware or the end-to-end environments cannot run in the factory; record the
