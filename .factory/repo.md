@@ -37,12 +37,25 @@ acceptance criteria that depend on them as `unverified (environment)` with what 
 On a standard hosted runner with a cold build cache, `validate.sh all` takes about 11 minutes;
 give it a timeout of at least 25 minutes and the integration run at least twice the baseline.
 The `all` group runs format, Rust, Go, then Tailor and stops on the first failure (`set -e`).
-If it fails, run each validation group it did not reach separately so all groups are covered.
-Within Rust, `make test` also stops at the first failing command. If the workspace tests fail,
+If it fails, run each unreached check separately so all checks are covered. In particular, the Rust
+group runs `make check`, `make validate-api-schema`, then `make test`; a failure in `make check`
+means `validate.sh rust` will stop before schema and tests, so run `make validate-api-schema` and
+`make test` directly. `make test` also stops at its first failing command; if workspace tests fail,
 run the unreached client check separately:
 `cargo test --locked -p trident-client --all-features --no-fail-fast`.
+The validation script treats absent `tools/tailor` and absent Go generator inputs as not applicable.
+Only use direct Tailor workspace commands below when `tools/tailor` is present.
+
+Run Cargo commands sequentially when they share this workspace and target directory. Concurrent
+Cargo checks and tests contend for the artifact lock and can inflate validation time without
+providing useful parallelism; parallelize non-Cargo checks instead.
 
 Baseline observations to recheck, not assumed current failures:
+- The current source-validation baseline has workspace Clippy failures for
+  `clippy::unnecessary_unwrap` at `crates/trident/src/engine/storage/partitioning.rs:195` and a Go
+  vet failure for `%w` passed to `logrus.Errorf` at `tools/storm/servicing/tests/update.go:221`.
+  The failures appeared on both the base and integrated change; recheck before attributing them to
+  future changes.
 - Storage tests in `crates/trident/src/subsystems/storage/mod.rs` use a fixture disk path
   that may not exist on a runner. Missing it caused two tests to fail at base `8f3b28e`;
   compare the actual error and environment before classifying a failure.
@@ -52,14 +65,10 @@ Baseline observations to recheck, not assumed current failures:
   failure, not an environment limitation; recheck it on each baseline.
 Do not skip these tests; compare baseline and change results.
 
-Tailor (`tools/tailor/`) is a separate Cargo workspace with its own pinned toolchain
-(`tools/tailor/rust-toolchain.toml`); root-workspace Cargo commands and `make check` do not cover
-it. A coder or reviewer changing Tailor runs the Tailor lint row above, not only its tests:
-`validate.sh tailor` fails on any fmt or clippy finding. Its CLI integration tests live in
-`tools/tailor/crates/tailor/tests/` and its dry-runs need no container daemon. The workspace
-reports four ignored live-network tests; a pass does not mean they ran. When probing mutations in
-a copy of the workspace, also give the copy its own `CARGO_TARGET_DIR`: a shared target kept
-mutated artifacts after the copy was removed.
+When `tools/tailor/` is present, it is validated as a separate Cargo workspace by
+`validate.sh tailor` with its pinned toolchain; root-workspace Cargo commands and `make check` do
+not cover it. Its direct task-loop commands are listed above. Check the script and workspace
+contents before relying on any Tailor-specific tests or environment details.
 
 ## Rules
 
