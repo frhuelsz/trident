@@ -705,6 +705,11 @@ impl<T: Transport> Client<T> {
                 redacted(codebase)
             ))
         })?;
+        if !matches!(url.scheme(), "https" | "oci") {
+            return Err(NebraskaError::UnexpectedResponse(
+                "package URL must use HTTPS or OCI".to_string(),
+            ));
+        }
 
         let hash = package.hash.as_ref().map(|sha1| PackageHash {
             sha1: sha1.clone(),
@@ -733,9 +738,11 @@ impl<T: Transport> Client<T> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     use std::cell::{Cell, RefCell};
 
-    use super::*;
+    use indoc::formatdoc;
 
     /// Stands in for the updater version a real caller would supply.
     const TEST_CLIENT_VERSION: &str = "test-updater-1.2.3";
@@ -820,6 +827,161 @@ mod tests {
             </updatecheck>
           </app>
         </response>"#;
+
+    fn offer_with_packages(codebase: &str, primary: &str, extra: &str) -> String {
+        formatdoc! {r#"
+            <response protocol="3.0" server="n">
+              <app appid="app-1" status="ok">
+                <updatecheck status="ok">
+                  <urls><url codebase="{codebase}"/></urls>
+                  <manifest version="2.0.0"><packages>
+                    <package name="{primary}" required="true"/>
+                    <package name="{extra}" required="false"/>
+                  </packages></manifest>
+                </updatecheck>
+              </app>
+            </response>
+        "#}
+    }
+
+    #[test]
+    fn client_construction_keeps_http_and_ftp_endpoints() {
+        for endpoint in ["http://localhost/update/", "ftp://localhost/update/"] {
+            let endpoint = Url::parse(endpoint).unwrap();
+            let client = Client::new(
+                endpoint.clone(),
+                "app-1",
+                "stable",
+                MachineId::new("mid-1").unwrap(),
+            );
+            assert_eq!(client.endpoint, endpoint);
+            let client = Client::with_transport(
+                endpoint.clone(),
+                "app-1",
+                "stable",
+                MachineId::new("mid-1").unwrap(),
+                MockTransport::new(OFFER),
+            );
+            assert_eq!(client.endpoint, endpoint);
+            assert!(matches!(
+                client.check_for_update(&Version::new(1, 0, 0)).unwrap(),
+                CheckOutcome::UpdateAvailable(_)
+            ));
+        }
+    }
+
+    #[test]
+    fn check_rejects_disallowed_primary_package_urls() {
+        for scheme in ["http", "file", "ftp"] {
+            let base = format!("{scheme}://example.com/packages/");
+            let absolute = format!("{scheme}://example.com/os.cosi?sig=private-primary");
+            for (codebase, name) in [
+                (base.as_str(), "os.cosi?sig=private-primary"),
+                ("https://updates.example.com/", absolute.as_str()),
+            ] {
+                let response =
+                    offer_with_packages(codebase, name, "https://updates.example.com/extra");
+                let err = client_with(&response)
+                    .check_for_update(&Version::new(1, 0, 0))
+                    .unwrap_err();
+                assert!(
+                    matches!(err, NebraskaError::UnexpectedResponse(_)),
+                    "{err:?}"
+                );
+                assert!(!err.to_string().contains("private-primary"), "{err}");
+            }
+        }
+    }
+
+    #[test]
+    fn check_rejects_disallowed_extra_package_urls() {
+        for scheme in ["http", "file", "ftp"] {
+            let base = format!("{scheme}://example.com/packages/");
+            let absolute = format!("{scheme}://example.com/extra?sig=private-extra");
+            for (codebase, name) in [
+                (base.as_str(), "extra?sig=private-extra"),
+                ("https://updates.example.com/", absolute.as_str()),
+            ] {
+                let response =
+                    offer_with_packages(codebase, "https://updates.example.com/os.cosi", name);
+                let err = client_with(&response)
+                    .check_for_update(&Version::new(1, 0, 0))
+                    .unwrap_err();
+                assert!(
+                    matches!(err, NebraskaError::UnexpectedResponse(_)),
+                    "{err:?}"
+                );
+                assert!(!err.to_string().contains("private-extra"), "{err}");
+            }
+        }
+    }
+
+    #[test]
+    fn check_accepts_allowed_resolved_package_urls() {
+        for scheme in ["https", "oci"] {
+            let base = format!("{scheme}://example.com/packages/");
+            let primary = format!("{scheme}://example.com/packages/os.cosi");
+            let extra = format!("{scheme}://example.com/packages/extra");
+            for (codebase, primary_name, extra_name) in [
+                (base.as_str(), "os.cosi", "extra"),
+                (
+                    "http://untrusted.example/",
+                    primary.as_str(),
+                    extra.as_str(),
+                ),
+            ] {
+                let response = offer_with_packages(codebase, primary_name, extra_name);
+                match client_with(&response)
+                    .check_for_update(&Version::new(1, 0, 0))
+                    .unwrap()
+                {
+                    CheckOutcome::UpdateAvailable(offer) => {
+                        assert_eq!(offer.primary.url.as_str(), primary);
+                        assert_eq!(offer.extra_files.len(), 1);
+                        assert_eq!(offer.extra_files[0].url.as_str(), extra);
+                    }
+                    other => panic!("expected an update offer, got {other:?}"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn check_enforces_scheme_on_issue_codebase_examples() {
+        for (codebase, package) in [
+            ("http://updates.example.com/", "os.cosi"),
+            ("file:///etc/", "passwd"),
+        ] {
+            let response =
+                offer_with_packages(codebase, package, "https://updates.example.com/extra");
+            let err = client_with(&response)
+                .check_for_update(&Version::new(1, 0, 0))
+                .unwrap_err();
+            assert!(
+                matches!(err, NebraskaError::UnexpectedResponse(_)),
+                "{err:?}"
+            );
+        }
+
+        let response = offer_with_packages("oci://registry.example.com/os/", "image", "extra");
+        match client_with(&response)
+            .check_for_update(&Version::new(1, 0, 0))
+            .unwrap()
+        {
+            CheckOutcome::UpdateAvailable(offer) => {
+                assert_eq!(
+                    offer.primary.url.as_str(),
+                    "oci://registry.example.com/os/image"
+                );
+                assert_eq!(offer.extra_files.len(), 1);
+                assert_eq!(
+                    offer.extra_files[0].url.as_str(),
+                    "oci://registry.example.com/os/extra"
+                );
+            }
+            other => panic!("expected an update offer, got {other:?}"),
+        }
+    }
 
     #[test]
     fn check_returns_offer_with_joined_url() {
