@@ -301,14 +301,23 @@ fn validate_verity_match(
 
 /// Validates ESP image.
 ///
-/// Checks that the ESP filesystem never has its verity entry populated. In addition, checks that
-/// there is enough space in /tmp to perform file-based copy of ESP image, and warns the user if not
-/// (this will not produce a fatal error).
+/// Checks that the ESP mount point matches the Host Configuration and that the filesystem never
+/// has its verity entry populated. Also warns if there is not enough space in /tmp to copy the ESP
+/// image (this will not produce a fatal error).
 fn validate_esp(os_image: &OsImage, ctx: &EngineContext) -> Result<(), TridentError> {
     let Ok(esp_img) = os_image.esp_filesystem() else {
         trace!("Unable to access ESP filesystem.");
         return Ok(());
     };
+
+    if esp_img.mount_point.as_path() != ctx.esp_mount_path.as_path() {
+        return Err(TridentError::new(
+            InvalidInputError::EspMountPointMismatch {
+                os_image_esp_mount_point: esp_img.mount_point.display().to_string(),
+                host_config_esp_mount_point: ctx.esp_mount_path.display().to_string(),
+            },
+        ));
+    }
 
     // Ensure there is no verity hash attached
     if esp_img.has_verity() {
@@ -780,6 +789,69 @@ mod tests {
             err.kind(),
             &ErrorKind::InvalidInput(InvalidInputError::UnexpectedVerityOnEsp)
         );
+    }
+
+    #[test]
+    fn test_validate_esp_mount_points() {
+        for (image_mount, host_mount, has_verity, expected_mismatch) in [
+            ("/efi", "/boot/efi", false, true),
+            ("/boot/efi", "/efi", false, true),
+            ("/boot/efi", "/boot/efi", false, false),
+            ("/efi", "/efi", false, false),
+            ("/efi", "/boot/efi", true, true),
+        ] {
+            let mut ctx = EngineContext::default().with_image(MockOsImage {
+                source: Url::parse(OSIMAGE_DUMMY_SOURCE).unwrap(),
+                os_arch: SystemArchitecture::Amd64,
+                os_release: OsRelease::default(),
+                images: vec![MockImage {
+                    mount_point: image_mount.into(),
+                    fs_type: OsImageFileSystemType::Vfat,
+                    fs_uuid: OsUuid::Uuid(Uuid::new_v4()),
+                    part_type: DiscoverablePartitionType::Esp,
+                    verity: has_verity.then(|| MockVerity {
+                        roothash: "mock-hash".to_string(),
+                    }),
+                }],
+                is_uki: false,
+                partitioning_info: None,
+            });
+            ctx.esp_mount_path = host_mount.into();
+
+            let result = validate_esp(ctx.image.as_ref().unwrap(), &ctx);
+            if expected_mismatch {
+                let err = result.unwrap_err();
+                assert_eq!(
+                    err.kind(),
+                    &ErrorKind::InvalidInput(InvalidInputError::EspMountPointMismatch {
+                        os_image_esp_mount_point: image_mount.to_string(),
+                        host_config_esp_mount_point: host_mount.to_string(),
+                    })
+                );
+                assert_eq!(
+                    err.kind().to_string(),
+                    format!(
+                        "Failed to validate ESP mount point: OS image has ESP mounted at '{image_mount}' but Host Configuration has ESP mounted at '{host_mount}'. If the ESP in the image is indeed mounted at a location that is NOT the default ESP mount point ('/boot/efi'), mark the correct filesystem as the ESP using the ESP override option in the Host Configuration filesystem definition."
+                    )
+                );
+            } else {
+                result.unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn test_validate_esp_without_accessible_esp() {
+        let ctx = EngineContext::default().with_image(MockOsImage {
+            source: Url::parse(OSIMAGE_DUMMY_SOURCE).unwrap(),
+            os_arch: SystemArchitecture::Amd64,
+            os_release: OsRelease::default(),
+            images: vec![],
+            is_uki: false,
+            partitioning_info: None,
+        });
+
+        assert!(validate_esp(ctx.image.as_ref().unwrap(), &ctx).is_ok());
     }
 
     #[test]
