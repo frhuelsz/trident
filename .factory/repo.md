@@ -23,6 +23,7 @@ stop_new_work_at: 0.7       # start no new rework loop or task after this fracti
 | Purpose | Command |
 |---|---|
 | Targeted Rust tests (task loop) | `cargo test -p <crate> <module or test name>` |
+| Targeted Tailor CLI dependency tests | `cargo +1.98.1 test --manifest-path tools/tailor/Cargo.toml -p tailor --test dependencies` |
 | Rust lint | `make check` |
 | Full source validation (integration test) | `scripts/cloud-agent/validate.sh all` |
 | Validation groups | `scripts/cloud-agent/validate.sh format`, `rust`, `go` or `tailor` |
@@ -37,6 +38,9 @@ If it fails, run each validation group it did not reach separately so all groups
 Within Rust, `make test` also stops at the first failing command. If the workspace tests fail,
 run the unreached client check separately:
 `cargo test --locked -p trident-client --all-features --no-fail-fast`.
+Tailor is a separate Cargo workspace; its toolchain version is pinned in
+`scripts/cloud-agent/validate.sh` and `tools/tailor/rust-toolchain.toml`. For full Tailor
+validation use the script, which isolates that workspace from repository Cargo configuration.
 
 Baseline observations to recheck, not assumed current failures:
 - Storage tests in `crates/trident/src/subsystems/storage/mod.rs` use a fixture disk path
