@@ -52,6 +52,8 @@ Assume a new test is weak until shown otherwise:
 - Are the inputs representative of the spec's edge cases (empty, malformed, boundary values,
   errors)?
 - Is it deterministic (no timing, ordering or environment dependence)?
+- When a criterion specifies automated assertions, inspect the assertions for each required
+  scenario. A separate manual observation supplements, but does not replace, the required test.
 
 **Mutation probe.** For each important behaviour, make a small deliberate break in the
 implementation (invert a condition, drop a branch, return early), run only the relevant tests, and
