@@ -51,6 +51,15 @@ Baseline observations to recheck, not assumed current failures:
   failure, not an environment limitation; recheck it on each baseline.
 Do not skip these tests; compare baseline and change results.
 
+For sysfs or MSHV validation changes, focused tests are:
+`cargo test -p osutils sysfs::tests --locked` and
+`cargo test -p trident subsystems::esp::mshv::tests --locked`.
+Cargo can succeed with zero matching tests: check the matching count, or use `-- --list`
+to verify the filter. Sysfs tests in `crates/osutils/src/sysfs.rs` use temporary roots;
+MSHV policy tests in `crates/trident/src/subsystems/esp/mshv.rs` inject the probe.
+Source-text checks of the real entry point do not execute its host sysfs read; distinguish
+those checks and source review from runtime entry-point verification.
+
 Tailor (`tools/tailor/`) is a separate Cargo workspace with its own pinned toolchain
 (`tools/tailor/rust-toolchain.toml`); root-workspace Cargo commands and `make check` do not cover
 it. A coder or reviewer changing Tailor runs the Tailor lint row above, not only its tests:
