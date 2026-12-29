@@ -83,10 +83,13 @@ extract boot arguments — it never modifies grub.cfg directly. The simpler
 parser handles this read-only use case without porting ~500 lines of tokenizer
 code.
 
-**Limitation:** The parser does not track brace depth or handle nested blocks.
-This matches Go's `FindNonRecoveryLinuxLine` which also does not track braces.
-The parser assumes `menuentry` blocks are top-level and non-nested, which holds
-for grub2-mkconfig output.
+**Block handling:** The parser tracks brace delimiters outside quoted text to
+select `linux` directives from top-level, non-recovery `menuentry` blocks.
+Nested submenu/menuentry blocks and lines outside those blocks are ignored,
+while other nested constructs within a top-level menuentry remain eligible. It
+remains a simplified, read-only parser rather than a full GRUB tokenizer; it
+does not implement the tokenizer's complete quoting, escaping, variable
+expansion, or semicolon-separated command handling.
 
 ### Inlined imagecustomizerlib logic
 
