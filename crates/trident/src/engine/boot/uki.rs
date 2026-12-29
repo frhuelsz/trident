@@ -1,4 +1,5 @@
 use std::{
+    ffi::OsStr,
     fs,
     path::{Path, PathBuf},
 };
@@ -22,7 +23,17 @@ use crate::engine::EngineContext;
 
 /// Temporary name for the UKI file before renaming.
 pub const TMP_UKI_NAME: &str = "vmlinuz-0.efi.staged";
+const TMP_UKI_ADDON_DIR_NAME: &str = formatcp!("{TMP_UKI_NAME}.extra.d");
 pub const UKI_DIRECTORY: &str = formatcp!("{ESP_EFI_DIRECTORY}/Linux");
+
+fn uki_addon_dir(uki_path: &Path) -> PathBuf {
+    let mut addon_name = uki_path
+        .file_name()
+        .map(|name| name.to_os_string())
+        .unwrap_or_default();
+    addon_name.push(".extra.d");
+    uki_path.with_file_name(addon_name)
+}
 
 /// Returns the UKI file suffix, given the current active volume and install index.
 fn uki_suffix(ctx: &EngineContext) -> String {
@@ -47,16 +58,57 @@ pub fn stage_uki_on_esp(temp_mount_dir: &Path, mount_point: &Path) -> Result<(),
         .context("Failed while reading UKI directory")?
         .into_iter()
         .map(|entry| entry.path())
+        .filter(|path| path.is_file())
         .collect();
 
     ensure!(!ukis.is_empty(), "No UKI files found within the image");
     ensure!(ukis.len() == 1, "Multiple UKI files found within the image");
+
+    let source_addon_dir = uki_addon_dir(&ukis[0]);
+    if source_addon_dir.exists() {
+        ensure!(
+            source_addon_dir.is_dir(),
+            "UKI addon path '{}' is not a directory",
+            source_addon_dir.display()
+        );
+    }
+
+    let esp_uki_dir = join_relative(mount_point, ESP_MOUNT_POINT_PATH).join(UKI_DIRECTORY);
+    let staged_addon_dir = esp_uki_dir.join(TMP_UKI_ADDON_DIR_NAME);
+    if staged_addon_dir.is_dir() {
+        fs::remove_dir_all(&staged_addon_dir)
+            .context("Failed to remove existing staged UKI addon directory")?;
+    } else if staged_addon_dir.exists() {
+        fs::remove_file(&staged_addon_dir)
+            .context("Failed to remove existing staged UKI addon path")?;
+    }
 
     let dest_path = join_relative(mount_point, ESP_MOUNT_POINT_PATH)
         .join(UKI_DIRECTORY)
         .join(TMP_UKI_NAME);
     debug!("Staging UKI file at '{}'", dest_path.display());
     fs::copy(&ukis[0], dest_path).context("Failed to copy UKI to the ESP")?;
+
+    if source_addon_dir.exists() {
+        fs::create_dir(&staged_addon_dir).context("Failed to create staged UKI addon directory")?;
+
+        for entry in source_addon_dir
+            .read_dir()
+            .context("Failed to read UKI addon directory")?
+        {
+            let entry = entry.context("Failed to read UKI addon entry")?;
+            let addon_path = entry.path();
+            let addon_name = entry.file_name();
+            if addon_path.is_file()
+                && addon_name
+                    .as_encoded_bytes()
+                    .ends_with(OsStr::new(".addon.efi").as_encoded_bytes())
+            {
+                fs::copy(&addon_path, staged_addon_dir.join(addon_name))
+                    .context("Failed to copy UKI addon file")?;
+            }
+        }
+    }
 
     Ok(())
 }
@@ -89,6 +141,9 @@ fn enumerate_trident_managed_ukis(
         esp_uki_directory.display()
     ))? {
         let entry = entry.context("Failed to read entry")?;
+        if !entry.path().is_file() {
+            continue;
+        }
         let filename = entry.file_name();
 
         if let Some((index, suffix)) = filename
@@ -118,10 +173,46 @@ pub fn update_uki_boot_order(
     esp_dir_path: &Path,
     oneshot: bool,
 ) -> Result<(), TridentError> {
+    let entry_name = update_uki_boot_files(ctx, esp_dir_path)?;
+
+    if oneshot {
+        debug!("Setting oneshot boot entry to '{entry_name}'");
+        efivar::set_oneshot(&entry_name)?;
+    } else {
+        debug!("Setting default boot entry to '{entry_name}'");
+        efivar::set_default(&entry_name)?;
+    }
+    Ok(())
+}
+
+pub fn update_uki_boot_files(
+    ctx: &EngineContext,
+    esp_dir_path: &Path,
+) -> Result<String, TridentError> {
     let esp_uki_directory = esp_dir_path.join(UKI_DIRECTORY);
     let existing_ukis = enumerate_trident_managed_ukis(&esp_uki_directory)
         .structured(ServicingError::EnumerateUkis)?;
     let uki_suffix = uki_suffix(ctx);
+
+    let staged_addon_dir = esp_uki_directory.join(TMP_UKI_ADDON_DIR_NAME);
+    if staged_addon_dir.exists() && !staged_addon_dir.is_dir() {
+        return Err(TridentError::new(ServicingError::UpdateUki)).message(format!(
+            "Staged UKI addon path '{}' is not a directory",
+            staged_addon_dir.display()
+        ));
+    }
+
+    for (_index, suffix, path) in &existing_ukis {
+        if suffix == &uki_suffix {
+            let addon_dir = uki_addon_dir(path);
+            if addon_dir.exists() && !addon_dir.is_dir() {
+                return Err(TridentError::new(ServicingError::UpdateUki)).message(format!(
+                    "UKI addon path '{}' is not a directory",
+                    addon_dir.display()
+                ));
+            }
+        }
+    }
 
     let mut max_index = 99;
     for (index, suffix, path) in existing_ukis {
@@ -129,6 +220,15 @@ pub fn update_uki_boot_order(
             fs::remove_file(&path)
                 .structured(ServicingError::UpdateUki)
                 .message(format!("Failed to remove file '{}'", path.display()))?;
+            let addon_dir = uki_addon_dir(&path);
+            if addon_dir.exists() {
+                fs::remove_dir_all(&addon_dir)
+                    .structured(ServicingError::UpdateUki)
+                    .message(format!(
+                        "Failed to remove UKI addon directory '{}'",
+                        addon_dir.display()
+                    ))?;
+            }
         } else {
             max_index = max_index.max(index);
         }
@@ -140,20 +240,20 @@ pub fn update_uki_boot_order(
         .structured(InternalError::Internal("Failed to get file stem"))?
         .to_str()
         .structured(InternalError::Internal("Boot entry name isn't valid UTF-8"))?;
+    let entry_name = entry_name.to_string();
 
     debug!("Renaming UKI file to '{}'", dest_path.display());
     fs::rename(esp_uki_directory.join(TMP_UKI_NAME), &dest_path)
         .structured(ServicingError::UpdateUki)
         .message("Failed to rename staged UKI")?;
 
-    if oneshot {
-        debug!("Setting oneshot boot entry to '{entry_name}'");
-        efivar::set_oneshot(entry_name)?;
-    } else {
-        debug!("Setting default boot entry to '{entry_name}'");
-        efivar::set_default(entry_name)?;
+    if staged_addon_dir.exists() {
+        let dest_addon_dir = uki_addon_dir(&dest_path);
+        fs::rename(&staged_addon_dir, &dest_addon_dir)
+            .structured(ServicingError::UpdateUki)
+            .message("Failed to rename staged UKI addon directory")?;
     }
-    Ok(())
+    Ok(entry_name)
 }
 
 /// Enumerates preexisting UKIs unmanaged by Trident (defined by naming convention: vmlinuz-6.6.117.1-1.azl3.efi)
@@ -168,6 +268,9 @@ fn enumerate_non_trident_managed_ukis(
         esp_uki_directory.display()
     ))? {
         let entry = entry.context("Failed to read entry")?;
+        if !entry.path().is_file() {
+            continue;
+        }
         let filename = entry.file_name();
 
         if let Some(version) = filename
@@ -329,6 +432,111 @@ mod tests {
     }
 
     #[test]
+    fn test_stage_uki_with_addons_filters_entries() {
+        let temp_mount = tempdir().unwrap();
+        let source_dir = temp_mount.path().join("EFI/Linux");
+        fs::create_dir_all(&source_dir).unwrap();
+        fs::write(source_dir.join("dummy-uki.efi"), b"uki-content").unwrap();
+
+        let addon_dir = source_dir.join("dummy-uki.efi.extra.d");
+        fs::create_dir(&addon_dir).unwrap();
+        fs::write(addon_dir.join("addon1.addon.efi"), b"addon1").unwrap();
+        fs::write(addon_dir.join("addon2.addon.efi"), b"addon2").unwrap();
+        fs::write(addon_dir.join("README"), b"readme").unwrap();
+        fs::write(addon_dir.join("notes.txt"), b"notes").unwrap();
+        fs::write(addon_dir.join("other.efi"), b"other").unwrap();
+        fs::create_dir(addon_dir.join("subdir")).unwrap();
+
+        let mount_point = tempdir().unwrap();
+        prepare_esp_for_uki(mount_point.path()).unwrap();
+        stage_uki_on_esp(temp_mount.path(), mount_point.path()).unwrap();
+
+        let esp_dir = join_relative(mount_point.path(), ESP_MOUNT_POINT_PATH).join(UKI_DIRECTORY);
+        let staged_addons = esp_dir.join(TMP_UKI_ADDON_DIR_NAME);
+        assert_eq!(
+            fs::read(staged_addons.join("addon1.addon.efi")).unwrap(),
+            b"addon1"
+        );
+        assert_eq!(
+            fs::read(staged_addons.join("addon2.addon.efi")).unwrap(),
+            b"addon2"
+        );
+        let entries: Vec<_> = fs::read_dir(&staged_addons)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(entries.len(), 2);
+        assert!(!staged_addons.join("README").exists());
+
+        fs::remove_dir_all(&addon_dir).unwrap();
+        stage_uki_on_esp(temp_mount.path(), mount_point.path()).unwrap();
+        assert!(!esp_dir.join(TMP_UKI_ADDON_DIR_NAME).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_stage_uki_copies_non_utf8_addon_filename() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let temp_mount = tempdir().unwrap();
+        let source_dir = temp_mount.path().join("EFI/Linux");
+        fs::create_dir_all(&source_dir).unwrap();
+        fs::write(source_dir.join("dummy-uki.efi"), b"uki-content").unwrap();
+
+        let addon_dir = source_dir.join("dummy-uki.efi.extra.d");
+        fs::create_dir(&addon_dir).unwrap();
+        let addon_name = std::ffi::OsString::from_vec(b"\xffaddon.addon.efi".to_vec());
+        fs::write(addon_dir.join(&addon_name), b"non-utf8-addon-content").unwrap();
+
+        let mount_point = tempdir().unwrap();
+        prepare_esp_for_uki(mount_point.path()).unwrap();
+        stage_uki_on_esp(temp_mount.path(), mount_point.path()).unwrap();
+
+        let staged_addons = join_relative(mount_point.path(), ESP_MOUNT_POINT_PATH)
+            .join(UKI_DIRECTORY)
+            .join(TMP_UKI_ADDON_DIR_NAME);
+        assert_eq!(
+            fs::read(staged_addons.join(&addon_name)).unwrap(),
+            b"non-utf8-addon-content"
+        );
+    }
+
+    #[test]
+    fn test_stage_uki_ignores_directories_and_directory_symlinks() {
+        let temp_mount = tempdir().unwrap();
+        let source_dir = temp_mount.path().join("EFI/Linux");
+        fs::create_dir_all(source_dir.join("only-dir")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(source_dir.join("only-dir"), source_dir.join("dir-link"))
+            .unwrap();
+
+        let mount_point = tempdir().unwrap();
+        prepare_esp_for_uki(mount_point.path()).unwrap();
+        let error = stage_uki_on_esp(temp_mount.path(), mount_point.path()).unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("No UKI files found within the image"));
+
+        fs::write(source_dir.join("dummy-uki.efi"), b"uki").unwrap();
+        stage_uki_on_esp(temp_mount.path(), mount_point.path()).unwrap();
+    }
+
+    #[test]
+    fn test_stage_uki_counts_regular_extra_d_file_as_candidate() {
+        let temp_mount = tempdir().unwrap();
+        let source_dir = temp_mount.path().join("EFI/Linux");
+        fs::create_dir_all(&source_dir).unwrap();
+        fs::write(source_dir.join("dummy-uki.efi"), b"uki").unwrap();
+        fs::write(source_dir.join("dummy-uki.efi.extra.d"), b"malformed").unwrap();
+        let mount_point = tempdir().unwrap();
+        prepare_esp_for_uki(mount_point.path()).unwrap();
+        let error = stage_uki_on_esp(temp_mount.path(), mount_point.path()).unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("Multiple UKI files found within the image"));
+    }
+
+    #[test]
     fn test_prepare_esp_for_uki() {
         let root_mount = tempdir().unwrap();
         prepare_esp_for_uki(root_mount.path()).unwrap();
@@ -398,6 +606,91 @@ mod tests {
 
         let entries = enumerate_trident_managed_ukis(dir.path()).unwrap();
         assert!(entries.is_empty());
+    }
+
+    #[test]
+    fn test_update_uki_boot_files_index_and_addons() {
+        let esp = tempdir().unwrap();
+        let uki_dir = esp.path().join(UKI_DIRECTORY);
+        fs::create_dir_all(&uki_dir).unwrap();
+        fs::write(uki_dir.join(TMP_UKI_NAME), b"new-uki").unwrap();
+        fs::create_dir(uki_dir.join(TMP_UKI_ADDON_DIR_NAME)).unwrap();
+        fs::write(
+            uki_dir.join(TMP_UKI_ADDON_DIR_NAME).join("addon.addon.efi"),
+            b"addon",
+        )
+        .unwrap();
+
+        let ctx = EngineContext {
+            ab_active_volume: Some(AbVolumeSelection::VolumeB),
+            install_index: 1,
+            ..Default::default()
+        };
+        let name = update_uki_boot_files(&ctx, esp.path()).unwrap();
+        assert_eq!(name, "vmlinuz-100-azla1.efi");
+        assert!(!uki_dir.join(TMP_UKI_ADDON_DIR_NAME).exists());
+        let addon_dir = uki_dir.join("vmlinuz-100-azla1.efi.extra.d");
+        assert!(addon_dir.is_dir());
+        assert_eq!(
+            fs::read(addon_dir.join("addon.addon.efi")).unwrap(),
+            b"addon"
+        );
+
+        fs::write(uki_dir.join(TMP_UKI_NAME), b"replacement").unwrap();
+        fs::write(uki_dir.join("vmlinuz-105-azla1.efi"), b"old-same-suffix").unwrap();
+        fs::create_dir(uki_dir.join("vmlinuz-105-azla1.efi.extra.d")).unwrap();
+        let name = update_uki_boot_files(&ctx, esp.path()).unwrap();
+        assert_eq!(name, "vmlinuz-100-azla1.efi");
+        assert!(!uki_dir.join("vmlinuz-105-azla1.efi").exists());
+        assert!(!uki_dir.join("vmlinuz-105-azla1.efi.extra.d").exists());
+
+        fs::write(uki_dir.join(TMP_UKI_NAME), b"third").unwrap();
+        fs::write(uki_dir.join("vmlinuz-100-azla1.efi"), b"same").unwrap();
+        fs::write(uki_dir.join("vmlinuz-105-azlb2.efi"), b"other").unwrap();
+        let name = update_uki_boot_files(&ctx, esp.path()).unwrap();
+        assert_eq!(name, "vmlinuz-106-azla1.efi");
+        assert!(!uki_dir.join("vmlinuz-100-azla1.efi").exists());
+        assert!(uki_dir.join("vmlinuz-105-azlb2.efi").is_file());
+    }
+
+    #[test]
+    fn test_update_uki_boot_files_rejects_malformed_addons_before_removal() {
+        let esp = tempdir().unwrap();
+        let uki_dir = esp.path().join(UKI_DIRECTORY);
+        fs::create_dir_all(&uki_dir).unwrap();
+        fs::write(uki_dir.join(TMP_UKI_NAME), b"new").unwrap();
+        fs::write(uki_dir.join(TMP_UKI_ADDON_DIR_NAME), b"malformed").unwrap();
+        fs::write(uki_dir.join("vmlinuz-105-azla1.efi"), b"old").unwrap();
+
+        let ctx = EngineContext {
+            ab_active_volume: Some(AbVolumeSelection::VolumeB),
+            install_index: 1,
+            ..Default::default()
+        };
+        assert!(update_uki_boot_files(&ctx, esp.path()).is_err());
+        assert!(uki_dir.join("vmlinuz-105-azla1.efi").is_file());
+
+        fs::remove_file(uki_dir.join(TMP_UKI_ADDON_DIR_NAME)).unwrap();
+        fs::write(uki_dir.join("vmlinuz-105-azla1.efi.extra.d"), b"malformed").unwrap();
+        assert!(update_uki_boot_files(&ctx, esp.path()).is_err());
+        assert!(uki_dir.join("vmlinuz-105-azla1.efi").is_file());
+    }
+
+    #[test]
+    fn test_uki_enumerators_ignore_matching_directories() {
+        let dir = tempdir().unwrap();
+        fs::create_dir(dir.path().join("vmlinuz-105-azla1.efi")).unwrap();
+        fs::create_dir(dir.path().join("vmlinuz-6.6.117.1-1.azl3.efi")).unwrap();
+        assert!(enumerate_trident_managed_ukis(dir.path())
+            .unwrap()
+            .is_empty());
+        assert!(enumerate_non_trident_managed_ukis(dir.path())
+            .unwrap()
+            .is_empty());
+
+        fs::remove_dir(dir.path().join("vmlinuz-105-azla1.efi")).unwrap();
+        File::create(dir.path().join("vmlinuz-105-azla1.efi")).unwrap();
+        assert!(enumerate_trident_managed_ukis(dir.path()).unwrap().len() == 1);
     }
 
     #[test]
