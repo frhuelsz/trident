@@ -79,6 +79,13 @@ pub fn dependencies(target: &Target) -> Result<Vec<String>, CoreError> {
     Ok(names.into_iter().collect())
 }
 
+/// The workspace images named explicitly by this target's `dependsOn` declaration, without
+/// base/input edges.
+pub fn explicit_depends_on(target: &Target) -> Vec<String> {
+    let names: BTreeSet<String> = target.definition.depends_on.iter().cloned().collect();
+    names.into_iter().collect()
+}
+
 /// Order `nodes` so every producer precedes its consumers. Edges are drawn only among `nodes`
 /// (`nodes` must be dependency-closed — the caller adds transitive producers). A name in a
 /// dependency that is not a workspace `member` is an [`CoreError::UnknownDependencyImage`]; a cycle
@@ -726,6 +733,22 @@ mod tests {
         let ordered = topological_order(&closure, &members).unwrap();
         let names: Vec<&str> = ordered.iter().map(|t| t.name()).collect();
         assert_eq!(names, ["base", "derived"], "producer must precede consumer");
+    }
+
+    #[test]
+    fn explicit_depends_on_keeps_only_explicit_edges() {
+        let tmp = TempDir::new().unwrap();
+        let target = target(
+            tmp.path(),
+            "consumer",
+            "name: consumer\nbase:\n  path: ./base.img\ndependsOn: [foundation, prepare]\n\
+             inputs:\n  - name: payload\n    image: payload\n    output: cosi\nconfig: {}\n",
+        );
+
+        assert_eq!(
+            explicit_depends_on(&target),
+            vec!["foundation".to_owned(), "prepare".to_owned()]
+        );
     }
 
     #[test]

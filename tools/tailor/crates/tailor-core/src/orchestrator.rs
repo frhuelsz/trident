@@ -716,6 +716,9 @@ pub struct BuildSelection<'a> {
     /// Per-target set of cell slugs a downstream consumer requires — always built regardless of the
     /// selector or a cell's `skip`.
     pub required: BTreeMap<String, BTreeSet<String>>,
+    /// Targets reached through `dependsOn` that must build all enabled cells, irrespective of the
+    /// consumer selector.
+    pub all_cells: BTreeSet<String>,
 }
 
 impl<'a> BuildSelection<'a> {
@@ -726,17 +729,19 @@ impl<'a> BuildSelection<'a> {
             selector,
             requested: BTreeSet::new(),
             required: BTreeMap::new(),
+            all_cells: BTreeSet::new(),
         }
     }
 
     /// This target's build cells under this selection.
     pub fn cells_for(&self, target: &Arc<Target>) -> Result<Vec<Cell>, CoreError> {
         let apply_selector = self.requested.is_empty() || self.requested.contains(target.name());
-        select_node_cells(
+        select_node_cells_with_all(
             target,
             self.selector,
             apply_selector,
             self.required.get(target.name()),
+            self.all_cells.contains(target.name()),
         )
     }
 }
@@ -751,12 +756,29 @@ pub fn select_node_cells(
     apply_selector: bool,
     required: Option<&BTreeSet<String>>,
 ) -> Result<Vec<Cell>, CoreError> {
+    select_node_cells_with_all(target, selector, apply_selector, required, false)
+}
+
+fn select_node_cells_with_all(
+    target: &Arc<Target>,
+    selector: &Selector,
+    apply_selector: bool,
+    required: Option<&BTreeSet<String>>,
+    all_enabled: bool,
+) -> Result<Vec<Cell>, CoreError> {
     let mut chosen = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
     if apply_selector {
         for cell in cells_selected(target, selector)? {
             seen.insert(cell.slug.as_ref().to_owned());
             chosen.push(cell);
+        }
+    }
+    if all_enabled && (apply_selector || !target.definition.skip) {
+        for cell in cells_selected(target, &Selector::default())? {
+            if seen.insert(cell.slug.as_ref().to_owned()) {
+                chosen.push(cell);
+            }
         }
     }
     if let Some(required) = required {
@@ -1334,6 +1356,110 @@ mod tests {
             cells_selected(&target, &no_match).unwrap_err(),
             CoreError::NoCellsSelected { .. }
         ));
+    }
+
+    #[test]
+    fn all_cells_union_explicit_paired_and_de_duplicates_by_slug() {
+        let (_tmp, target) = mini_target();
+        let selector = Selector::parse(&["edition=lite".to_owned()], &[], &[]).unwrap();
+        let mut required = BTreeMap::new();
+        required.insert(
+            "mini".to_owned(),
+            BTreeSet::from(["mini_lite_amd64_cosi".to_owned()]),
+        );
+        let selection = BuildSelection {
+            selector: &selector,
+            requested: BTreeSet::from(["mini".to_owned()]),
+            required,
+            all_cells: BTreeSet::from(["mini".to_owned()]),
+        };
+
+        let slugs: Vec<String> = selection
+            .cells_for(&target)
+            .unwrap()
+            .into_iter()
+            .map(|cell| cell.slug.as_ref().to_owned())
+            .collect();
+        assert_eq!(slugs.len(), 4, "all-cells mode must de-duplicate the union");
+    }
+
+    #[test]
+    fn pure_all_cells_preserves_fragment_skip_and_explicit_pin_or_slug_overrides() {
+        let (tmp, target) = mini_target();
+        fs::create_dir_all(tmp.path().join("by-edition")).unwrap();
+        fs::write(tmp.path().join("by-edition/pro.yaml"), "skip: true\n").unwrap();
+
+        let pure_selector = Selector::default();
+        let pure = BuildSelection {
+            selector: &pure_selector,
+            requested: BTreeSet::from(["consumer".to_owned()]),
+            required: BTreeMap::new(),
+            all_cells: BTreeSet::from(["mini".to_owned()]),
+        };
+        let pure_slugs: Vec<String> = pure
+            .cells_for(&target)
+            .unwrap()
+            .into_iter()
+            .map(|cell| cell.slug.as_ref().to_owned())
+            .collect();
+        assert_eq!(pure_slugs.len(), 2);
+        assert!(pure_slugs.iter().all(|slug| slug.contains("_lite_")));
+
+        let pin_selector = Selector::parse(&["edition=pro".to_owned()], &[], &[]).unwrap();
+        let pinned = BuildSelection {
+            selector: &pin_selector,
+            requested: BTreeSet::from(["mini".to_owned()]),
+            required: BTreeMap::new(),
+            all_cells: BTreeSet::from(["mini".to_owned()]),
+        };
+        let pinned_slugs: Vec<String> = pinned
+            .cells_for(&target)
+            .unwrap()
+            .into_iter()
+            .map(|cell| cell.slug.as_ref().to_owned())
+            .collect();
+        assert_eq!(pinned_slugs.len(), 4);
+        assert!(pinned_slugs.iter().any(|slug| slug.contains("_pro_")));
+
+        let slug_selector = Selector::parse(&[], &["mini_pro_arm64_cosi".to_owned()], &[]).unwrap();
+        let pinned_slug = BuildSelection {
+            selector: &slug_selector,
+            requested: BTreeSet::from(["mini".to_owned()]),
+            required: BTreeMap::new(),
+            all_cells: BTreeSet::from(["mini".to_owned()]),
+        };
+        let slug_slugs: Vec<String> = pinned_slug
+            .cells_for(&target)
+            .unwrap()
+            .into_iter()
+            .map(|cell| cell.slug.as_ref().to_owned())
+            .collect();
+        assert_eq!(slug_slugs.len(), 3);
+        assert!(slug_slugs.iter().any(|slug| slug == "mini_pro_arm64_cosi"));
+    }
+
+    #[test]
+    fn pure_image_wide_skip_excludes_depends_on_target_but_explicit_overlap_overrides() {
+        let (_tmp, mut target) = mini_target();
+        Arc::get_mut(&mut target).unwrap().definition.skip = true;
+        let selector = Selector::default();
+        // `requested` empty represents every target explicitly requested, so this is not pure
+        // dependsOn mode. Use a non-explicit request set for the exclusion case.
+        let pure = BuildSelection {
+            selector: &selector,
+            requested: BTreeSet::from(["other".to_owned()]),
+            required: BTreeMap::new(),
+            all_cells: BTreeSet::from(["mini".to_owned()]),
+        };
+        assert!(pure.cells_for(&target).unwrap().is_empty());
+
+        let explicit = BuildSelection {
+            selector: &selector,
+            requested: BTreeSet::from(["mini".to_owned()]),
+            required: BTreeMap::new(),
+            all_cells: BTreeSet::from(["mini".to_owned()]),
+        };
+        assert_eq!(explicit.cells_for(&target).unwrap().len(), 4);
     }
 
     /// Build a single-cell target from `body`. With no `arch` axis and no base arch, a cell resolves
