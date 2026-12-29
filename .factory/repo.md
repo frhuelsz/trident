@@ -52,6 +52,10 @@ Do not skip these tests; compare baseline and change results.
 
 - Follow the "Pull request descriptions" section of `.github/copilot-instructions.md` for the
   final pull request.
+- Never commit `.factory-work/<job>/` state. The final pattern in the current `.gitignore`
+  concatenates `.factory-work/` to the preceding pattern instead of giving it a separate entry,
+  so it does not ignore job state. Check with `git check-ignore -v`; when needed, add a local
+  rule to `.git/info/exclude` rather than staging or committing job artifacts.
 - Documentation under `docs/` is part of the contract; when behaviour changes, update the
   documentation in the same change.
 - Do not modify generated API schema or documentation files by hand; regenerate them with
