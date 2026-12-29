@@ -957,21 +957,25 @@ impl Debug for TridentError {
         }
 
         writeln!(f, "\nContext:")?;
-        writeln!(
-            f,
-            "    0: {} at {}:{}",
-            self.0.kind,
-            self.0.location.file(),
-            self.0.location.line()
-        )?;
+        let source_count = self.0.source.as_ref().map_or(0, |source| {
+            let mut source: Option<&dyn std::error::Error> = Some(source.as_ref());
+            let mut count = 0;
+            while let Some(error) = source {
+                count += 1;
+                source = error.source();
+            }
+            count
+        });
+        let largest_index = self.0.context.len() + source_count;
+        let index_width = largest_index.to_string().len() + 4;
 
-        let mut index = 1;
-        for (context, location) in self.0.context.iter() {
+        let mut index = 0;
+        for (context, location) in self.0.context.iter().rev() {
             for (j, line) in context.split('\n').enumerate() {
                 if j == 0 {
-                    write!(f, "{index: >5}: ")?;
+                    write!(f, "{index: >index_width$}: ")?;
                 } else {
-                    f.write_str("\n       ")?;
+                    write!(f, "\n{:width$}", "", width = index_width + 2)?;
                 }
                 f.write_str(line)?;
             }
@@ -979,14 +983,23 @@ impl Debug for TridentError {
             index += 1;
         }
 
+        writeln!(
+            f,
+            "{index: >index_width$}: {} at {}:{}",
+            self.0.kind,
+            self.0.location.file(),
+            self.0.location.line()
+        )?;
+        index += 1;
+
         if let Some(ref source) = self.0.source {
             let mut source: Option<&dyn std::error::Error> = Some(source.as_ref());
             while let Some(e) = source {
                 for (i, line) in e.to_string().split('\n').enumerate() {
                     if i == 0 {
-                        write!(f, "{index: >5}: ")?;
+                        write!(f, "{index: >index_width$}: ")?;
                     } else {
-                        f.write_str("\n       ")?;
+                        write!(f, "\n{:width$}", "", width = index_width + 2)?;
                     }
                     f.write_str(line)?;
                 }
@@ -1121,6 +1134,130 @@ mod tests {
             format!("{error:?}"),
             format!(
                 "Trident failed due to an internal error\n\nContext:\n    0: Internal error: w at {}:{}\n    1: x\n       y\n    2: z\n",
+                error.0.location.file(),
+                error.0.location.line(),
+            ),
+        );
+    }
+
+    #[test]
+    fn test_error_debug_orders_message_kind_and_source() {
+        let error = Err::<(), _>(anyhow::anyhow!("z"))
+            .context("x\ny")
+            .structured(InternalError::Internal("w"))
+            .message("some message")
+            .unwrap_err();
+        let message_location = error.0.context[0].1;
+
+        assert_eq!(
+            format!("{error:?}"),
+            format!(
+                "Trident failed due to an internal error\n\nContext:\n    0: some message at {}:{}\n    1: Internal error: w at {}:{}\n    2: x\n       y\n    3: z\n",
+                message_location.file(),
+                message_location.line(),
+                error.0.location.file(),
+                error.0.location.line(),
+            ),
+        );
+        assert_eq!(error.0.kind.to_string(), "Internal error: w");
+    }
+
+    #[test]
+    fn test_error_debug_orders_multiple_messages_by_recency() {
+        let error = Err::<(), _>(anyhow::anyhow!("source"))
+            .structured(InternalError::Internal("kind"))
+            .message("first")
+            .message("second")
+            .unwrap_err();
+        let (first, first_location) = &error.0.context[0];
+        let (second, second_location) = &error.0.context[1];
+
+        assert_eq!(first, "first");
+        assert_eq!(second, "second");
+        assert_eq!(
+            format!("{error:?}"),
+            format!(
+                "Trident failed due to an internal error\n\nContext:\n    0: second at {}:{}\n    1: first at {}:{}\n    2: Internal error: kind at {}:{}\n    3: source\n",
+                second_location.file(),
+                second_location.line(),
+                first_location.file(),
+                first_location.line(),
+                error.0.location.file(),
+                error.0.location.line(),
+            ),
+        );
+    }
+
+    #[test]
+    fn test_error_debug_keeps_source_chain_outermost_first() {
+        let source = anyhow::anyhow!("root").context("inner").context("outer");
+        let error = TridentError::with_source(InternalError::Internal("kind"), source);
+
+        assert_eq!(
+            format!("{error:?}"),
+            format!(
+                "Trident failed due to an internal error\n\nContext:\n    0: Internal error: kind at {}:{}\n    1: outer\n    2: inner\n    3: root\n",
+                error.0.location.file(),
+                error.0.location.line(),
+            ),
+        );
+    }
+
+    #[test]
+    fn test_error_debug_preserves_multiline_kind_without_contexts() {
+        let error = TridentError::new(InternalError::Internal("first\nsecond"));
+
+        assert_eq!(
+            format!("{error:?}"),
+            format!(
+                "Trident failed due to an internal error\n\nContext:\n    0: Internal error: first\nsecond at {}:{}\n",
+                error.0.location.file(),
+                error.0.location.line(),
+            ),
+        );
+    }
+
+    #[test]
+    fn test_error_debug_aligns_largest_index_nine() {
+        let source = anyhow::anyhow!("root")
+            .context("source-0\ncontinued")
+            .context("source-1")
+            .context("source-2")
+            .context("source-3")
+            .context("source-4")
+            .context("source-5")
+            .context("source-6")
+            .context("source-7");
+        let error = TridentError::with_source(InternalError::Internal("kind"), source);
+
+        assert_eq!(
+            format!("{error:?}"),
+            format!(
+                "Trident failed due to an internal error\n\nContext:\n    0: Internal error: kind at {}:{}\n    1: source-7\n    2: source-6\n    3: source-5\n    4: source-4\n    5: source-3\n    6: source-2\n    7: source-1\n    8: source-0\n       continued\n    9: root\n",
+                error.0.location.file(),
+                error.0.location.line(),
+            ),
+        );
+    }
+
+    #[test]
+    fn test_error_debug_aligns_largest_index_ten() {
+        let source = anyhow::anyhow!("root")
+            .context("source-0\ncontinued")
+            .context("source-1")
+            .context("source-2")
+            .context("source-3")
+            .context("source-4")
+            .context("source-5")
+            .context("source-6")
+            .context("source-7")
+            .context("source-8");
+        let error = TridentError::with_source(InternalError::Internal("kind"), source);
+
+        assert_eq!(
+            format!("{error:?}"),
+            format!(
+                "Trident failed due to an internal error\n\nContext:\n     0: Internal error: kind at {}:{}\n     1: source-8\n     2: source-7\n     3: source-6\n     4: source-5\n     5: source-4\n     6: source-3\n     7: source-2\n     8: source-1\n     9: source-0\n        continued\n    10: root\n",
                 error.0.location.file(),
                 error.0.location.line(),
             ),
