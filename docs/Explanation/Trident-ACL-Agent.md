@@ -88,7 +88,15 @@ A request annotation looks like:
   `stage`/`finalize` requests, with **no static fallback** — a request
   missing them is rejected with `InvalidRequest` rather than falling back to
   a built-in endpoint, so a node can never update from a source the
-  orchestrator did not explicitly choose.
+  orchestrator did not explicitly choose. The `server` URL must use HTTPS;
+  plaintext HTTP and other schemes are rejected.
+
+The Omaha update response also supplies the package codebase and package
+names. After resolving each package name against the codebase, the agent
+accepts only HTTPS and OCI package URLs. This applies to the primary package
+and every extra file. A package name that is itself an absolute URL overrides
+the codebase, so its resolved URL is checked too; an HTTPS codebase does not
+make an absolute HTTP package URL acceptable.
 
 `operation` maps to Trident invocations as follows:
 

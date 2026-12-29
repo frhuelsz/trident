@@ -706,6 +706,13 @@ impl<T: Transport> Client<T> {
             ))
         })?;
 
+        if !matches!(url.scheme(), "https" | "oci") {
+            return Err(NebraskaError::UnexpectedResponse(format!(
+                "package URL has unsupported scheme '{}'; expected HTTPS or OCI",
+                url.scheme()
+            )));
+        }
+
         let hash = package.hash.as_ref().map(|sha1| PackageHash {
             sha1: sha1.clone(),
             sha256: package.hash_sha256.clone(),
@@ -845,6 +852,82 @@ mod tests {
                 assert!(offer.primary.required);
             }
             other => panic!("expected an update offer, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn check_rejects_http_primary_package_codebase() {
+        let client = client_with(
+            r#"<response protocol="3.0" server="n"><app appid="app-1" status="ok"><updatecheck status="ok"><urls><url codebase="http://updates.example.com/"/></urls><manifest version="2.0.0"><packages><package name="os-image.cosi" required="true"/></packages></manifest></updatecheck></app></response>"#,
+        );
+        let err = client.check_for_update(&Version::new(1, 0, 0)).unwrap_err();
+        assert!(
+            matches!(err, NebraskaError::UnexpectedResponse(_)),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn check_rejects_file_primary_package_reproduction() {
+        let client = client_with(
+            r#"<response protocol="3.0" server="n"><app appid="app-1" status="ok"><updatecheck status="ok"><urls><url codebase="file:///etc/"/></urls><manifest version="2.0.0"><packages><package name="passwd" required="true"/></packages></manifest></updatecheck></app></response>"#,
+        );
+        let err = client.check_for_update(&Version::new(1, 0, 0)).unwrap_err();
+        assert!(
+            matches!(err, NebraskaError::UnexpectedResponse(_)),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn check_rejects_absolute_insecure_primary_package_url() {
+        let client = client_with(
+            r#"<response protocol="3.0" server="n"><app appid="app-1" status="ok"><updatecheck status="ok"><urls><url codebase="https://origin.example.net/packages/"/></urls><manifest version="2.0.0"><packages><package name="http://updates.example.com/" required="true"/></packages></manifest></updatecheck></app></response>"#,
+        );
+        let err = client.check_for_update(&Version::new(1, 0, 0)).unwrap_err();
+        assert!(
+            matches!(err, NebraskaError::UnexpectedResponse(_)),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn check_rejects_insecure_extra_file_package_url() {
+        let client = client_with(
+            r#"<response protocol="3.0" server="n"><app appid="app-1" status="ok"><updatecheck status="ok"><urls><url codebase="https://updates.example.com/"/></urls><manifest version="2.0.0"><packages><package name="os-image.cosi" required="true"/><package name="http://other.example.com/os-image.sig" required="false"/></packages></manifest></updatecheck></app></response>"#,
+        );
+        let err = client.check_for_update(&Version::new(1, 0, 0)).unwrap_err();
+        assert!(
+            matches!(err, NebraskaError::UnexpectedResponse(_)),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn check_accepts_absolute_https_package_url_overriding_codebase() {
+        let client = client_with(
+            r#"<response protocol="3.0" server="n"><app appid="app-1" status="ok"><updatecheck status="ok"><urls><url codebase="https://updates.example.com/packages/"/></urls><manifest version="2.0.0"><packages><package name="https://cdn.example.net/releases/os.cosi" required="true"/></packages></manifest></updatecheck></app></response>"#,
+        );
+        match client.check_for_update(&Version::new(1, 0, 0)).unwrap() {
+            CheckOutcome::UpdateAvailable(offer) => assert_eq!(
+                offer.primary.url.as_str(),
+                "https://cdn.example.net/releases/os.cosi"
+            ),
+            other => panic!("expected an offer, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn check_accepts_oci_codebase_with_relative_package_name() {
+        let client = client_with(
+            r#"<response protocol="3.0" server="n"><app appid="app-1" status="ok"><updatecheck status="ok"><urls><url codebase="oci://registry.example.com/os/"/></urls><manifest version="2.0.0"><packages><package name="os-image.cosi" required="true"/></packages></manifest></updatecheck></app></response>"#,
+        );
+        match client.check_for_update(&Version::new(1, 0, 0)).unwrap() {
+            CheckOutcome::UpdateAvailable(offer) => assert_eq!(
+                offer.primary.url.as_str(),
+                "oci://registry.example.com/os/os-image.cosi"
+            ),
+            other => panic!("expected an offer, got {other:?}"),
         }
     }
 
