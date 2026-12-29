@@ -58,8 +58,11 @@ Follow the stages in `factory-protocol`:
    to the architect. Respect the round limit; at the limit, decide and record the decision.
    Update the checkpoint with the approved spec and design.
 5. **Task loop.** For each task in dependency order: invoke the coder with the task id, territory
-   and done-when; then invoke quality to review that task (round 1). Loop coder and quality on
-   findings until approved or the round limit, then decide. When a task is approved, commit it
+   and done-when; then invoke quality to review that task (round 1). Before dispatch, check that
+   the territory and done-when include all tests assigned to that task by the approved design.
+   Do not start a dependent task until its prerequisite is approved and committed; disjoint
+   paths alone do not make tasks independent. Loop coder and quality on findings until approved
+   or the round limit, then decide. When a task is approved, commit it
    (product files only) with a clear message and push immediately. Keep the task table in
    `status.md` and the checkpoint current.
    If a coder reports `blocked`, diagnose it yourself first: often the answer is in the spec,
