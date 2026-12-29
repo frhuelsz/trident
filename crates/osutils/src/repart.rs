@@ -107,7 +107,7 @@ impl RepartPartitionEntry {
         repart_config.set(
             repart_partition_section,
             "Type",
-            Some(self.partition_type.to_str().into()),
+            Some(self.partition_type.to_name_or_uuid()),
         );
 
         // While set() accepts an Option<String>, we don't want to pass it on directly, because when
@@ -338,7 +338,7 @@ impl SystemdRepartInvoker {
                             "Failed to write systemd-repart config ({}) for partition #{} of type {}",
                             path.display(),
                             index,
-                            partition_entry.partition_type.to_str()
+                            partition_entry.partition_type.to_name_or_uuid()
                         )
                     })?;
 
@@ -559,6 +559,68 @@ mod tests {
     }
 
     #[test]
+    fn test_unknown_partition_types_use_hyphenated_uuids() {
+        for (partition_type, expected_uuid) in [
+            (
+                DiscoverablePartitionType::Unknown(
+                    Uuid::parse_str("123e4567-e89b-12d3-a456-426614174000").unwrap(),
+                ),
+                "123e4567-e89b-12d3-a456-426614174000",
+            ),
+            (
+                DiscoverablePartitionType::Unknown(Uuid::nil()),
+                "00000000-0000-0000-0000-000000000000",
+            ),
+        ] {
+            let repart_config = RepartPartitionEntry {
+                id: "test".to_owned(),
+                partition_type,
+                label: None,
+                uuid: None,
+                size_min_bytes: None,
+                size_max_bytes: None,
+            }
+            .generate_repart_config();
+
+            assert_eq!(
+                repart_config.get("Partition", "Type").unwrap(),
+                expected_uuid.to_owned()
+            );
+        }
+    }
+
+    #[test]
+    fn test_generate_repart_config_write_failure_reports_unknown_uuid() {
+        let custom_uuid = Uuid::parse_str("123e4567-e89b-12d3-a456-426614174000").unwrap();
+        let repart_root = tempfile::tempdir()
+            .expect("Failed to create temporary directory for systemd-repart files");
+        let root_file = repart_root.path().join("not-a-directory");
+        std::fs::write(&root_file, "not a directory")
+            .expect("Failed to create forced write-failure path");
+
+        let result = SystemdRepartInvoker::new("/dev/null", RepartEmptyMode::Force)
+            .with_partition_entries(vec![RepartPartitionEntry {
+                id: "test".to_owned(),
+                partition_type: DiscoverablePartitionType::Unknown(custom_uuid),
+                label: None,
+                uuid: None,
+                size_min_bytes: None,
+                size_max_bytes: None,
+            }])
+            .generate_config(&root_file);
+
+        let error = format!("{:#}", result.unwrap_err());
+        assert!(
+            error.contains("123e4567-e89b-12d3-a456-426614174000"),
+            "Error did not contain unknown partition UUID: {error}"
+        );
+        assert!(
+            !error.contains("of type unknown"),
+            "Error reported unknown partition name instead of UUID: {error}"
+        );
+    }
+
+    #[test]
     fn test_generate_repart_config() {
         let partitions = vec![
             RepartPartitionEntry {
@@ -585,6 +647,24 @@ mod tests {
                     Uuid::parse_str("123e4567-e89b-12d3-a456-426614174000")
                         .expect("Failed to parse UUID"),
                 ),
+                size_min_bytes: None,
+                size_max_bytes: None,
+            },
+            RepartPartitionEntry {
+                id: "test4".to_owned(),
+                partition_type: DiscoverablePartitionType::Unknown(
+                    Uuid::parse_str("123e4567-e89b-12d3-a456-426614174000").unwrap(),
+                ),
+                label: None,
+                uuid: None,
+                size_min_bytes: None,
+                size_max_bytes: None,
+            },
+            RepartPartitionEntry {
+                id: "test5".to_owned(),
+                partition_type: DiscoverablePartitionType::Unknown(Uuid::nil()),
+                label: None,
+                uuid: None,
                 size_min_bytes: None,
                 size_max_bytes: None,
             },
@@ -630,7 +710,13 @@ mod tests {
 
                 assert_eq!(
                     ini.get("Partition", "Type").unwrap(),
-                    partition.partition_type.to_str(),
+                    match partition.id.as_str() {
+                        "test1" | "test2" => "esp".to_owned(),
+                        "test3" => "linux-generic".to_owned(),
+                        "test4" => "123e4567-e89b-12d3-a456-426614174000".to_owned(),
+                        "test5" => "00000000-0000-0000-0000-000000000000".to_owned(),
+                        _ => panic!("Unexpected partition id {}", partition.id),
+                    },
                     "Type mismatch in {}",
                     filename.to_string_lossy()
                 );
