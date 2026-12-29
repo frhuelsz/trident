@@ -57,6 +57,26 @@ fn naming_a_skip_image_builds_it() {
 }
 
 #[test]
+fn pure_depends_on_consumer_keeps_image_skip_but_explicit_overlap_overrides() {
+    let ws = workspace_with_skip();
+    let gadget_yaml = ws.path().join("gadget/image.yaml");
+    let original = fs::read_to_string(&gadget_yaml).unwrap();
+    fs::write(&gadget_yaml, format!("dependsOn: [exp]\n{original}")).unwrap();
+
+    tailor_in(ws.path())
+        .args(["build", "--dry-run", "gadget"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("gadget_").and(predicate::str::contains("exp_").not()));
+
+    tailor_in(ws.path())
+        .args(["build", "--dry-run", "gadget", "exp"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("gadget_").and(predicate::str::contains("exp_")));
+}
+
+#[test]
 fn list_marks_a_skip_image() {
     let ws = workspace_with_skip();
     tailor_in(ws.path())
@@ -111,6 +131,71 @@ fn a_non_pinning_selector_does_not_resurrect_skip_cells() {
             predicate::str::contains("gadget_minimal_amd64")
                 .and(predicate::str::contains("full").not()),
         );
+}
+
+#[test]
+fn skipped_intermediate_does_not_schedule_its_own_prerequisite() {
+    let ws = TempDir::new().unwrap();
+    fs::write(
+        ws.path().join("tailor.yaml"),
+        "schemaVersion: 1\ntoolchains:\n  default: ic\n  entries:\n    - name: ic\n      container: registry.example/imagecustomizer\n      tag: \"1.0.0\"\ndefaults:\n  outputs:\n    - format: cosi\n",
+    )
+    .unwrap();
+    for (name, body) in [
+        (
+            "foundation",
+            "name: foundation\nbase:\n  azureLinux:\n    version: \"3.0\"\n    variant: minimal-os\nconfig:\n  os:\n    hostname: foundation\n",
+        ),
+        (
+            "prepare",
+            "name: prepare\nskip: true\ndependsOn: [foundation]\nbase:\n  azureLinux:\n    version: \"3.0\"\n    variant: minimal-os\nconfig:\n  os:\n    hostname: prepare\n",
+        ),
+        (
+            "consumer",
+            "name: consumer\ndependsOn: [prepare]\nbase:\n  azureLinux:\n    version: \"3.0\"\n    variant: minimal-os\nconfig:\n  os:\n    hostname: consumer\n",
+        ),
+    ] {
+        let dir = ws.path().join(name);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("image.yaml"), body).unwrap();
+    }
+
+    tailor_in(ws.path())
+        .args(["build", "--dry-run", "consumer"])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("consumer_amd64_cosi")
+                .and(predicate::str::contains("prepare_").not())
+                .and(predicate::str::contains("foundation_").not()),
+        );
+}
+
+#[test]
+fn fragment_skipped_depends_on_cell_stays_skipped_until_explicit_slug() {
+    let ws = workspace_with_fragment_skip();
+    let consumer = ws.path().join("consumer");
+    fs::create_dir_all(&consumer).unwrap();
+    fs::write(
+        consumer.join("image.yaml"),
+        "name: consumer\ndependsOn: [gadget]\nbase:\n  azureLinux:\n    version: \"3.0\"\n    variant: minimal-os\nconfig:\n  os:\n    hostname: consumer\n",
+    )
+    .unwrap();
+
+    tailor_in(ws.path())
+        .args(["build", "--dry-run", "consumer"])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("gadget_minimal_")
+                .and(predicate::str::contains("gadget_full").not()),
+        );
+
+    tailor_in(ws.path())
+        .args(["build", "--dry-run", "gadget_full_amd64_cosi"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("gadget_full_amd64_cosi"));
 }
 
 #[test]

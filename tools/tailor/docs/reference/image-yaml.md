@@ -230,8 +230,11 @@ extension; tailor derives the extension (and appends `.zst` if that output is co
 optional only when the producer declares a single output.
 
 `dependsOn: [<image>, …]` declares an **order-only** dependency: the listed images build first, but
-they contribute nothing to this image's fingerprint. Use it when an image must run after another but
-references none of its output. (An `image` base or input already implies the edge — don't restate it.)
+they contribute nothing to this image's fingerprint. Selecting a consumer schedules every enabled
+direct and transitive prerequisite cell before the consumer. Prerequisite cells are not filtered by
+the consumer's axis or slug selection, and normal image-wide and fragment-level skip rules apply.
+Use it when an image must run after another but references none of its output. (An `image` base or
+input already implies the edge — don't restate it.)
 
 ### Embedding an artifact with `inputs:`
 

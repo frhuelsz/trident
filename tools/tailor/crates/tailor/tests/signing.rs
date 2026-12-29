@@ -8,10 +8,11 @@
 //! The `keys/db.{key,crt}` fixtures are PEM-armored stubs (header only), not real key material —
 //! enough for the preflight's PEM-shape check.
 
-use std::path::PathBuf;
+use std::{fs, path::PathBuf};
 
 use assert_cmd::Command;
 use predicates::prelude::*;
+use tempfile::TempDir;
 
 fn signing_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/signing")
@@ -91,6 +92,63 @@ fn dry_run_of_a_signed_image_is_daemon_free_and_renders_the_three_pass() {
                 .and(predicate::str::contains("--output-image-format raw"))
                 .and(predicate::str::contains("inject-files"))
                 .and(predicate::str::contains("ca_cert.pem")),
+        );
+}
+
+fn signed_depends_on_workspace(foundation_skip: bool) -> TempDir {
+    let tmp = TempDir::new().unwrap();
+    fs::write(
+        tmp.path().join("tailor.yaml"),
+        "schemaVersion: 1\ntoolchains:\n  default: ic\n  entries:\n    - name: ic\n      container: registry.example/imagecustomizer\n      tag: \"1.0.0\"\npreviewFeatures:\n  - signing\nsigning:\n  default: test-ca\n  profiles:\n    test-ca:\n      backend: local-test-ca\n      publishCaCert: ./artifacts/ca_cert.pem\n",
+    )
+    .unwrap();
+    fs::create_dir_all(tmp.path().join("artifacts")).unwrap();
+    fs::write(tmp.path().join("artifacts/ca_cert.pem"), "PEM").unwrap();
+    for name in ["foundation", "consumer"] {
+        let dir = tmp.path().join(name);
+        fs::create_dir_all(&dir).unwrap();
+        let body = if name == "foundation" {
+            format!(
+                "name: foundation\n{}signing: true\nbase:\n  azureLinux:\n    version: \"3.0\"\n    variant: minimal-os\noutputs:\n  - format: cosi\nconfig:\n  os:\n    hostname: foundation\n",
+                if foundation_skip { "skip: true\n" } else { "" },
+            )
+        } else {
+            "name: consumer\ndependsOn: [foundation]\nbase:\n  azureLinux:\n    version: \"3.0\"\n    variant: minimal-os\noutputs:\n  - format: cosi\nconfig:\n  os:\n    hostname: consumer\n"
+                .to_owned()
+        };
+        fs::write(dir.join("image.yaml"), body).unwrap();
+    }
+    tmp
+}
+
+#[test]
+fn signed_depends_on_prerequisite_is_preflighted_and_rendered() {
+    let ws = signed_depends_on_workspace(false);
+    let mut cmd = tailor();
+    cmd.current_dir(ws.path());
+    cmd.args(["build", "--dry-run", "consumer"])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("foundation_amd64_cosi")
+                .and(predicate::str::contains("signing profile `test-ca` ready"))
+                .and(predicate::str::contains("--output-image-format raw"))
+                .and(predicate::str::contains("inject-files")),
+        );
+}
+
+#[test]
+fn skipped_signed_depends_on_prerequisite_is_not_preflighted_or_rendered() {
+    let ws = signed_depends_on_workspace(true);
+    let mut cmd = tailor();
+    cmd.current_dir(ws.path());
+    cmd.args(["build", "--dry-run", "consumer"])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("consumer_amd64_cosi")
+                .and(predicate::str::contains("foundation_amd64_cosi").not())
+                .and(predicate::str::contains("signing profile").not()),
         );
 }
 

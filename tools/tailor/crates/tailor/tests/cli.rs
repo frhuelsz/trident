@@ -10,10 +10,14 @@
 //!   list append, `$set`/`$replace`/`$remove`/`$include`, parameter interpolation, base override,
 //!   rpm sources, opaque IC passthrough).
 
-use std::path::PathBuf;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 use assert_cmd::Command;
 use predicates::prelude::*;
+use tempfile::TempDir;
 
 fn fixtures() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
@@ -28,6 +32,40 @@ fn in_dir(rel: &str) -> Command {
     let mut cmd = tailor();
     cmd.current_dir(fixtures().join(rel));
     cmd
+}
+
+fn tailor_in(dir: &Path) -> Command {
+    let mut cmd = tailor();
+    cmd.current_dir(dir);
+    cmd
+}
+
+fn transitive_depends_on_workspace() -> TempDir {
+    let tmp = TempDir::new().unwrap();
+    fs::write(
+        tmp.path().join("tailor.yaml"),
+        "schemaVersion: 1\ntoolchains:\n  default: ic\n  entries:\n    - name: ic\n      container: registry.example/imagecustomizer\n      tag: \"1.0.0\"\ndefaults:\n  outputs:\n    - format: cosi\n",
+    )
+    .unwrap();
+    for (name, body) in [
+        (
+            "foundation",
+            "name: foundation\nmatrix:\n  channel: [stable, edge]\nbase:\n  azureLinux:\n    version: \"3.0\"\n    variant: minimal-os\nconfig:\n  os:\n    hostname: foundation\n",
+        ),
+        (
+            "prepare",
+            "name: prepare\ndependsOn: [foundation]\nbase:\n  azureLinux:\n    version: \"3.0\"\n    variant: minimal-os\nconfig:\n  os:\n    hostname: prepare\n",
+        ),
+        (
+            "consumer",
+            "name: consumer\ndependsOn: [prepare, foundation]\nmatrix:\n  channel: [stable, edge]\nbase:\n  azureLinux:\n    version: \"3.0\"\n    variant: minimal-os\nconfig:\n  os:\n    hostname: consumer\n",
+        ),
+    ] {
+        let dir = tmp.path().join(name);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("image.yaml"), body).unwrap();
+    }
+    tmp
 }
 
 // ───────────────────────────── workspace: discovery, toolchains, defaults ─────────────────────────
@@ -96,6 +134,65 @@ fn build_accepts_a_cell_slug_as_a_positional() {
         .assert()
         .success()
         .stdout(predicate::str::contains("1 cell(s) (dry-run)"));
+}
+
+#[test]
+fn axis_selection_schedules_transitive_depends_on_cells_in_order() {
+    let ws = transitive_depends_on_workspace();
+    let assert = tailor_in(ws.path())
+        .args(["build", "--dry-run", "consumer", "-s", "channel=stable"])
+        .assert()
+        .success();
+    let out = String::from_utf8_lossy(&assert.get_output().stdout);
+    assert!(out.contains("4 cell(s) (dry-run)"), "{out}");
+    assert!(out.contains("foundation_stable_amd64_cosi"));
+    assert!(out.contains("foundation_edge_amd64_cosi"));
+    assert!(out.contains("prepare_amd64_cosi"));
+    assert!(out.contains("consumer_stable_amd64_cosi"));
+    assert!(!out.contains("consumer_edge_amd64_cosi"));
+    let foundation = out.find("foundation_").unwrap();
+    let prepare = out.find("prepare_").unwrap();
+    let consumer = out.find("consumer_").unwrap();
+    assert!(foundation < prepare && prepare < consumer, "{out}");
+}
+
+#[test]
+fn consumer_slug_selection_does_not_filter_prerequisite_cells() {
+    let ws = transitive_depends_on_workspace();
+    let assert = tailor_in(ws.path())
+        .args(["build", "--dry-run", "consumer_stable_amd64_cosi"])
+        .assert()
+        .success();
+    let out = String::from_utf8_lossy(&assert.get_output().stdout);
+    assert!(out.contains("4 cell(s) (dry-run)"), "{out}");
+    assert!(out.contains("foundation_stable_amd64_cosi"));
+    assert!(out.contains("foundation_edge_amd64_cosi"));
+    assert!(out.contains("prepare_amd64_cosi"));
+    assert!(out.contains("consumer_stable_amd64_cosi"));
+    assert!(!out.contains("consumer_edge_amd64_cosi"));
+}
+
+#[test]
+fn explicit_matrix_prerequisite_unions_all_cells_with_narrowing_selector() {
+    let ws = transitive_depends_on_workspace();
+    let assert = tailor_in(ws.path())
+        .args([
+            "build",
+            "--dry-run",
+            "consumer",
+            "foundation",
+            "-s",
+            "channel=stable",
+        ])
+        .assert()
+        .success();
+    let out = String::from_utf8_lossy(&assert.get_output().stdout);
+    assert!(out.contains("4 cell(s) (dry-run)"), "{out}");
+    assert!(out.contains("foundation_stable_amd64_cosi"));
+    assert!(out.contains("foundation_edge_amd64_cosi"));
+    assert!(out.contains("prepare_amd64_cosi"));
+    assert!(out.contains("consumer_stable_amd64_cosi"));
+    assert!(!out.contains("consumer_edge_amd64_cosi"));
 }
 
 #[test]
