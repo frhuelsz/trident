@@ -13,7 +13,8 @@ description: >-
   container variants of the images (runtime=container in the Tailor
   selectors).
 run: |
-  make bin/trident-rpms.tar.gz bin/storm-trident bin/tailor artifacts/id_rsa docker-build artifacts/test-image/trident-container.tar.gz
+  make bin/trident-rpms.tar.gz bin/storm-trident bin/tailor artifacts/id_rsa docker-build artifacts/test-image/trident-container.tar.gz artifacts/id_rsa.pub
+  .factory/tests/prepare-recipe-inputs.sh azl3 amd64 --rcp
   bin/tailor --manifest tests/images/tailor/tailor.yaml bases download baremetal
   sudo bin/tailor --manifest tests/images/tailor/tailor.yaml build trident-installer -s arch=amd64,distro=azl3,runtime=container,scenario=base --output-dir artifacts
   sudo bin/tailor --manifest tests/images/tailor/tailor.yaml build trident-testimage -s arch=amd64,distro=azl3,runtime=container,scenario=base,variant=plain --output-dir artifacts/test-image --clones 2

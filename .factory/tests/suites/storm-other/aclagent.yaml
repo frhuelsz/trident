@@ -7,7 +7,8 @@ description: >-
   images after any agent change. Docs:
   docs/Development/Testing/TridentAclAgent-Tests.md.
 run: |
-  make target/release/trident target/release/trident-acl-agent bin/trident-rpms.tar.gz bin/storm-trident artifacts/id_rsa
+  make target/release/trident target/release/trident-acl-agent bin/trident-rpms.tar.gz bin/storm-trident artifacts/id_rsa bin/tailor artifacts/id_rsa.pub
+  .factory/tests/prepare-recipe-inputs.sh azl3 amd64
   bin/tailor --manifest tests/images/tailor/tailor.yaml build vm -s arch=amd64,distro=azl3,scenario=base,variant=acl-agent --output-dir artifacts
   bin/tailor --manifest tests/images/tailor/tailor.yaml build vm -s arch=amd64,distro=azl3,scenario=update,variant=acl-agent --output-dir artifacts
   bin/storm-trident run aclagent --artifacts-dir ./artifacts --output-path ./target/aclagent-output --ssh-private-key-path ./artifacts/id_rsa --postgres-image postgres:16-alpine --image-pattern '^vm_amd64_acl-agent_base_azl3_qcow2\.qcow2$' --cosi-pattern '^vm_amd64_acl-agent_update_azl3_cosi\.cosi$' --verbose

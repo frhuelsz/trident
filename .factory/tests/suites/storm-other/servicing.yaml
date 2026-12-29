@@ -7,7 +7,8 @@ description: >-
   variant grub-verity or usr-verity. Docs:
   docs/Development/Testing/Servicing-Tests.md.
 run: |
-  make build bin/trident-rpms.tar.gz bin/storm-trident bin/netlisten artifacts/id_rsa
+  make build bin/trident-rpms.tar.gz bin/storm-trident bin/netlisten artifacts/id_rsa bin/tailor artifacts/id_rsa.pub
+  .factory/tests/prepare-recipe-inputs.sh azl3 amd64
   bin/tailor --manifest tests/images/tailor/tailor.yaml build vm -s arch=amd64,distro=azl3,scenario=base,variant=grub-verity --output-dir artifacts
   cp artifacts/vm_amd64_grub-verity_base_azl3_qcow2.qcow2 artifacts/trident-vm-grub-verity-testimage.qcow2
   mkdir -p artifacts/update-a artifacts/update-b

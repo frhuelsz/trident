@@ -250,9 +250,15 @@ rules:
     must: [servicing, rollback]
     reason: Scenario code changes need the scenario itself to run.
 
-  - areas: [storm-acl-harness]
+  - areas: [storm-acl-native]
+    must: [acl-native]
+    reason: >-
+      Scenario code and recipe changes need the native ACL scenario itself to
+      run; it needs pipeline-prepared inputs, so locally it is an environment
+      gap.
+
+  - areas: [storm-aclagent]
     must: [aclagent]
-    should: [acl-native]
     reason: Scenario code changes need the scenario itself to run.
 
   - areas: [vm-tooling]

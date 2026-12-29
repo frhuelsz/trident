@@ -11,6 +11,7 @@ description: >-
   installer ISO, where the install is driven in separate steps. Uses
   regular.cosi as in storm-e2e-base.
 run: |
+  .factory/tests/prepare-recipe-inputs.sh azl3 amd64 --rcp
   sudo bin/tailor --manifest tests/images/tailor/tailor.yaml build trident-installer -s arch=amd64,distro=azl3,runtime=host,scenario=split --output-dir artifacts
   bin/storm-trident run split_vm-host -- --iso artifacts/trident-installer_amd64_split_host_azl3_iso.iso
 pipeline: ".pipelines/templates/stages/testing_e2e/test_execution_template.yml: Testing"

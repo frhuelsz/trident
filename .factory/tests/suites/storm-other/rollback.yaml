@@ -5,7 +5,8 @@ description: >-
   A/B updates, runtime updates of sysext extensions and netplan, manual and
   automatic rollback. Docs: docs/Development/Testing/Rollback-Tests.md.
 run: |
-  make build bin/trident-rpms.tar.gz bin/storm-trident artifacts/id_rsa
+  make build bin/trident-rpms.tar.gz bin/storm-trident artifacts/id_rsa bin/tailor artifacts/id_rsa.pub
+  .factory/tests/prepare-recipe-inputs.sh azl3 amd64
   mkdir -p artifacts && cd artifacts && ../bin/storm-trident script build-extension-images --build-sysexts --num-clones 3 && cd ..
   bin/tailor --manifest tests/images/tailor/tailor.yaml build vm -s arch=amd64,distro=azl3,variant=usr-verity,scenario=base --output-dir target/rollback-images
   bin/tailor --manifest tests/images/tailor/tailor.yaml build vm -s arch=amd64,distro=azl3,variant=usr-verity,scenario=update --output-dir target/rollback-images

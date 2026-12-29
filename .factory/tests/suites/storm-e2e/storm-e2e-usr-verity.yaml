@@ -11,6 +11,7 @@ description: >-
   dm-verity protected /usr, Secure Boot with the image signing
   certificate, A/B update. Sibling: usr-verity-raid.
 run: |
+  .factory/tests/prepare-recipe-inputs.sh azl3 amd64
   sudo bin/tailor --manifest tests/images/tailor/tailor.yaml build usrverity -s arch=amd64,distro=azl3,runtime=host,scenario=base --output-dir artifacts/test-image --clones 2
   mv artifacts/test-image/usrverity_amd64_base_host_azl3_cosi_clone0.cosi artifacts/test-image/usrverity.cosi
   mv artifacts/test-image/usrverity_amd64_base_host_azl3_cosi_clone1.cosi artifacts/test-image/usrverity_v2.cosi

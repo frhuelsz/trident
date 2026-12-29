@@ -10,6 +10,7 @@ description: >-
   Configuration `root-verity` on the host runtime: GRUB boot with a
   dm-verity protected root filesystem, A/B update of a verity image.
 run: |
+  .factory/tests/prepare-recipe-inputs.sh azl3 amd64
   sudo bin/tailor --manifest tests/images/tailor/tailor.yaml build trident-testimage -s arch=amd64,distro=azl3,runtime=host,scenario=base,variant=root-verity --output-dir artifacts/test-image --clones 2
   mv artifacts/test-image/trident-testimage_amd64_base_host_root-verity_azl3_cosi_clone0.cosi artifacts/test-image/verity.cosi
   mv artifacts/test-image/trident-testimage_amd64_base_host_root-verity_azl3_cosi_clone1.cosi artifacts/test-image/verity_v2.cosi

@@ -173,6 +173,19 @@ def structural_errors(cat: dict) -> list[str]:
             errors.append(f"{where}: id must match {id_re.pattern}")
         return where
 
+    def str_list(where: str, obj: dict, key: str, non_empty: bool = False) -> list:
+        if key not in obj:
+            return []
+        value = obj[key]
+        if not isinstance(value, list) or not all(
+            isinstance(v, str) and v for v in value
+        ):
+            errors.append(f"{where}: '{key}' must be a list of non-empty strings")
+            return []
+        if non_empty and not value:
+            errors.append(f"{where}: '{key}' must not be empty")
+        return value
+
     seen: dict[str, set] = {"suite": set(), "area": set()}
     for s in cat["suites"]:
         where = check_obj(
@@ -197,7 +210,9 @@ def structural_errors(cat: dict) -> list[str]:
             errors.append(f"{where}: kind must be one of {sorted(kinds)}")
         if not s.get("run") and not s.get("pipeline"):
             errors.append(f"{where}: needs 'run' or 'pipeline'")
-        for c in s.get("requires") or []:
+        for key in ("sources", "behaviours"):
+            str_list(where, s, key)
+        for c in str_list(where, s, "requires"):
             if c not in caps:
                 errors.append(f"{where}: unknown capability '{c}'")
         if s.get("id") in seen["suite"]:
@@ -213,8 +228,8 @@ def structural_errors(cat: dict) -> list[str]:
         )
         if not isinstance(a, dict):
             continue
-        if not a.get("paths"):
-            errors.append(f"{where}: 'paths' must not be empty")
+        str_list(where, a, "paths", non_empty=True)
+        str_list(where, a, "behaviours")
         if a.get("id") in seen["area"]:
             errors.append(f"{where}: duplicate id")
         seen["area"].add(a.get("id"))
@@ -228,14 +243,17 @@ def structural_errors(cat: dict) -> list[str]:
             errors.append(f"{where}: unknown key '{k}'")
         if not r.get("areas"):
             errors.append(f"{where}: needs 'areas'")
+        areas, must, should = (
+            str_list(where, r, k) for k in ("areas", "must", "should")
+        )
         if not r.get("reason"):
             errors.append(f"{where}: needs 'reason'")
         if not r.get("must") and not r.get("should"):
             errors.append(f"{where}: needs 'must' or 'should'")
-        for a in r.get("areas") or []:
+        for a in areas:
             if a not in seen["area"]:
                 errors.append(f"{where}: unknown area '{a}'")
-        for s in (r.get("must") or []) + (r.get("should") or []):
+        for s in must + should:
             if s not in seen["suite"]:
                 errors.append(f"{where}: unknown suite '{s}'")
 
@@ -573,6 +591,19 @@ def self_test() -> int:
                 "unknown area 'ghost'",
                 "needs 'run' or 'pipeline'",
                 "unknown top-level key 'extra'",
+            ):
+                self.assertIn(needle, errs)
+
+        def test_list_fields_must_be_lists(self):
+            bad = json.loads(json.dumps(sample))
+            bad["suites"][1]["requires"] = None
+            bad["areas"][0]["paths"] = "**"
+            bad["rules"][0]["must"] = "unit"
+            errs = "\n".join(structural_errors(bad))
+            for needle in (
+                "'requires' must be a list of non-empty strings",
+                "'paths' must be a list of non-empty strings",
+                "'must' must be a list of non-empty strings",
             ):
                 self.assertIn(needle, errs)
 

@@ -5,7 +5,8 @@ description: >-
   installer ISO (storm helper direct-streaming), validating the COSI
   metadata hash. The pipeline allows 30 minutes for each image build.
 run: |
-  make bin/storm-trident bin/tailor bin/netlaunch bin/virtdeploy
+  make bin/storm-trident bin/tailor bin/netlaunch bin/virtdeploy artifacts/id_rsa artifacts/id_rsa.pub
+  .factory/tests/prepare-recipe-inputs.sh azl3 amd64 --rcp
   bin/tailor --manifest tests/images/tailor/tailor.yaml bases download baremetal
   sudo bin/tailor --manifest tests/images/tailor/tailor.yaml build trident-streaming-installer -s arch=amd64,distro=azl3 --output-dir artifacts
   sudo bin/tailor --manifest tests/images/tailor/tailor.yaml build azurelinux-direct-streaming-testimage -s arch=amd64,distro=azl3 --output-dir artifacts

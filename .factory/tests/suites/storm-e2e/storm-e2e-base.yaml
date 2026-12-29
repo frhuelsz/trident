@@ -11,7 +11,8 @@ description: >-
   installer ISO, swap, SELinux, then A/B updates and commit. Siblings with
   the same images: simple (install only).
 run: |
-  make bin/trident-rpms.tar.gz bin/storm-trident bin/tailor artifacts/id_rsa
+  make bin/trident-rpms.tar.gz bin/storm-trident bin/tailor artifacts/id_rsa artifacts/id_rsa.pub
+  .factory/tests/prepare-recipe-inputs.sh azl3 amd64 --rcp
   bin/tailor --manifest tests/images/tailor/tailor.yaml bases download baremetal
   sudo bin/tailor --manifest tests/images/tailor/tailor.yaml build trident-installer -s arch=amd64,distro=azl3,runtime=host,scenario=base --output-dir artifacts
   mkdir -p artifacts/test-image
