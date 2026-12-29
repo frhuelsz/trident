@@ -216,7 +216,6 @@
       "description": "Per disk configuration.",
       "type": "object",
       "required": [
-        "device",
         "id",
         "partitionTableType",
         "partitions"
@@ -252,6 +251,52 @@
           "items": {
             "$ref": "#/definitions/Partition"
           }
+        },
+        "selector": {
+          "description": "Selects a disk based on the configured strategy instead of a fixed device path.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/DiskSelector"
+            }
+          ],
+          "nullable": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "DiskSelectionStrategy": {
+      "description": "Strategies for selecting a disk.",
+      "oneOf": [
+        {
+          "description": "Use the smallest-fit selection strategy.",
+          "type": "string",
+          "enum": [
+            "smallest-fit"
+          ]
+        },
+        {
+          "description": "Use the tiered-smallest-fit selection strategy.",
+          "type": "string",
+          "enum": [
+            "tiered-smallest-fit"
+          ]
+        }
+      ]
+    },
+    "DiskSelector": {
+      "description": "Disk selection configuration.",
+      "type": "object",
+      "required": [
+        "strategy"
+      ],
+      "properties": {
+        "strategy": {
+          "description": "The strategy used to select a disk.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/DiskSelectionStrategy"
+            }
+          ]
         }
       },
       "additionalProperties": false
