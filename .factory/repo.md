@@ -27,8 +27,15 @@ final_verification_until: 0.85  # re-verifying committed, reviewed work may stil
 | Rust lint | `make check` |
 | Full source validation (integration test) | `scripts/cloud-agent/validate.sh all` |
 | Validation groups | `scripts/cloud-agent/validate.sh format`, `rust`, `go` or `tailor` |
-| Targeted Tailor tests (task loop) | `cd tools/tailor && cargo +1.98.1 test --locked -p <crate> [--test <target>] [<name>]` |
-| Tailor lint (task loop) | `cd tools/tailor && cargo +1.98.1 fmt --all --check && cargo +1.98.1 clippy --workspace --all-targets --locked -- -D warnings` |
+| Targeted Tailor tests (when workspace exists) | `cd tools/tailor && cargo +1.98.1 test --locked -p <crate> [--test <target>] [<name>]` |
+| Tailor lint (when workspace exists) | `cd tools/tailor && cargo +1.98.1 fmt --all --check && cargo +1.98.1 clippy --workspace --all-targets --locked -- -D warnings` |
+
+`scripts/cloud-agent/setup.sh` calls `make install-protoc`, but the current `Makefile` has no
+such target. On Ubuntu, the following supplied the compiler and standard `.proto` headers:
+`sudo apt-get install -y --no-install-recommends protobuf-compiler libprotobuf-dev`.
+Complete the remaining setup steps in `scripts/cloud-agent/setup.sh` separately; the failed
+script stops before installing the Go generators and Rust toolchains and preparing Cargo.
+Recheck the script and Makefile first in case the setup target has been restored.
 
 `validate.sh` runs source-only validation that does not need virtual machine images. Tests that
 need images, hardware or the end-to-end environments cannot run in the factory; record the
@@ -37,6 +44,10 @@ On a standard hosted runner with a cold build cache, `validate.sh all` takes abo
 give it a timeout of at least 25 minutes and the integration run at least twice the baseline.
 The `all` group runs format, Rust, Go, then Tailor and stops on the first failure (`set -e`).
 If it fails, run each validation group it did not reach separately so all groups are covered.
+Check whether `tools/tailor/` exists on the base revision: at base `3dfad8d` it was absent,
+so both `validate.sh all` and `validate.sh tailor` failed at the Tailor copy step. Record this as
+an incomplete baseline, not a pass; run the other groups and follow the protocol's relevance
+and escalation rules for checks that cannot run. Do not silently drop the Tailor gate.
 Within Rust, `make test` also stops at the first failing command. If the workspace tests fail,
 run the unreached client check separately:
 `cargo test --locked -p trident-client --all-features --no-fail-fast`.
@@ -51,7 +62,7 @@ Baseline observations to recheck, not assumed current failures:
   failure, not an environment limitation; recheck it on each baseline.
 Do not skip these tests; compare baseline and change results.
 
-Tailor (`tools/tailor/`) is a separate Cargo workspace with its own pinned toolchain
+When present, Tailor (`tools/tailor/`) is a separate Cargo workspace with its own pinned toolchain
 (`tools/tailor/rust-toolchain.toml`); root-workspace Cargo commands and `make check` do not cover
 it. A coder or reviewer changing Tailor runs the Tailor lint row above, not only its tests:
 `validate.sh tailor` fails on any fmt or clippy finding. Its CLI integration tests live in
