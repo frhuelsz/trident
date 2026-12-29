@@ -31,6 +31,12 @@ final_verification_until: 0.85  # re-verifying committed, reviewed work may stil
 | Targeted Tailor tests (task loop) | `cd tools/tailor && cargo +1.98.1 test --locked -p <crate> [--test <target>] [<name>]` |
 | Tailor lint (task loop) | `cd tools/tailor && cargo +1.98.1 fmt --all --check && cargo +1.98.1 clippy --workspace --all-targets --locked -- -D warnings` |
 
+The root `Cargo.toml` sets `default-members = ["crates/trident"]`, so an unqualified
+`cargo build` does not build every workspace package. When validating a change to
+`trident-acl-agent`, run both `cargo build --locked --offline` (the root default member)
+and `cargo build --locked --offline -p trident-acl-agent` (the affected package); the
+root build alone does not prove that the agent builds.
+
 `validate.sh` runs source-only validation that does not need virtual machine images. Tests that
 need images, hardware or the end-to-end environments cannot run in the factory; record the
 acceptance criteria that depend on them as `unverified (environment)` with what a human must run.
