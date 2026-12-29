@@ -153,6 +153,10 @@ impl HttpSubFile {
 
     /// Returns the length of the subfile in bytes.
     pub fn size(&self) -> u64 {
+        if self.start > self.end {
+            return 0;
+        }
+
         // Add 1 because the range is inclusive.
         self.end - self.start + 1
     }
@@ -417,6 +421,51 @@ mod tests {
 
     static PARTIAL_CONTENT: usize = StatusCode::PARTIAL_CONTENT.as_u16() as usize;
     static OK: usize = StatusCode::OK.as_u16() as usize;
+
+    #[test]
+    fn test_empty_subfile_size() {
+        let url = Url::parse("http://localhost:1/should-not-be-contacted").unwrap();
+        let subfile = HttpSubFile::new(url, 10, 5);
+
+        assert_eq!(subfile.size(), 0);
+    }
+
+    #[test]
+    fn test_empty_subfile_repeated_reads() {
+        let url = Url::parse("http://localhost:1/should-not-be-contacted").unwrap();
+        let mut subfile = HttpSubFile::new(url, 10, 5);
+        let mut buf = vec![0_u8; 16];
+
+        assert_eq!(subfile.read(&mut buf).unwrap(), 0);
+        assert_eq!(subfile.read(&mut buf).unwrap(), 0);
+    }
+
+    #[test]
+    fn test_single_byte_subfile() {
+        let mut server = mockito::Server::new();
+        let relative_path = "/single-byte.bin";
+
+        let mock = server
+            .mock("GET", relative_path)
+            .match_header("range", "bytes=5-5")
+            .with_status(PARTIAL_CONTENT)
+            .with_header(CONTENT_LENGTH, "1")
+            .with_header(CONTENT_RANGE, "bytes 5-5/6")
+            .with_body("f")
+            .expect(1)
+            .create();
+
+        let url = Url::parse(&server.url()).unwrap();
+        let request_url = url.join(relative_path).unwrap();
+        let mut subfile = HttpSubFile::new(request_url, 5, 5);
+
+        assert_eq!(subfile.size(), 1);
+        let mut buf = [0_u8; 1];
+        assert_eq!(subfile.read(&mut buf).unwrap(), 1);
+        assert_eq!(&buf, b"f");
+
+        mock.assert();
+    }
 
     #[test]
     fn test_subfile_single_request_full_read() {
