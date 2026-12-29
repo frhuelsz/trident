@@ -419,6 +419,25 @@ impl<T: Transport> Client<T> {
         self.interpret_check(response)
     }
 
+    /// Performs one app-only Omaha request for connectivity validation.
+    ///
+    /// The app carries the existing identity attributes but no event, ping, or
+    /// update-check child.  The response shape is validated, while app-level
+    /// status values are intentionally not interpreted.
+    pub(crate) fn check_reachable(&self, app_version: &Version) -> Result<(), NebraskaError> {
+        let app = self.app(app_version);
+        let text = self.send_text(app)?;
+        let response = wire::parse_reachability_response(&text).map_err(|error| match error {
+            wire::ReachabilityResponseError::Parse(error) => NebraskaError::Parse(error),
+            wire::ReachabilityResponseError::UnexpectedResponse(error) => {
+                NebraskaError::UnexpectedResponse(error)
+            }
+        })?;
+        trace!("Nebraska response: {}", summarize(&response));
+        self.app_response(&response)?;
+        Ok(())
+    }
+
     /// Reports a [`ProgressEvent`] for an in-flight update.
     ///
     /// Only valid after a successful [`check_for_update`](Client::check_for_update)
@@ -591,6 +610,14 @@ impl<T: Transport> Client<T> {
 
     /// Serializes, sends, and parses a request/response round-trip.
     fn send(&self, app: App) -> Result<wire::Response, NebraskaError> {
+        let text = self.send_text(app)?;
+        let response = wire::parse_response(&text).map_err(NebraskaError::Parse)?;
+        trace!("Nebraska response: {}", summarize(&response));
+        Ok(response)
+    }
+
+    /// Serializes and posts a request, without parsing the response.
+    fn send_text(&self, app: App) -> Result<String, NebraskaError> {
         let request = wire::request_for(app, self.client_version.clone());
         let body = request
             .to_xml()
@@ -602,9 +629,7 @@ impl<T: Transport> Client<T> {
         );
         let text = self.transport.post_xml(&self.endpoint, &body)?;
         trace!("Nebraska response: {} bytes", text.len());
-        let response = wire::parse_response(&text).map_err(NebraskaError::Parse)?;
-        trace!("Nebraska response: {}", summarize(&response));
-        Ok(response)
+        Ok(text)
     }
 
     /// Locates this client's app in a response, validating it is present and

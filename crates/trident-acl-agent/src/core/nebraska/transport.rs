@@ -52,6 +52,7 @@ pub trait Transport {
 pub struct ReqwestTransport {
     client: reqwest::blocking::Client,
     timeout: Duration,
+    reject_non_2xx: bool,
 }
 
 impl Default for ReqwestTransport {
@@ -59,6 +60,7 @@ impl Default for ReqwestTransport {
         Self {
             client: reqwest::blocking::Client::new(),
             timeout: DEFAULT_TIMEOUT,
+            reject_non_2xx: false,
         }
     }
 }
@@ -68,6 +70,22 @@ impl ReqwestTransport {
     /// [`DEFAULT_TIMEOUT`] per-request timeout.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Creates a transport for one-shot connectivity validation.
+    ///
+    /// Unlike the ordinary update transport, this policy never follows
+    /// redirects and every response outside 2xx is reported as HTTP failure.
+    pub(crate) fn for_reachability() -> Self {
+        let client = reqwest::blocking::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("building the Nebraska reqwest client with explicit redirect policy");
+        Self {
+            client,
+            timeout: DEFAULT_TIMEOUT,
+            reject_non_2xx: true,
+        }
     }
 
     /// Creates a transport that applies `timeout` to every request it issues.
@@ -84,23 +102,40 @@ impl Transport for ReqwestTransport {
         // `reqwest::Error`'s `Display` embeds the request URL, which may carry an
         // Omaha secret; `without_url` strips it so the secret cannot reach a log
         // or a propagated error.
-        self.client
+        let response = self
+            .client
             .post(endpoint.as_str())
             .header("Content-Type", "application/xml")
             .timeout(self.timeout)
             .body(body.to_vec())
             .send()
-            .map_err(|e| NebraskaError::Transport(e.without_url().to_string()))?
-            .error_for_status()
-            .map_err(|e| NebraskaError::Http {
-                status: e.status().map(|s| s.as_u16()),
-                message: e.without_url().to_string(),
-            })?
-            .text()
-            .map_err(|e| NebraskaError::Http {
+            .map_err(|e| NebraskaError::Transport(e.without_url().to_string()))?;
+
+        if self.reject_non_2xx {
+            if !response.status().is_success() {
+                let status = response.status();
+                return Err(NebraskaError::Http {
+                    status: Some(status.as_u16()),
+                    message: format!("HTTP status {}", status),
+                });
+            }
+        } else {
+            let response = response
+                .error_for_status()
+                .map_err(|e| NebraskaError::Http {
+                    status: e.status().map(|s| s.as_u16()),
+                    message: e.without_url().to_string(),
+                })?;
+            return response.text().map_err(|e| NebraskaError::Http {
                 status: None,
                 message: e.without_url().to_string(),
-            })
+            });
+        }
+
+        response.text().map_err(|e| NebraskaError::Http {
+            status: None,
+            message: e.without_url().to_string(),
+        })
     }
 }
 
@@ -113,7 +148,62 @@ mod tests {
         time::{Duration, Instant},
     };
 
+    use mockito::Server;
+
     const TEST_TIMEOUT: Duration = Duration::from_millis(200);
+
+    #[test]
+    fn reachability_transport_rejects_redirect_without_following() {
+        let mut server = Server::new();
+        let source = server
+            .mock("POST", "/source")
+            .with_status(307)
+            .with_header("Location", "/redirected")
+            .expect(1)
+            .create();
+        let redirected = server.mock("POST", "/redirected").expect(0).create();
+        let endpoint = Url::parse(&format!("{}/source", server.url())).unwrap();
+
+        let err = ReqwestTransport::for_reachability()
+            .post_xml(&endpoint, b"<request/>")
+            .unwrap_err();
+
+        assert!(matches!(
+            err,
+            NebraskaError::Http {
+                status: Some(307),
+                ..
+            }
+        ));
+        source.assert();
+        redirected.assert();
+    }
+
+    #[test]
+    fn ordinary_transport_retains_default_redirect_behavior() {
+        let mut server = Server::new();
+        let source = server
+            .mock("POST", "/source")
+            .with_status(307)
+            .with_header("Location", "/redirected")
+            .expect(1)
+            .create();
+        let redirected = server
+            .mock("POST", "/redirected")
+            .with_status(200)
+            .with_body("<response/>")
+            .expect(1)
+            .create();
+        let endpoint = Url::parse(&format!("{}/source", server.url())).unwrap();
+
+        let body = ReqwestTransport::new()
+            .post_xml(&endpoint, b"<request/>")
+            .unwrap();
+
+        assert_eq!(body, "<response/>");
+        source.assert();
+        redirected.assert();
+    }
 
     #[test]
     fn request_times_out_instead_of_hanging() {

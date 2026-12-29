@@ -348,6 +348,167 @@ pub(super) fn parse_response(body: &str) -> Result<Response, String> {
     serde_path_to_error::deserialize(deserializer).map_err(|e| e.to_string())
 }
 
+/// The diagnostic-only distinction between malformed XML and an XML document
+/// whose Omaha response root is wrong.
+pub(super) enum ReachabilityResponseError {
+    Parse(String),
+    UnexpectedResponse(String),
+}
+
+/// Parses a Nebraska response for the reachability probe, requiring an Omaha
+/// `<response>` root. Ordinary update/event parsing continues to use
+/// [`parse_response`] and is unaffected.
+pub(super) fn parse_reachability_response(
+    body: &str,
+) -> Result<Response, ReachabilityResponseError> {
+    let mut reader = quick_xml::Reader::from_str(body);
+    let mut depth = 0usize;
+    let mut open_names = Vec::<Vec<u8>>::new();
+    let mut root_seen = false;
+    let mut root_complete = false;
+    let mut declaration_seen = false;
+    let mut doctype_seen = false;
+
+    loop {
+        match reader.read_event() {
+            Ok(Event::Decl(_)) => {
+                if declaration_seen || root_seen || depth != 0 {
+                    return Err(ReachabilityResponseError::Parse(
+                        "XML declaration is only allowed once before the root".to_string(),
+                    ));
+                }
+                declaration_seen = true;
+            }
+            Ok(Event::DocType(doc_type)) => {
+                if root_seen || depth != 0 || doctype_seen {
+                    return Err(ReachabilityResponseError::Parse(
+                        "DOCTYPE is only allowed once before the root".to_string(),
+                    ));
+                }
+                doctype_seen = true;
+                // The quick-xml deserializer is the entity resolver below.  We
+                // deliberately do not interpret DTD declarations here: a
+                // harmless internal subset or external system identifier is
+                // valid, while custom entity references are rejected when the
+                // existing parser resolves the document.
+                let _ = doc_type;
+            }
+            Ok(Event::Start(start)) => {
+                if depth == 0 {
+                    if root_seen {
+                        return Err(ReachabilityResponseError::Parse(
+                            "response XML contains more than one root element".to_string(),
+                        ));
+                    }
+                    if start.name().as_ref() != b"response" {
+                        return Err(ReachabilityResponseError::UnexpectedResponse(format!(
+                            "response XML root is '{}' instead of 'response'",
+                            String::from_utf8_lossy(start.name().as_ref())
+                        )));
+                    }
+                    root_seen = true;
+                }
+                open_names.push(start.name().as_ref().to_vec());
+                depth += 1;
+            }
+            Ok(Event::Empty(start)) => {
+                if depth == 0 {
+                    if root_seen {
+                        return Err(ReachabilityResponseError::Parse(
+                            "response XML contains more than one root element".to_string(),
+                        ));
+                    }
+                    if start.name().as_ref() != b"response" {
+                        return Err(ReachabilityResponseError::UnexpectedResponse(format!(
+                            "response XML root is '{}' instead of 'response'",
+                            String::from_utf8_lossy(start.name().as_ref())
+                        )));
+                    }
+                    root_seen = true;
+                    root_complete = true;
+                }
+            }
+            Ok(Event::End(end)) => {
+                if depth == 0 {
+                    return Err(ReachabilityResponseError::Parse(
+                        "response XML contains an unmatched end tag".to_string(),
+                    ));
+                }
+                match open_names.pop() {
+                    Some(open_name) if open_name == end.name().as_ref() => {}
+                    Some(open_name) => {
+                        return Err(ReachabilityResponseError::Parse(format!(
+                            "XML end tag '{}' does not match opening tag '{}'",
+                            String::from_utf8_lossy(end.name().as_ref()),
+                            String::from_utf8_lossy(&open_name)
+                        )));
+                    }
+                    None => {
+                        return Err(ReachabilityResponseError::Parse(
+                            "response XML contains an unmatched end tag".to_string(),
+                        ));
+                    }
+                }
+                depth -= 1;
+                if depth == 0 {
+                    root_complete = true;
+                }
+            }
+            Ok(Event::Text(text)) => {
+                if depth == 0 && !text.as_ref().iter().all(|byte| byte.is_ascii_whitespace()) {
+                    return Err(ReachabilityResponseError::Parse(
+                        "non-whitespace character data outside the response root".to_string(),
+                    ));
+                }
+            }
+            Ok(Event::CData(_)) => {
+                if depth == 0 {
+                    return Err(ReachabilityResponseError::Parse(
+                        "CDATA is not allowed outside the response root".to_string(),
+                    ));
+                }
+            }
+            Ok(Event::Comment(_) | Event::PI(_)) => {}
+            Ok(Event::Eof) => break,
+            Ok(Event::GeneralRef(reference)) => {
+                let reference = reference.as_ref();
+                let is_predefined = matches!(reference, b"amp" | b"lt" | b"gt" | b"apos" | b"quot");
+                let is_numeric = reference.strip_prefix(b"#").is_some_and(|number| {
+                    let digits = if let Some(hex) = number.strip_prefix(b"x") {
+                        hex
+                    } else {
+                        number
+                    };
+                    !digits.is_empty()
+                        && digits.iter().all(|digit| {
+                            if number.starts_with(b"x") {
+                                digit.is_ascii_hexdigit()
+                            } else {
+                                digit.is_ascii_digit()
+                            }
+                        })
+                });
+                if !is_predefined && !is_numeric {
+                    return Err(ReachabilityResponseError::Parse(
+                        "custom XML entity references are not allowed".to_string(),
+                    ));
+                }
+            }
+            Err(error) => {
+                return Err(ReachabilityResponseError::Parse(error.to_string()));
+            }
+        }
+    }
+
+    if !root_seen || !root_complete || depth != 0 {
+        return Err(ReachabilityResponseError::Parse(
+            "response XML does not contain one complete response root".to_string(),
+        ));
+    }
+
+    parse_response(body).map_err(ReachabilityResponseError::Parse)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

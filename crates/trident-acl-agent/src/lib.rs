@@ -19,7 +19,7 @@ use url::Url;
 
 use crate::core::{
     error::AgentError,
-    nebraska::{Client, MachineId, NebraskaError},
+    nebraska::{Client, MachineId, ReqwestTransport},
     version::FALLBACK_ALWAYS_VERSION,
 };
 
@@ -72,16 +72,18 @@ pub fn check_nebraska_reachable(
     machine_id_source: IdSource,
 ) -> Result<(), AgentError> {
     let machine_id = build_machine_id(machine_id_source)?;
-    let client = Client::new(url.clone(), app_id, track, machine_id);
-    match client.check_for_update(
+    let client = Client::with_transport(
+        url.clone(),
+        app_id,
+        track,
+        machine_id,
+        ReqwestTransport::for_reachability(),
+    );
+    match client.check_reachable(
         &Version::parse(FALLBACK_ALWAYS_VERSION)
             .expect("invariant: FALLBACK_ALWAYS_VERSION is valid semver"),
     ) {
         Ok(_) => Ok(()),
-        // A well-formed response reporting a non-OK app/update-check status
-        // still proves the server is reachable and speaking Omaha; only a
-        // transport/parse-level failure means it is not.
-        Err(NebraskaError::ServerError(_)) => Ok(()),
         Err(err) => Err(AgentError::Nebraska(err.to_string())),
     }
 }
@@ -91,29 +93,30 @@ mod tests {
     use super::*;
 
     use indoc::indoc;
+    use mockito::Matcher;
     use mockito::Server;
     use url::Url;
 
+    fn sole_app_request_matcher() -> Matcher {
+        let machine_id = build_machine_id(IdSource::MachineIdHashed).unwrap();
+        Matcher::Regex(format!(
+            r#"(?s)^<\?xml version="1\.0" encoding="UTF-8"\?><request protocol="3\.0" ismachine="1" sessionid="[0-9a-f-]+"><os platform="linux" version="0\.0\.0" arch="(?:amd64|aarch64)"/><app appid="test" version="0\.0\.0" track="track" machineid="{}"/></request>$"#,
+            machine_id
+        ))
+    }
+
     #[test]
-    fn test_check_nebraska_reachable_succeeds_on_error_app_status() {
-        // check_nebraska_reachable() is meant to be a pure "can we reach this
-        // server and does it speak Omaha" check, unlike check_for_update()
-        // which also validates app-level semantics. A well-formed response
-        // with a non-OK app status should still count as "reachable" here,
-        // even though check_for_update() would reject the same response as a
-        // NebraskaError::ServerError.
+    fn test_check_nebraska_reachable_posts_one_self_closing_app_and_accepts_ok() {
         let mut server = Server::new();
 
         let omaha_mock = server
             .mock("POST", "/")
+            .match_body(sole_app_request_matcher())
             .with_status(200)
             .with_body(indoc! {r#"
                 <?xml version="1.0" encoding="UTF-8"?>
                 <response protocol="3.0" server="mock">
-                    <daystart elapsed_seconds="0"/>
-                    <app appid="test" status="error-unknownApplication">
-                        <updatecheck status="error-internal"></updatecheck>
-                    </app>
+                    <app appid="test" status="ok"></app>
                 </response>"#})
             .expect(1)
             .create();
@@ -127,6 +130,207 @@ mod tests {
         .unwrap();
 
         omaha_mock.assert();
+    }
+
+    #[test]
+    fn test_check_nebraska_reachable_succeeds_on_error_app_status() {
+        let mut server = Server::new();
+
+        let omaha_mock = server
+            .mock("POST", "/")
+            .match_body(sole_app_request_matcher())
+            .with_status(200)
+            .with_body(indoc! {r#"
+                <?xml version="1.0" encoding="UTF-8"?>
+                <response protocol="3.0" server="mock">
+                    <app appid="test" status="error-unknownApplication"></app>
+                </response>"#})
+            .expect(1)
+            .create();
+
+        check_nebraska_reachable(
+            &Url::parse(&server.url()).unwrap(),
+            "test",
+            "track",
+            IdSource::MachineIdHashed,
+        )
+        .unwrap();
+
+        omaha_mock.assert();
+    }
+
+    #[test]
+    fn test_check_nebraska_reachable_accepts_matching_app_with_doctype() {
+        let mut server = Server::new();
+        let omaha_mock = server
+            .mock("POST", "/")
+            .match_body(sole_app_request_matcher())
+            .with_status(200)
+            .with_body(indoc! {r#"
+                <?xml version="1.0"?>
+                <!DOCTYPE response>
+                <response protocol="3.0" server="mock">
+                    <app appid="test" status="error-unknownApplication"/>
+                </response>"#})
+            .expect(1)
+            .create();
+
+        check_nebraska_reachable(
+            &Url::parse(&server.url()).unwrap(),
+            "test",
+            "track",
+            IdSource::MachineIdHashed,
+        )
+        .unwrap();
+
+        omaha_mock.assert();
+    }
+
+    #[test]
+    fn test_check_nebraska_reachable_accepts_xml_references_and_harmless_doctypes() {
+        for body in [
+            indoc! {r#"
+                <?xml version="1.0"?>
+                <response protocol="3.0"><note>foo &amp; bar</note><app appid="test" status="error-unknownApplication"/></response>"#},
+            indoc! {r#"
+                <?xml version="1.0"?>
+                <response protocol="3.0"><note>foo &#38; bar</note><app appid="test" status="error-unknownApplication"/></response>"#},
+            indoc! {r#"
+                <?xml version="1.0"?>
+                <!DOCTYPE response [<!-- entity -->]>
+                <response protocol="3.0"><app appid="test" status="error-unknownApplication"/></response>"#},
+            indoc! {r#"
+                <?xml version="1.0"?>
+                <!DOCTYPE response SYSTEM "entity.dtd">
+                <response protocol="3.0"><app appid="test" status="error-unknownApplication"/></response>"#},
+        ] {
+            let mut server = Server::new();
+            let omaha_mock = server
+                .mock("POST", "/")
+                .match_body(sole_app_request_matcher())
+                .with_status(200)
+                .with_body(body)
+                .expect(1)
+                .create();
+
+            check_nebraska_reachable(
+                &Url::parse(&server.url()).unwrap(),
+                "test",
+                "track",
+                IdSource::MachineIdHashed,
+            )
+            .unwrap();
+
+            omaha_mock.assert();
+        }
+    }
+
+    #[test]
+    fn test_check_nebraska_reachable_fails_on_http_error() {
+        let mut server = Server::new();
+        let mock = server
+            .mock("POST", "/")
+            .with_status(503)
+            .with_body("unavailable")
+            .expect(1)
+            .create();
+
+        let err = check_nebraska_reachable(
+            &Url::parse(&server.url()).unwrap(),
+            "test",
+            "track",
+            IdSource::MachineIdHashed,
+        )
+        .unwrap_err();
+
+        assert!(matches!(err, AgentError::Nebraska(_)));
+        mock.assert();
+    }
+
+    #[test]
+    fn test_check_nebraska_reachable_does_not_follow_redirect() {
+        let mut server = Server::new();
+        let source = server
+            .mock("POST", "/")
+            .match_body(sole_app_request_matcher())
+            .with_status(307)
+            .with_header("Location", "/redirected")
+            .expect(1)
+            .create();
+        let redirected = server.mock("POST", "/redirected").expect(0).create();
+
+        let err = check_nebraska_reachable(
+            &Url::parse(&server.url()).unwrap(),
+            "test",
+            "track",
+            IdSource::MachineIdHashed,
+        )
+        .unwrap_err();
+
+        assert!(matches!(err, AgentError::Nebraska(_)));
+        source.assert();
+        redirected.assert();
+    }
+
+    #[test]
+    fn test_check_nebraska_reachable_fails_on_malformed_unexpected_and_mismatched_apps() {
+        for (body, name) in [
+            ("not xml", "malformed"),
+            (
+                r#"<?xml version="1.0"?><notresponse><app appid="test" status="ok"></app></notresponse>"#,
+                "wrong root",
+            ),
+            (
+                r#"<?xml version="1.0"?><response protocol="3.0"></response>"#,
+                "missing",
+            ),
+            (
+                r#"<?xml version="1.0"?><response protocol="3.0"><app appid="other" status="ok"></app></response>"#,
+                "mismatched",
+            ),
+            (
+                r#"<?xml version="1.0"?><response protocol="3.0"><app appid="test" status="ok"></app><app appid="test" status="error-unknownApplication"></app></response>"#,
+                "multiple",
+            ),
+            (
+                r#"<?xml version="1.0"?><response protocol="3.0"><app appid="test" status="ok"></app></response>junk"#,
+                "trailing text",
+            ),
+            (
+                r#"<?xml version="1.0"?><response protocol="3.0"><app appid="test" status="ok"></app></response><other/>"#,
+                "second root",
+            ),
+            (
+                r#"<?xml version="1.0"?><response protocol="3.0"><app appid="test" status="ok"></app></response><broken"#,
+                "truncated trailing element",
+            ),
+            (
+                r#"<!DOCTYPE response [<!ENTITY custom "unsafe">]><response protocol="3.0"><note>&custom;</note><app appid="test" status="ok"/></response>"#,
+                "custom entity",
+            ),
+        ] {
+            let mut server = Server::new();
+            let mock = server
+                .mock("POST", "/")
+                .with_status(200)
+                .with_body(body)
+                .expect(1)
+                .create();
+
+            let err = check_nebraska_reachable(
+                &Url::parse(&server.url()).unwrap(),
+                "test",
+                "track",
+                IdSource::MachineIdHashed,
+            )
+            .unwrap_err();
+
+            assert!(
+                matches!(err, AgentError::Nebraska(_)),
+                "{name} response returned {err:?}"
+            );
+            mock.assert();
+        }
     }
 
     #[test]
