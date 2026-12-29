@@ -74,7 +74,17 @@ impl DefaultGrub {
 
         for line in &mut self.lines {
             if line.trim().starts_with(&prefix) {
-                *line = new_line;
+                let trimmed = line.trim();
+                let leading_whitespace_len = line.len() - line.trim_start().len();
+                let leading_whitespace = &line[..leading_whitespace_len];
+                let old_value = &trimmed[prefix.len()..];
+                let quote = if old_value.starts_with('\'') {
+                    '\''
+                } else {
+                    '"'
+                };
+
+                *line = format!("{leading_whitespace}{name}={quote}{value}{quote}");
                 return;
             }
         }
@@ -204,6 +214,111 @@ mod tests {
 
         grub.set_variable("NEW_VAR", "new_value");
         assert_eq!(grub.get_variable("NEW_VAR"), Some("new_value".to_string()));
+    }
+
+    #[test]
+    fn test_set_variable_preserves_single_quotes_and_leading_whitespace() {
+        let mut unindented = DefaultGrub {
+            lines: vec![r#"GRUB_DEVICE='/dev/sda1'"#.to_string()],
+            path: PathBuf::from("/etc/default/grub"),
+        };
+        unindented.set_variable("GRUB_DEVICE", "/dev/sdb1");
+        assert_eq!(unindented.lines, vec![r#"GRUB_DEVICE='/dev/sdb1'"#]);
+        assert_eq!(
+            unindented.get_variable("GRUB_DEVICE"),
+            Some("/dev/sdb1".to_string())
+        );
+
+        let mut indented = DefaultGrub {
+            lines: vec![r#"    GRUB_DEVICE='/dev/sda1'"#.to_string()],
+            path: PathBuf::from("/etc/default/grub"),
+        };
+        indented.set_variable("GRUB_DEVICE", "/dev/sdb1");
+        assert_eq!(indented.lines, vec![r#"    GRUB_DEVICE='/dev/sdb1'"#]);
+        assert_eq!(
+            indented.get_variable("GRUB_DEVICE"),
+            Some("/dev/sdb1".to_string())
+        );
+    }
+
+    #[test]
+    fn test_set_variable_preserves_leading_whitespace_for_unquoted_value() {
+        let mut grub = DefaultGrub {
+            lines: vec!["  GRUB_TIMEOUT=5".to_string()],
+            path: PathBuf::from("/etc/default/grub"),
+        };
+
+        grub.set_variable("GRUB_TIMEOUT", "0");
+
+        assert_eq!(grub.lines, vec![r#"  GRUB_TIMEOUT="0""#]);
+        assert_eq!(grub.get_variable("GRUB_TIMEOUT"), Some("0".to_string()));
+    }
+
+    #[test]
+    fn test_set_variable_whitespace_after_equals_uses_double_quotes() {
+        let mut grub = DefaultGrub {
+            lines: vec!["GRUB_DEVICE= '/dev/sda1'".to_string()],
+            path: PathBuf::from("/etc/default/grub"),
+        };
+
+        grub.set_variable("GRUB_DEVICE", "/dev/sdb1");
+
+        assert_eq!(grub.lines, vec![r#"GRUB_DEVICE="/dev/sdb1""#]);
+        assert_eq!(
+            grub.get_variable("GRUB_DEVICE"),
+            Some("/dev/sdb1".to_string())
+        );
+    }
+
+    #[test]
+    fn test_set_variable_preserves_tab_whitespace_and_double_quotes() {
+        let mut grub = DefaultGrub {
+            lines: vec![r#"	GRUB_DEVICE="/dev/sda1""#.to_string()],
+            path: PathBuf::from("/etc/default/grub"),
+        };
+
+        grub.set_variable("GRUB_DEVICE", "/dev/sdb1");
+
+        assert_eq!(grub.lines, vec![r#"	GRUB_DEVICE="/dev/sdb1""#]);
+        assert_eq!(
+            grub.get_variable("GRUB_DEVICE"),
+            Some("/dev/sdb1".to_string())
+        );
+    }
+
+    #[test]
+    fn test_set_variable_appends_unindented_double_quoted_line() {
+        let mut grub = DefaultGrub {
+            lines: vec!["GRUB_TIMEOUT=5".to_string()],
+            path: PathBuf::from("/etc/default/grub"),
+        };
+
+        grub.set_variable("NEW_VAR", "new_value");
+
+        assert_eq!(
+            grub.lines,
+            vec![r#"GRUB_TIMEOUT=5"#, r#"NEW_VAR="new_value""#]
+        );
+        assert_eq!(grub.get_variable("NEW_VAR"), Some("new_value".to_string()));
+    }
+
+    #[test]
+    fn test_set_variable_updates_only_first_matching_line() {
+        let mut grub = DefaultGrub {
+            lines: vec![
+                "  GRUB_TIMEOUT=5".to_string(),
+                r#"GRUB_TIMEOUT="10""#.to_string(),
+            ],
+            path: PathBuf::from("/etc/default/grub"),
+        };
+
+        grub.set_variable("GRUB_TIMEOUT", "0");
+
+        assert_eq!(
+            grub.lines,
+            vec![r#"  GRUB_TIMEOUT="0""#, r#"GRUB_TIMEOUT="10""#]
+        );
+        assert_eq!(grub.get_variable("GRUB_TIMEOUT"), Some("0".to_string()));
     }
 
     #[test]
