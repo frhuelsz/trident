@@ -208,7 +208,10 @@ intake -> baseline -> spec -> design -> design review -> task loop -> integratio
 7. **Integration test (tester).** Run the full validation in the baseline's environment, with a
    timeout of at least twice the baseline's duration, verify every acceptance criterion, and look
    for regressions. Compare check by check with `baseline.md`. A failure becomes rework tasks
-   (back to the task loop) or, for a design flaw, a design revision.
+   (back to the task loop) or, for a design flaw, a design revision. Only a failed acceptance
+   criterion, a regression against the baseline, or a defect the change itself introduces is a
+   failure. Extra hardening the request did not ask for (for example stricter input validation
+   than the issue requires) is reported as a follow-up in the pull request, not reworked.
 8. **Acceptance (supervisor).** Check that each acceptance criterion has evidence, write
    `acceptance.md`, and make the ready decision (see "Ready" below).
 9. **Deliver (supervisor).** Open or update the pull request with a description built from the
