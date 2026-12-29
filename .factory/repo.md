@@ -60,6 +60,16 @@ reports four ignored live-network tests; a pass does not mean they ran. When pro
 a copy of the workspace, also give the copy its own `CARGO_TARGET_DIR`: a shared target kept
 mutated artifacts after the copy was removed.
 
+For Tailor interpolation changes, `tools/tailor/crates/tailor-config/src/render.rs` produces
+matrix-point configs; `tools/tailor/crates/tailor-core/src/orchestrator.rs` resolves architecture
+and output before finalizing cell slugs.
+Check both stages, including direct `render_image` callers, deferred inputs, and literal text
+introduced by axes. YAML tree walks must visit values under non-string mapping keys too.
+CLI tests in `tools/tailor/crates/tailor/tests/export.rs` compare matrix JSON to rendered
+filenames and config values for explicit, inherited, and default architectures, and check
+single-cell export. Run focused tests with
+`cd tools/tailor && cargo +1.98.1 test --locked -p tailor --test export`.
+
 ## Rules
 
 - Follow the "Pull request descriptions" section of `.github/copilot-instructions.md` for the
