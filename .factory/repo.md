@@ -42,16 +42,18 @@ run the unreached client check separately:
 `cargo test --locked -p trident-client --all-features --no-fail-fast`.
 
 Baseline observations to recheck, not assumed current failures:
-- Storage tests in `crates/trident/src/subsystems/storage/mod.rs` use a fixture disk path
-  that may not exist on a runner. Missing it caused two tests to fail at base `8f3b28e`;
-  compare the actual error and environment before classifying a failure.
-- At the same base, `TestUefiFallbackScriptMatchesLegacy` failed because the embedded script
-  in `tools/storm/e2e/scenario/uefi_fallback.go` differed from
-  `tests/e2e_tests/helpers/uefi_fallback_validation_script.txt`. This was a source/test
-  failure, not an environment limitation; recheck it on each baseline.
-Do not skip these tests; compare baseline and change results.
+- At base `d6d66b2`, Go validation failed in
+  `tools/storm/servicing/tests/update.go` because `logrus.Errorf` used `%w`:
+  `does not support error-wrapping directive %w`. This is a source/test diagnostic,
+  not missing setup. Compare base and change results; do not disable vet or skip tests.
+- Storage tests passed at that base. Older storage fixture failures are not a standing
+  environment exemption. The previously noted UEFI fallback Go test/source were absent;
+  check the revision's tracked files before investigating historical failures.
 
-Tailor (`tools/tailor/`) is a separate Cargo workspace with its own pinned toolchain
+Tailor is revision-dependent: when `tools/tailor/` is absent, `validate.sh tailor`
+reports not applicable and exits successfully. Record that explicitly rather than claiming
+Tailor tests passed. Run the separate group even after an earlier `all` group fails.
+When present, Tailor (`tools/tailor/`) is a separate Cargo workspace with its own pinned toolchain
 (`tools/tailor/rust-toolchain.toml`); root-workspace Cargo commands and `make check` do not cover
 it. A coder or reviewer changing Tailor runs the Tailor lint row above, not only its tests:
 `validate.sh tailor` fails on any fmt or clippy finding. Its CLI integration tests live in
@@ -68,3 +70,8 @@ mutated artifacts after the copy was removed.
   documentation in the same change.
 - Do not modify generated API schema or documentation files by hand; regenerate them with
   `make build-api-schema` and check them with `make validate-api-schema`.
+
+## Subsystem notes
+
+- GRUB boot-argument extraction and its focused regression commands:
+  `knowledge/grub-boot-arguments.md`.
