@@ -726,11 +726,19 @@ def judge_checks(
             runs = [c for c in every if c.get("name") == name]
             if not runs:
                 problems.append(f"required check '{name}' has not reported")
-            problems += [
-                f"required check '{name}' is {c.get('bucket')}"
-                for c in runs
-                if c.get("bucket") != "pass"
-            ]
+            for c in runs:
+                bucket = c.get("bucket")
+                if bucket == "pass":
+                    continue
+                if draft and bucket == "skipping":
+                    # Provisional: some workflows skip drafts and start on ready_for_review. The
+                    # mandatory re-check after marking ready (draft=False) requires a pass.
+                    warnings.append(
+                        f"required check '{name}' was skipped on the draft; it must pass after "
+                        "marking the pull request ready"
+                    )
+                else:
+                    problems.append(f"required check '{name}' is {bucket}")
     else:
         pool = [c for c in every if c.get("bucket") != "skipping"]
         if not every:
@@ -1130,6 +1138,11 @@ outcome:
             self.assertTrue(judge_checks([], pending, False)[0])
             self.assertTrue(judge_checks(["a", "r"], every, False)[0])
             self.assertTrue(judge_checks(["b"], every, False)[0])
+            # A required check skipped on a draft is provisional; after ready it must pass.
+            problems, warns = judge_checks(["a", "b"], every, True)
+            self.assertEqual(problems, [])
+            self.assertTrue(any("'b'" in w for w in warns))
+            self.assertTrue(judge_checks(["a", "b"], every, False)[0])
             self.assertEqual(judge_checks(["a"], pending, False)[0], [])
             self.assertTrue(judge_checks([], every[1:], False)[0])
             self.assertTrue(judge_checks([], every, True)[1])

@@ -375,7 +375,7 @@ addition, the pull request itself is clean (`factory-check ready --pr <n>`):
   resolution.
 
 Some checks do not run on drafts (a workflow may skip draft pull requests and start on "ready for
-review"). `factory-check` warns about checks skipped on a draft. After marking the pull request
+review"). `factory-check` warns about checks skipped on a draft, required ones included: on a draft such a skip is provisional, not a pass. After marking the pull request
 ready, wait for those checks and run `factory-check ready --pr <n>` again; if anything fails,
 return the pull request to draft (`gh pr ready --undo`), fix it through the task loop, and repeat.
 
