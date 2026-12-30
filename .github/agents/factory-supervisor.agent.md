@@ -67,7 +67,10 @@ Follow the stages in `factory-protocol`:
    `request_changes`, send the findings to the architect. Respect the round limit; at the limit,
    decide and record the decision. Update the checkpoint with the approved spec and design.
 5. **Reference tests.** Ask the test author for the reference tests. Validate its outcome
-   (`paths`, `registrations`, `base_failures`), then ask quality to review them once. On `request_changes`, send
+   (`paths`, `registrations`, `base_failures`), then ask quality to review them once. A
+   `change: none` outcome (documentation only, or a behaviour-preserving refactor) is reviewed the
+   same way; once approved there is no reference commit or reference check, and acceptance uses
+   the evidence it names. On `request_changes`, send
    the findings back to the test author (round limit 2). When approved, commit exactly the
    reference test paths and registration lines in their own commit, push, and record the commit,
    the paths and the registrations (file and exact lines) in `status.md` and the checkpoint. A

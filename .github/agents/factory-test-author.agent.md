@@ -57,6 +57,15 @@ A test that passes on the base proves nothing: fix it or drop it. Record the com
 output in `.factory-work/<job>/reference-tests.md`, with each test, the criterion it covers and
 how it fails.
 
+## When there is nothing to pin
+
+Some jobs have no behaviour a test could pin: a documentation-only change, or a refactor whose
+requirement is that behaviour stays the same. Do not invent a test that passes on the base to fill
+the stage. Report `change: none` in `base_failures`, with `reason` (why no test can fail on the
+base revision) and `evidence` (the existing tests, documentation checks or comparison that verify
+the change instead), and leave `paths` empty. Quality reviews that claim; if it disagrees, it
+sends the job back for real reference tests.
+
 ## Revisions
 
 The supervisor sends the tests back when the reference review blocks, or when the coder reports

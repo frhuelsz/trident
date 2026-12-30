@@ -46,7 +46,9 @@ implementation or a stub that should fail it); does it over-specify internals th
 the coder? Confirm the base failures yourself by running the tests on the base revision's product code
 (in a separate checkout of the base commit with only the reference test files added, when product
 commits already exist): a bug's regression test must fail by assertion or panic, and a feature's
-test may fail to compile only because a designed API does not exist yet. Any finding that makes a test unsound is blocking. Write
+test may fail to compile only because a designed API does not exist yet. Any finding that makes a test unsound is blocking. When the test author reports `change: none`,
+judge that claim instead: block if the request changes behaviour that a test could pin, or if the
+named evidence would not catch a wrong change. Write
 `.factory-work/<job>/reviews/reference-r<k>.md`. Later task reviews do not re-review the
 reference tests; they only confirm they pass.
 

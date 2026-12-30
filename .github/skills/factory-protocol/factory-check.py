@@ -467,7 +467,32 @@ def check_outcome(
     return errors, warnings
 
 
+def check_no_reference_tests(outcome: dict, bf: dict, where) -> list[str]:
+    """`change: none`: a job with no behaviour to pin (documentation only, or a refactor that
+    must preserve behaviour). It writes no reference tests and must say why and what evidence
+    replaces them; the reference review still judges that claim."""
+    errors = []
+    if outcome.get("paths") or outcome.get("registrations") or bf.get("tests"):
+        errors.append(
+            f"{where('base_failures')}: 'change: none' writes no reference tests; leave "
+            "'paths', 'registrations' and 'base_failures.tests' empty"
+        )
+    for key, what in (
+        ("reason", "why no test can fail on the base revision"),
+        ("evidence", "the checks that verify the change instead"),
+    ):
+        v = bf.get(key)
+        if not v or not (isinstance(v, str) or isinstance(v, list)):
+            errors.append(
+                f"{where('base_failures')}: 'change: none' needs 'base_failures.{key}': {what}"
+            )
+    return errors
+
+
 def check_reference_tests(outcome: dict, where, repo: Path | None) -> list[str]:
+    bf = outcome.get("base_failures")
+    if isinstance(bf, dict) and bf.get("change") == "none":
+        return check_no_reference_tests(outcome, bf, where)
     errors = []
     paths = outcome.get("paths")
     if not isinstance(paths, list) or not paths:
@@ -521,7 +546,7 @@ def check_reference_tests(outcome: dict, where, repo: Path | None) -> list[str]:
     change = bf.get("change")
     if not isinstance(change, str) or change not in ("bug", "feature"):
         errors.append(
-            f"{where('base_failures')}: 'base_failures.change' must be bug or feature"
+            f"{where('base_failures')}: 'base_failures.change' must be bug, feature or none"
         )
     tests = bf.get("tests")
     if not isinstance(tests, list) or not tests:
@@ -1022,6 +1047,26 @@ outcome:
             self.assertTrue(
                 any("assertion or panic" in e for e in check(bug_compile)[0])
             )
+            none = """outcome:
+  role: test-author
+  stage: reference-tests
+  verdict: done
+  summary: Documentation only.
+  paths: []
+  base_failures:
+    change: none
+    reason: Only docs/Explanation/Datastore.md changes; no behaviour to pin.
+    evidence: [make validate-docs, the docs link check]
+"""
+            self.assertEqual(check(none)[0], [])
+            self.assertTrue(
+                check(
+                    none.replace(
+                        "    evidence: [make validate-docs, the docs link check]\n", ""
+                    )
+                )[0]
+            )
+            self.assertTrue(check(none.replace("  paths: []", "  paths: [a.rs]"))[0])
             feature = bug_compile.replace("change: bug", "change: feature")
             self.assertEqual(check(feature)[0], [])
             self.assertTrue(check(ta.replace("    tests:\n", "    cases:\n"))[0])

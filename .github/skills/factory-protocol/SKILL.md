@@ -260,7 +260,12 @@ intake -> baseline -> spec -> design -> design review -> reference tests -> refe
    under `registrations` with the exact lines added: the coder may change the rest of it but must
    keep those lines. Its
    outcome lists `paths`, `registrations` and `base_failures`; a test that passes on the base is
-   rejected.
+   rejected. A job with no behaviour to pin (documentation only, or a refactor that must preserve
+   behaviour) reports `change: none` instead, with no tests, the reason no test can fail on the
+   base, and the evidence that verifies the change instead (existing tests, documentation checks,
+   a before-and-after comparison). The reference review judges that claim like any other; when it
+   is approved there is no reference commit, the reference check is skipped, and acceptance relies
+   on the named evidence.
 7. **Reference review (quality).** Quality reviews the reference tests once, before the task
    loop: do they test the stated criteria, could they pass with a wrong implementation, do they
    over-specify internals the design leaves open? A blocking finding goes back to the test
@@ -333,7 +338,8 @@ The change is ready only when all of these hold:
 - every acceptance criterion is verified, or is `unverified (environment)` with what a human must
   run, and the supervisor judges that acceptable;
 - the full validation completed (no timeout, no step left unreached);
-- every reference test passes, and no reference test differs from the reference commit;
+- every reference test passes, and no reference test differs from the reference commit (for an
+  approved `change: none`, the evidence it names passes instead);
 - no tracked file contains a merge conflict marker (`factory-check ready`);
 - every check that passed in the baseline passes on the change;
 - any check that failed in the baseline fails the same way on the change, not in a new way;
@@ -585,7 +591,7 @@ outcome:
   environment_gaps: []     # tester, supervisor: must-run suites not run here: {suite, missing: [capabilities]}
   paths: []                # test-author: every reference test file (exact files, never directories)
   registrations: []        # test-author: {file, lines} for each existing file where it only added test declarations
-  base_failures: {}        # test-author: {command, change: bug|feature, tests: [{id, how: assertion|panic|missing-api, detail}]}
+  base_failures: {}        # test-author: {command, change: bug|feature, tests: [{id, how: assertion|panic|missing-api, detail}]}, or {change: none, reason, evidence}
   reference_commit: ""     # supervisor, when it records or replaces the reference commit
   friction: []             # what cost time or went wrong for reasons the factory could fix:
                            # missing repository knowledge, wrong commands, flaky checks, unclear
