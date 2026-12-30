@@ -46,6 +46,9 @@ record the acceptance criteria that depend on those suites as `unverified (envir
 the evidence and what a human must run.
 On a standard hosted runner with a cold build cache, `validate.sh all` takes about 11 minutes;
 give it a timeout of at least 25 minutes and the integration run at least twice the baseline.
+Time both baseline and integration full runs explicitly, for example with
+`/usr/bin/time -p scripts/cloud-agent/validate.sh all`; record elapsed time so the integration
+timeout can be set from measured evidence rather than estimated.
 The `all` group runs format, Rust, Go, then Tailor and stops on the first failure (`set -e`).
 If it fails, run each validation group it did not reach separately so all groups are covered.
 Within Rust, `make test` also stops at the first failing command. If the workspace tests fail,
@@ -77,6 +80,13 @@ it. A coder or reviewer changing Tailor runs the Tailor lint row above, not only
 reports four ignored live-network tests; a pass does not mean they ran. When probing mutations in
 a copy of the workspace, also give the copy its own `CARGO_TARGET_DIR`: a shared target kept
 mutated artifacts after the copy was removed.
+
+The test-impact catalog at `.factory/tests/catalog.yaml` currently has many stale path entries:
+the issue-344 full `select.py check` reported 124 errors, while a comparison at its base reported
+125 and no new errors. For a change, select suites with
+`python3 .github/skills/factory-tests/select.py select --paths <changed paths> --format markdown`;
+when the full catalog check reports errors, compare it against the base before attributing them
+to the change. Do not report the full catalog check as passing unless it succeeds.
 
 ## Rules
 
