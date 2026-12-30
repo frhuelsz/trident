@@ -104,4 +104,10 @@ catalog and say so in your report.
   keep it passing; commit catalog changes with the rest of `.factory/`. Judge "no longer exists"
   against the repository's default branch, not only the job's base: if the job's base is older
   than the catalog, `check` can report paths or packages that the default branch still has.
-  Record that as drift in the retrospective instead of editing the catalog.
+  Record that as drift in the retrospective instead of editing the catalog. Before removing a
+  path or a package, confirm its absence on the default branch with a command (for example
+  `git cat-file -e origin/<default>:<path>`), and quote that command in the retrospective.
+- **Old bases (tester).** If a suite's command names something the job's base does not have yet (a
+  package or directory that exists on the default branch), run the suite with that part left out,
+  record the adjusted command and the reason in `baseline.md`, and treat the missing part as not
+  applicable. It is not a blocker and not a reason to change the catalog.

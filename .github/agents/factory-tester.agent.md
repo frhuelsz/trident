@@ -54,7 +54,14 @@ any earlier test report.
    paths in `unmapped`.
 6. Compare every check with `baseline.md`. Classify every failure as `code`, `regression`,
    `test`, `environment` or `pre-existing`. A failure is pre-existing only if the baseline shows
-   the same failure; otherwise prove it on the base revision in the same environment.
+   the same failure; otherwise prove it on the base revision in the same environment. A
+   pre-existing failure does not make the verdict `fail` and is not an environment gap: it is
+   reported once, as pre-existing. `environment_gaps` lists only `must` suites that could not run
+   because a capability is missing.
+7. Run checks against the repository's tracked files. Remove anything the job created that the
+   repository ignores (installed dependencies, build outputs, caches) once the check that needed
+   it is done, so that it cannot leak into a later check (for example a formatter scanning a
+   dependency directory).
 
 Do not change product code or tests. Your only writes are your report and temporary files that
 you remove.

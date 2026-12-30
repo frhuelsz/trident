@@ -86,6 +86,14 @@ this protocol; everything else applies unchanged.
   lists them in `paths` (and `registrations`), and after the reference review approves them the
   supervisor commits exactly those paths, before any product change, and records that commit as the reference
   commit.
+- **Progress reports commit everything.** Where every progress report commits the whole working
+  tree (a Copilot cloud agent session), a report made while a subagent's changes await review
+  commits unreviewed work. Before any progress report, run `git status`. If anything in the tree
+  is not yet approved (reference tests before the reference review, a task's changes before its
+  review, analyst changes not yet checked), either postpone the report until it is approved or
+  stash exactly those paths (`git stash push -- <paths>`), report, and `git stash pop`. If
+  unreviewed work was committed anyway, do not rewrite history: review that commit as it stands
+  and record it in the decision log.
 - **Checkpoint in a Copilot cloud agent session.** Use the issue comment, as in every other
   runtime: a cloud session's progress reports do not reliably reach the pull request description
   while the session runs. After writing the comment, read it back once to confirm the marker; if
@@ -381,7 +389,11 @@ return the pull request to draft (`gh pr ready --undo`), fix it through the task
 
 If the session cannot finish this (checks still running near the session limit, or no way to read
 the checks), leave the pull request a draft and record in the checkpoint and the final report
-exactly what is still pending; that is not Ready. A draft delivered for an environment gap (see
+exactly what is still pending; that is not Ready. When the change itself meets "Ready" and only this pull request
+gate could not be checked (for example a runtime that cannot read checks or review threads), say
+exactly that in the final report and at the top of the description: the change is ready, and a
+person must confirm the named checks and threads and then mark it ready. Do not list
+pre-existing failures as reasons it is not ready. A draft delivered for an environment gap (see
 "Ready") is never marked ready by the factory: the requester decides.
 
 Anything else is not ready. Do more work if a materially different attempt is still available;
