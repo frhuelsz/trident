@@ -246,46 +246,78 @@ rules:
       Storm scenario and utility changes need at least one real scenario run;
       the Go unit tests in source-go cover only parsers and helpers.
 
-  # One rule per Host Configuration group, so a configuration change runs its own scenario. A
-  # configuration the base scenario does not use does not require storm-e2e-base.
+  # One rule per Host Configuration: Storm binds each scenario to one configuration, so a
+  # configuration change must run that configuration's own scenario.
   - areas: [storm-config-base]
     must: [storm-e2e-base]
     should: [storm-e2e-container]
-    reason: The base configuration is exercised by the base scenario on both runtimes.
+    reason: Only its own scenario deploys this configuration.
 
   - areas: [storm-config-combined]
     must: [storm-e2e-combined]
-    reason: Only the combined scenario installs and services these configurations.
+    reason: Only its own scenario deploys this configuration.
 
-  - areas: [storm-config-encryption]
+  - areas: [storm-config-encrypted-partition]
+    must: [storm-e2e-encrypted-partition]
+    reason: Only its own scenario deploys this configuration.
+
+  - areas: [storm-config-encrypted-raid]
     must: [storm-e2e-encryption]
-    reason: Only the encryption scenario installs and services these configurations.
+    reason: Only its own scenario deploys this configuration.
 
-  - areas: [storm-config-health-checks]
+  - areas: [storm-config-encrypted-swap]
+    must: [storm-e2e-encrypted-swap]
+    reason: Only its own scenario deploys this configuration.
+
+  - areas: [storm-config-health-checks-install]
     must: [storm-e2e-health-checks]
-    reason: Only the health-checks scenario installs this configuration.
+    reason: Only its own scenario deploys this configuration.
 
-  - areas: [storm-config-raid]
+  - areas: [storm-config-memory-constraint-combined]
+    must: [storm-e2e-memory-constraint-combined]
+    reason: Only its own scenario deploys this configuration.
+
+  - areas: [storm-config-raid-mirrored]
+    must: [storm-e2e-raid-mirrored]
+    reason: Only its own scenario deploys this configuration.
+
+  - areas: [storm-config-raid-resync-small]
     must: [storm-e2e-raid]
-    reason: Only the RAID scenario installs and services these configurations.
+    reason: Only its own scenario deploys this configuration.
+
+  - areas: [storm-config-raid-small]
+    must: [storm-e2e-raid-small]
+    reason: Only its own scenario deploys this configuration.
+
+  - areas: [storm-config-rerun]
+    must: [storm-e2e-rerun]
+    reason: Only its own scenario deploys this configuration.
 
   - areas: [storm-config-root-verity]
     must: [storm-e2e-root-verity]
-    reason: Only the root-verity scenario installs and services this configuration.
+    reason: Only its own scenario deploys this configuration.
+
+  - areas: [storm-config-simple]
+    must: [storm-e2e-simple]
+    reason: Only its own scenario deploys this configuration.
 
   - areas: [storm-config-split]
     must: [storm-e2e-split]
-    reason: Only the split scenario installs this configuration.
+    reason: Only its own scenario deploys this configuration.
 
   - areas: [storm-config-usr-verity]
     must: [storm-e2e-usr-verity]
-    reason: Only the usr-verity scenario installs and services these configurations.
+    reason: Only its own scenario deploys this configuration.
 
-  - areas: [storm-config-extensions]
+  - areas: [storm-config-usr-verity-raid]
+    must: [storm-e2e-usr-verity-raid]
+    reason: Only its own scenario deploys this configuration.
+
+  - areas: [storm-config-extensions, storm-config-misc]
     should: [storm-e2e-extensions]
     reason: >-
-      The extensions scenario needs pipeline-supplied registry inputs and is
-      disabled in every ring, so it cannot be a local requirement.
+      These scenarios need pipeline-supplied registry inputs and are disabled
+      in every ring, so they cannot be a local requirement.
 
   - areas: [storm-direct-streaming]
     must: [direct-streaming]

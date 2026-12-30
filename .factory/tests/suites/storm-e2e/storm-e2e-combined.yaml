@@ -1,6 +1,6 @@
 # Storm e2e scenarios on a local libvirt VM (netlaunch installs from an
-# installer ISO, A/B updates are served by netlisten). Each suite runs one
-# representative scenario; the description lists sibling configurations.
+# installer ISO, A/B updates are served by netlisten). Storm binds each
+# scenario to one Host Configuration, so each suite runs one configuration.
 # Every scenario needs setup.sh --profile e2e, Trident RPMs, Tailor, the
 # baremetal base from MCR and the images named in its run script. The
 # pipeline allows 20-30 minutes per image build and 50 minutes per scenario.
@@ -11,6 +11,7 @@ description: >-
   RAID and encryption together, A/B update. Siblings: rerun (re-running an
   interrupted install/update), memory-constraint-combined (ci ring, low
   memory). Uses the usrverity images built as in storm-e2e-usr-verity.
+  Each sibling configuration has its own suite (storm-e2e-rerun, storm-e2e-memory-constraint-combined).
 run: |
   images=$(.factory/tests/prepare-storm-e2e.sh host)
   bin/tailor --manifest tests/images/tailor/tailor.yaml build --force usrverity -s arch=amd64,distro=azl3,runtime=host,scenario=base --output-dir "$images" --clones 2
@@ -23,10 +24,7 @@ run: |
 pipeline: ".pipelines/templates/stages/testing_e2e/test_execution_template.yml: Testing"
 requires: [rust, protoc, go, docker, root, kvm, libvirt, vm-image, network]
 minutes: 50
-sources:
-  - tools/storm/e2e/configurations/trident_configurations/combined/trident-config.yaml
-  - tools/storm/e2e/configurations/trident_configurations/rerun/trident-config.yaml
-  - tools/storm/e2e/configurations/trident_configurations/memory-constraint-combined/trident-config.yaml
+sources: [tools/storm/e2e/configurations/trident_configurations/combined/trident-config.yaml]
 behaviours:
   - Combined storage stack with UKI
   - Idempotent re-run of servicing

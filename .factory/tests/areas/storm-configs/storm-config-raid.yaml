@@ -1,5 +1,0 @@
-description: Storm e2e Host Configurations with software RAID.
-paths:
-  - "tools/storm/e2e/configurations/trident_configurations/raid-resync-small/**"
-  - "tools/storm/e2e/configurations/trident_configurations/raid-mirrored/**"
-  - "tools/storm/e2e/configurations/trident_configurations/raid-small/**"

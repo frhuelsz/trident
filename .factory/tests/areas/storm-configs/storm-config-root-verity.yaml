@@ -1,3 +1,3 @@
-description: Storm e2e Host Configuration with a verity-protected root.
+description: Storm e2e Host Configuration `root-verity`.
 paths:
   - "tools/storm/e2e/configurations/trident_configurations/root-verity/**"
