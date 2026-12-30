@@ -469,6 +469,9 @@ impl CommandOutput {
 mod reference_tests;
 
 #[cfg(test)]
+mod trace_rework_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
