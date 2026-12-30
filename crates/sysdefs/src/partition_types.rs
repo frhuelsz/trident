@@ -133,7 +133,11 @@ impl DiscoverablePartitionType {
         }
     }
 
-    pub fn to_str(&self) -> &'static str {
+    /// Returns the systemd-repart name for this partition type.
+    ///
+    /// Unknown UUIDs intentionally keep the generic `"unknown"` label; use
+    /// [`Self::to_name_or_uuid`] when the consumer accepts an explicit UUID.
+    pub fn name(&self) -> &'static str {
         match self {
             DiscoverablePartitionType::Esp => "esp",
             DiscoverablePartitionType::Xbootldr => "xbootldr",
@@ -170,6 +174,17 @@ impl DiscoverablePartitionType {
 
             // Unknown type
             DiscoverablePartitionType::Unknown(_) => "unknown",
+        }
+    }
+
+    /// Returns a partition type name or, for unknown types, its UUID.
+    ///
+    /// UUIDs use lowercase hyphenated formatting so callers can pass the result
+    /// to tools that accept either a known name or a GPT type UUID.
+    pub fn to_name_or_uuid(&self) -> String {
+        match self {
+            Self::Unknown(uuid) => uuid.hyphenated().to_string(),
+            _ => self.name().to_owned(),
         }
     }
 
@@ -353,7 +368,7 @@ mod tests {
                 partition_type.resolve(), // We need to resolve aliases
                 partition_type_from_uuid,
                 "Round-trip failed for partition type {}",
-                partition_type.to_str()
+                partition_type.name()
             );
         }
     }
@@ -373,13 +388,13 @@ mod tests {
     #[test]
     fn test_name_roundtrip() {
         for partition_type in DiscoverablePartitionType::iter().filter(|pt| !pt.is_unknown()) {
-            let name = partition_type.to_str();
+            let name = partition_type.name();
             let partition_type_from_name = DiscoverablePartitionType::try_from_str(name).unwrap();
             assert_eq!(
                 partition_type, // We need to resolve aliases
                 partition_type_from_name,
                 "Round-trip failed for partition type {}",
-                partition_type.to_str()
+                partition_type.name()
             );
         }
     }
