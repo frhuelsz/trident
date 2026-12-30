@@ -49,8 +49,16 @@ give it a timeout of at least 25 minutes and the integration run at least twice 
 The `all` group runs format, Rust, Go, then Tailor and stops on the first failure (`set -e`).
 If it fails, run each validation group it did not reach separately so all groups are covered.
 Within Rust, `make test` also stops at the first failing command. If the workspace tests fail,
-run the unreached client check separately:
-`cargo test --locked -p trident-client --all-features --no-fail-fast`.
+inspect `Makefile` and `Cargo.toml` at the revision under test before running the unreached
+client check separately:
+`cargo test --locked -p trident-client --all-features --no-fail-fast`. An older revision may
+not include the client workspace package; a rejected command is not a pass.
+
+`make website-build` creates ignored `website/node_modules/`. The format group runs Black on
+the repository root with an explicit exclude, and can scan Python files inside that dependency
+tree. Prefer running the website build in an isolated worktree or after source validation.
+If validation encounters those files, inspect ignored outputs and remove only outputs known to
+have been created by the job, then rerun the unchanged validation; do not broaden its excludes.
 
 Baseline observations to recheck, not assumed current failures:
 - Storage tests in `crates/trident/src/subsystems/storage/mod.rs` use a fixture disk path
