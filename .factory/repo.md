@@ -56,6 +56,13 @@ Baseline observations to recheck, not assumed current failures:
 - Storage tests in `crates/trident/src/subsystems/storage/mod.rs` use a fixture disk path
   that may not exist on a runner. Missing it caused two tests to fail on a hosted runner;
   compare the actual error and environment before classifying a failure.
+- A baseline run found `cargo clippy --locked --workspace -- -D warnings` failing on
+  `clippy::unnecessary_unwrap` in `crates/trident/src/engine/storage/partitioning.rs`;
+  the workspace Clippy feature/test variants reported the same finding. Recheck against
+  the current base and do not attribute an unchanged finding to a change in another area.
+- A baseline run found Go vet failing on `%w` passed to `logrus.Errorf` in
+  `tools/storm/servicing/tests/update.go`. Recheck against the current base before
+  attributing this to a change.
 - On an earlier base, `TestUefiFallbackScriptMatchesLegacy` failed because the embedded script
   in `tools/storm/e2e/scenario/uefi_fallback.go` differed from
   `tests/e2e_tests/helpers/uefi_fallback_validation_script.txt`. This was a source/test
