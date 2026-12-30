@@ -795,3 +795,6 @@ mod tests {
         assert_eq!(err.kind(), IoErrorKind::TimedOut);
     }
 }
+
+#[cfg(test)]
+mod empty_range_tests;
