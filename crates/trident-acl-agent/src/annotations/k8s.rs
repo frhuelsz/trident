@@ -274,3 +274,6 @@ mod tests {
         assert!(matches!(map_watch_error(err), K8sClientError::Watch(_)));
     }
 }
+
+#[cfg(test)]
+mod identity_reference_tests;

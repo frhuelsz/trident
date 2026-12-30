@@ -1221,3 +1221,6 @@ UaP9zf1GQx6rGJqs8dfHOeg=
         );
     }
 }
+
+#[cfg(test)]
+mod validate_node_uuid_reference_tests;

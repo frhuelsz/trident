@@ -140,3 +140,6 @@ mod tests {
         assert!(boot_time_inner("/nonexistent/proc-stat-for-test").is_err());
     }
 }
+
+#[cfg(test)]
+mod product_uuid_reference_tests;
