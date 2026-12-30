@@ -10,5 +10,5 @@ run: |
   # A newly generated page that was never committed is untracked, which git diff does not report.
   untracked=$(git ls-files --others --exclude-standard -- docs crates/trident_api/schemas)
   if [ -n "$untracked" ]; then echo "Uncommitted generated files:"; echo "$untracked"; exit 1; fi
-requires: [rust]
+requires: [rust, protoc]
 sources: ["crates/docbuilder/**"]

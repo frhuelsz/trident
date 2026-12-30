@@ -4,5 +4,5 @@
 kind: unit
 description: Unit tests of osutils (wrappers around system tools) and osmodifier (OS configuration editing).
 run: cargo test --locked -p osutils -p osmodifier
-requires: [rust]
+requires: [rust, protoc]
 sources: ["crates/osutils/src/**", "crates/osmodifier/src/**"]

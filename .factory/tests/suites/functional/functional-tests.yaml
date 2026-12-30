@@ -13,7 +13,10 @@ description: >-
 run: |
   make bin/tailor
   bin/tailor --manifest tests/images/tailor/tailor.yaml bases download baremetal
-  make functional-test
+  # conftest.py defaults to ~/.ssh/id_rsa.pub, which a fresh host lacks; use the repository's key
+  # pair (the private key is the same path without .pub).
+  make artifacts/id_rsa artifacts/id_rsa.pub
+  make functional-test FUNCTIONAL_TEST_EXTRA_PARAMS="--ssh-key $PWD/artifacts/id_rsa.pub"
 pipeline: ".pipelines/templates/stages/testing_functional/functional-testing.yml: FunctionalTests"
 requires: [rust, protoc, python, go, docker, root, kvm, libvirt, vm-image, network]
 minutes: 50
