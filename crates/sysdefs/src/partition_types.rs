@@ -336,6 +336,9 @@ impl<'de> Deserialize<'de> for DiscoverablePartitionType {
 }
 
 #[cfg(test)]
+mod reference_issue348;
+
+#[cfg(test)]
 mod tests {
     use strum::IntoEnumIterator;
 

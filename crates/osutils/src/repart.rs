@@ -353,6 +353,9 @@ impl SystemdRepartInvoker {
 }
 
 #[cfg(test)]
+mod reference_issue348;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
