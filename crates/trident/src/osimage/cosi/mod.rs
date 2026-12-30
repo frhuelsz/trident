@@ -691,6 +691,12 @@ fn validate_cosi_metadata_version(version: &MetadataVersion) -> Result<(), Error
     Ok(())
 }
 
+/// Creates a test-only COSI file whose metadata contains the supplied os-release text.
+#[cfg(test)]
+pub(crate) fn create_test_cosi_file(os_release: &str) -> tempfile::NamedTempFile {
+    tests::create_test_cosi_file(os_release)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -715,6 +721,19 @@ mod tests {
     use crate::osimage::{cosi::metadata::ImageFile, OsImageFileSystemType};
 
     use super::metadata::KnownMetadataVersion;
+
+    /// Builds a loadable COSI fixture with caller-provided os-release metadata.
+    pub(super) fn create_test_cosi_file(os_release: &str) -> NamedTempFile {
+        let metadata = generate_sample_metadata_v1_0(std::iter::empty()).replace(
+            "\"osRelease\": \"\"",
+            &format!("\"osRelease\": {os_release:?}"),
+        );
+        let archive =
+            generate_test_tarball([(COSI_METADATA_PATH, metadata.as_bytes())].into_iter());
+        let mut file = NamedTempFile::new().unwrap();
+        file.write_all(&archive).unwrap();
+        file
+    }
 
     /// Generate a test tarball with the given entries.
     ///

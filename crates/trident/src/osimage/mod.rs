@@ -27,6 +27,10 @@ use trident_api::{
 
 mod cosi;
 
+/// Exposes the COSI fixture builder to crate-level tests only.
+#[cfg(test)]
+pub(crate) use cosi::create_test_cosi_file;
+
 /// Os Image mocking module. This module contains the mock implementation of an
 /// OS image for testing purposes. It should not be tied to the specifics of any
 /// one OS image implementation.

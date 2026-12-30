@@ -210,6 +210,10 @@ pub enum InvalidInputError {
     #[error("Cannot update host since it is not provisioned")]
     HostNotProvisioned,
 
+    /// The host and COSI have different distro identity fields.
+    #[error("Host OS release does not match COSI OS release")]
+    MismatchedOsRelease,
+
     #[error("Image contains invalid agent configuration")]
     ImageBadAgentConfiguration,
 
