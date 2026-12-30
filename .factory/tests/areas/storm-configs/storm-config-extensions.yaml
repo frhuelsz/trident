@@ -1,0 +1,4 @@
+description: Storm e2e Host Configurations with extensions and registry-hosted images.
+paths:
+  - "tools/storm/e2e/configurations/trident_configurations/extensions/**"
+  - "tools/storm/e2e/configurations/trident_configurations/misc/**"

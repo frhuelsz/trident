@@ -1,0 +1,3 @@
+description: Storm e2e Host Configuration with install-time health checks.
+paths:
+  - "tools/storm/e2e/configurations/trident_configurations/health-checks-install/**"

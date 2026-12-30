@@ -1,0 +1,5 @@
+description: Storm e2e Host Configurations with disk or swap encryption.
+paths:
+  - "tools/storm/e2e/configurations/trident_configurations/encrypted-raid/**"
+  - "tools/storm/e2e/configurations/trident_configurations/encrypted-partition/**"
+  - "tools/storm/e2e/configurations/trident_configurations/encrypted-swap/**"

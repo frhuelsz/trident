@@ -11,7 +11,7 @@ description: >-
   `--sysext-acr/--sysext-repo/--sysext-tag/--sysext-file`). Disabled in every
   ring until test guests can authenticate to the registry.
 pipeline: ".pipelines/templates/stages/testing_e2e/test_execution_template.yml: Testing"
-requires: [rust, go, docker, root, kvm, libvirt, vm-image, network, azure, pipeline-only]
+requires: [rust, protoc, go, docker, root, kvm, libvirt, vm-image, network, azure, pipeline-only]
 minutes: 50
 sources:
   - tools/storm/e2e/configurations/trident_configurations/extensions/trident-config.yaml

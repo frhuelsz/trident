@@ -1,0 +1,4 @@
+description: Storm e2e Host Configurations run by the base scenario (base, and the install-only simple).
+paths:
+  - "tools/storm/e2e/configurations/trident_configurations/base/**"
+  - "tools/storm/e2e/configurations/trident_configurations/simple/**"

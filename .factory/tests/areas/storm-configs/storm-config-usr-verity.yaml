@@ -1,0 +1,4 @@
+description: Storm e2e Host Configurations with UKI boot and a verity-protected /usr.
+paths:
+  - "tools/storm/e2e/configurations/trident_configurations/usr-verity/**"
+  - "tools/storm/e2e/configurations/trident_configurations/usr-verity-raid/**"
