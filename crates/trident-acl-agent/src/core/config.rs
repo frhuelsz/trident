@@ -120,7 +120,20 @@ impl AgentConfig {
             .with_context(|| format!("invalid {ENV_PREFIX_COSI_SHA384}* environment variable"))?;
         let kubernetes: RawKubernetesConfig = envy::prefixed(ENV_PREFIX_KUBERNETES)
             .from_iter(vars.iter().cloned())
-            .with_context(|| format!("invalid {ENV_PREFIX_KUBERNETES}* environment variable"))?;
+            .with_context(|| {
+                let offending = vars
+                    .iter()
+                    .find(|(name, _)| name == "TRIDENT_ACL_AGENT_KUBERNETES_VALIDATE_NODE_UUID")
+                    .map(|(_, value)| value.as_str())
+                    .filter(|value| !value.is_empty() && *value != "true" && *value != "false");
+                match offending {
+                    Some(value) => format!(
+                        "invalid {ENV_PREFIX_KUBERNETES}* environment variable: \
+                         TRIDENT_ACL_AGENT_KUBERNETES_VALIDATE_NODE_UUID={value:?}"
+                    ),
+                    None => format!("invalid {ENV_PREFIX_KUBERNETES}* environment variable"),
+                }
+            })?;
         let trident: RawTridentConfig = envy::prefixed(ENV_PREFIX_TRIDENT)
             .from_iter(vars.iter().cloned())
             .with_context(|| format!("invalid {ENV_PREFIX_TRIDENT}* environment variable"))?;
@@ -155,6 +168,7 @@ impl AgentConfig {
                 kubelet_cert_path: kubernetes
                     .kubelet_cert_path
                     .unwrap_or_else(default_kubelet_cert_path),
+                validate_node_uuid: kubernetes.validate_node_uuid.unwrap_or(false),
             },
             trident: TridentConfig {
                 socket: trident
@@ -228,6 +242,10 @@ impl fmt::Debug for RedactedAgentConfig<'_> {
                 &config.kubernetes.annotation_prefix,
             )
             .field(
+                "kubernetes.validate_node_uuid",
+                &config.kubernetes.validate_node_uuid,
+            )
+            .field(
                 "trident.socket",
                 &super::trident::redacted_socket(&config.trident.socket),
             )
@@ -285,6 +303,8 @@ struct RawKubernetesConfig {
     annotation_prefix: Option<String>,
     #[serde(deserialize_with = "empty_path_as_none")]
     kubelet_cert_path: Option<PathBuf>,
+    #[serde(deserialize_with = "empty_bool_as_none")]
+    validate_node_uuid: Option<bool>,
 }
 
 /// Mirrors [`TridentConfig`] (see [`RawNebraskaConfig`]).
@@ -348,6 +368,24 @@ where
     D: Deserializer<'de>,
 {
     Ok(empty_as_none(String::deserialize(deserializer)?).map(PathBuf::from))
+}
+
+fn empty_bool_as_none<'de, D>(deserializer: D) -> Result<Option<bool>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = String::deserialize(deserializer)?;
+    if value.is_empty() {
+        return Ok(None);
+    }
+
+    match value.as_str() {
+        "true" => Ok(Some(true)),
+        "false" => Ok(Some(false)),
+        other => Err(D::Error::custom(format!(
+            "invalid validate_node_uuid value {other:?}; expected \"true\" or \"false\""
+        ))),
+    }
 }
 
 fn empty_duration_as_none<'de, D>(deserializer: D) -> Result<Option<Duration>, D::Error>
@@ -443,6 +481,9 @@ pub struct KubernetesConfig {
     /// `TRIDENT_ACL_AGENT_KUBERNETES_ANNOTATION_PREFIX` so a deployment can
     /// pick its own namespace instead.
     pub annotation_prefix: String,
+    /// Whether Kubernetes Node identity is verified against the local DMI
+    /// product UUID. Defaults to false and is opt-in.
+    pub validate_node_uuid: bool,
     /// Path to kubelet's client certificate, consulted by
     /// [`Self::resolve_node_name_once`] when `node_name_source` is
     /// `KubeletCert`. Defaults to [`DEFAULT_KUBELET_CLIENT_CERT`],
@@ -481,6 +522,7 @@ impl Default for KubernetesConfig {
             node_name_source: NodeNameSource::default(),
             watch_poll_interval: DEFAULT_KUBERNETES_POLL_INTERVAL,
             annotation_prefix: DEFAULT_ANNOTATION_PREFIX.to_string(),
+            validate_node_uuid: false,
             kubelet_cert_path: default_kubelet_cert_path(),
         }
     }
@@ -714,6 +756,7 @@ mod tests {
             DEFAULT_KUBELET_CLIENT_CERT,
             "watch_poll_interval",
             DEFAULT_ANNOTATION_PREFIX,
+            "kubernetes.validate_node_uuid: false",
             TRIDENT_DEFAULT_SOCKET_URI,
             "mode: Annotations",
             DEFAULT_STATE_PATH,
@@ -996,6 +1039,47 @@ mod tests {
         )]))
         .unwrap_err();
         assert!(format!("{err:#}").contains("bogus"), "{err:#}");
+    }
+
+    #[test]
+    fn valid_validate_node_uuid_does_not_label_invalid_other_field_as_uuid() {
+        let err = AgentConfig::from_vars(vars(&[
+            ("TRIDENT_ACL_AGENT_KUBERNETES_VALIDATE_NODE_UUID", "true"),
+            ("TRIDENT_ACL_AGENT_KUBERNETES_NODE_NAME_SOURCE", "bogus"),
+        ]))
+        .unwrap_err();
+
+        assert!(
+            format!("{err:#}").contains("bogus"),
+            "underlying other-field parse error was lost: {err:#}"
+        );
+        assert!(
+            !err.to_string().contains("VALIDATE_NODE_UUID=true"),
+            "valid UUID flag was mislabeled as the offending value: {err}"
+        );
+    }
+
+    #[test]
+    fn malformed_validate_node_uuid_preserves_display_and_error_source() {
+        let err = AgentConfig::from_vars(vars(&[(
+            "TRIDENT_ACL_AGENT_KUBERNETES_VALIDATE_NODE_UUID",
+            "yes",
+        )]))
+        .unwrap_err();
+
+        assert!(
+            err.to_string().contains("yes"),
+            "ordinary Display omitted offending value: {}",
+            err
+        );
+        assert!(
+            err.chain().count() >= 2,
+            "expected envy/serde parse error as an anyhow source: {err:#}"
+        );
+        assert!(
+            format!("{err:#}").contains("invalid validate_node_uuid value"),
+            "underlying deserializer error was lost: {err:#}"
+        );
     }
 
     #[test]

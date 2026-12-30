@@ -18,7 +18,7 @@
 use std::{collections::BTreeMap, time::Duration};
 
 use anyhow::{Context, Error};
-use futures::{stream::BoxStream, StreamExt, TryStreamExt};
+use futures::{stream::BoxStream, StreamExt};
 use k8s_openapi::api::core::v1::Node;
 use kube::{
     api::{Patch, PatchParams},
@@ -30,8 +30,11 @@ use kube::{
     },
     Api, Client, Config, Error as KubeError,
 };
+use log::warn;
+use osutils::machine_id;
 use reqwest::StatusCode;
 use serde_json::json;
+use sysdefs::osuuid::OsUuid;
 use thiserror::Error;
 
 use crate::core::config::KubernetesConfig;
@@ -59,6 +62,7 @@ pub struct NodeClient {
     api: Api<Node>,
     poll_interval: Duration,
     cluster_url: String,
+    validate_node_uuid: bool,
 }
 
 impl NodeClient {
@@ -70,6 +74,7 @@ impl NodeClient {
             api: Api::all(client),
             poll_interval: config.watch_poll_interval,
             cluster_url,
+            validate_node_uuid: config.validate_node_uuid,
         })
     }
 
@@ -78,7 +83,14 @@ impl NodeClient {
     }
 
     pub async fn get_node(&self, name: &str) -> Result<Node, K8sClientError> {
-        self.api.get(name).await.map_err(map_kube_error)
+        let node = self.api.get(name).await.map_err(map_kube_error)?;
+        verify_node_identity_if_enabled(
+            self.validate_node_uuid,
+            &node,
+            name,
+            machine_id::read_product_uuid,
+        )?;
+        Ok(node)
     }
 
     pub async fn patch_node_labels(
@@ -143,10 +155,22 @@ impl NodeClient {
             .fields(&format!("metadata.name={name}"))
             .timeout(timeout_secs);
 
+        let validate_node_uuid = self.validate_node_uuid;
         watcher::watcher(self.api.clone(), watcher_config)
             .default_backoff()
             .touched_objects()
-            .map_err(map_watch_error)
+            .map(move |result| match result {
+                Ok(node) => {
+                    verify_node_identity_if_enabled(
+                        validate_node_uuid,
+                        &node,
+                        &name,
+                        machine_id::read_product_uuid,
+                    )?;
+                    Ok(node)
+                }
+                Err(err) => Err(map_watch_error(err)),
+            })
             .boxed()
     }
 }
@@ -189,6 +213,62 @@ fn map_watch_error(err: WatchError) -> K8sClientError {
         K8sClientError::NodeGone
     } else {
         K8sClientError::Watch(err)
+    }
+}
+
+fn verify_node_identity_if_enabled(
+    enabled: bool,
+    node: &Node,
+    name: &str,
+    read_local_uuid: impl FnOnce() -> Result<OsUuid, Error>,
+) -> Result<(), K8sClientError> {
+    if !enabled {
+        return Ok(());
+    }
+
+    verify_node_identity(node, name, read_local_uuid())
+}
+
+fn verify_node_identity(
+    node: &Node,
+    name: &str,
+    local_uuid: Result<OsUuid, Error>,
+) -> Result<(), K8sClientError> {
+    let local_uuid = match local_uuid {
+        Ok(local_uuid) => local_uuid,
+        Err(err) => {
+            warn!(
+                "Unable to read local product UUID for Kubernetes Node {name:?}; skipping Node identity verification: {err}"
+            );
+            return Ok(());
+        }
+    };
+
+    let local_uuid = local_uuid.to_string();
+    if local_uuid.trim().is_empty() {
+        return Ok(());
+    }
+
+    let Some(node_uuid) = node
+        .status
+        .as_ref()
+        .and_then(|status| status.node_info.as_ref())
+        .map(|node_info| node_info.system_uuid.as_str())
+    else {
+        return Ok(());
+    };
+
+    if node_uuid.is_empty() {
+        return Ok(());
+    }
+
+    if local_uuid.eq_ignore_ascii_case(node_uuid) {
+        Ok(())
+    } else {
+        warn!(
+            "Kubernetes Node {name:?} describes different hardware (Node systemUUID {node_uuid:?}, local product UUID {local_uuid:?}); treating Node as gone"
+        );
+        Err(K8sClientError::NodeGone)
     }
 }
 
