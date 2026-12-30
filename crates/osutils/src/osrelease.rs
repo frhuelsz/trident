@@ -340,6 +340,9 @@ pub enum AzureLinuxRelease {
 mod tests {
     use super::*;
 
+    #[path = "issue_336_tests.rs"]
+    mod issue_336_tests;
+
     #[test]
     fn test_parse_azl2() {
         let data = indoc::indoc! {

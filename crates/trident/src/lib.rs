@@ -48,6 +48,10 @@ pub mod stream;
 mod subsystems;
 pub mod validation;
 
+#[cfg(test)]
+#[path = "update_os_release_tests.rs"]
+mod update_os_release_tests;
+
 pub use crate::{
     datastore::DataStore,
     engine::{
