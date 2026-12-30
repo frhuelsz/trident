@@ -1,8 +1,9 @@
 use std::cell::Cell;
 
-use super::{verify_node_identity, verify_node_identity_if_enabled, K8sClientError};
 use k8s_openapi::api::core::v1::Node;
 use sysdefs::osuuid::OsUuid;
+
+use super::{verify_node_identity, verify_node_identity_if_enabled, K8sClientError};
 
 fn node_with_system_uuid(system_uuid: Option<&str>) -> Node {
     let value = match system_uuid {
@@ -25,22 +26,24 @@ fn node_with_system_uuid(system_uuid: Option<&str>) -> Node {
 
 #[test]
 fn verify_node_identity_local_uuid_error_skips() {
-    assert!(verify_node_identity(
+    verify_node_identity(
         &node_with_system_uuid(Some("different")),
         "node-a",
         Err(anyhow::anyhow!("DMI data unavailable")),
     )
-    .is_ok());
+    .unwrap();
 }
 
 #[test]
 fn verify_node_identity_empty_local_uuid_skips() {
-    assert!(verify_node_identity(
-        &node_with_system_uuid(Some("different")),
-        "node-a",
-        Ok(OsUuid::from(" \t ")),
-    )
-    .is_ok());
+    for local_uuid in ["", " \t "] {
+        verify_node_identity(
+            &node_with_system_uuid(Some("different")),
+            "node-a",
+            Ok(OsUuid::from(local_uuid)),
+        )
+        .unwrap();
+    }
 }
 
 #[test]
@@ -48,7 +51,7 @@ fn verify_node_identity_missing_status_skips() {
     let node: Node = serde_json::from_value(serde_json::json!({}))
         .expect("should deserialize Node without status");
 
-    assert!(verify_node_identity(&node, "node-a", Ok(OsUuid::from("local"))).is_ok());
+    verify_node_identity(&node, "node-a", Ok(OsUuid::from("local"))).unwrap();
 }
 
 #[test]
@@ -56,27 +59,27 @@ fn verify_node_identity_missing_node_info_skips() {
     let node: Node = serde_json::from_value(serde_json::json!({"status": {}}))
         .expect("should deserialize Node without nodeInfo");
 
-    assert!(verify_node_identity(&node, "node-a", Ok(OsUuid::from("local"))).is_ok());
+    verify_node_identity(&node, "node-a", Ok(OsUuid::from("local"))).unwrap();
 }
 
 #[test]
 fn verify_node_identity_empty_system_uuid_skips() {
-    assert!(verify_node_identity(
+    verify_node_identity(
         &node_with_system_uuid(Some("")),
         "node-a",
         Ok(OsUuid::from("local")),
     )
-    .is_ok());
+    .unwrap();
 }
 
 #[test]
 fn verify_node_identity_ascii_case_insensitive_match() {
-    assert!(verify_node_identity(
+    verify_node_identity(
         &node_with_system_uuid(Some("1234-ABCD")),
         "node-a",
         Ok(OsUuid::from("1234-abcd")),
     )
-    .is_ok());
+    .unwrap();
 }
 
 #[test]
@@ -136,7 +139,7 @@ fn verify_node_identity_if_disabled_does_not_read_uuid() {
         },
     );
 
-    assert!(result.is_ok());
+    result.unwrap();
     assert_eq!(reads.get(), 0);
 }
 
@@ -160,10 +163,10 @@ fn verify_node_identity_if_enabled_reads_once_and_returns_node_gone() {
 #[test]
 fn verify_node_identity_repeated_watch_delivery_calls_read_each_time() {
     let reads = Cell::new(0);
-    for (system_uuid, matches_local) in [
-        ("local", true),
-        ("different", false),
-        ("local", true),
+    for (system_uuid, local_uuid, matches_local) in [
+        ("local-1", "local-1", true),
+        ("different", "local-2", false),
+        ("local-3", "local-3", true),
     ] {
         let result = verify_node_identity_if_enabled(
             true,
@@ -171,11 +174,15 @@ fn verify_node_identity_repeated_watch_delivery_calls_read_each_time() {
             "node-a",
             || {
                 reads.set(reads.get() + 1);
-                Ok(OsUuid::from("local"))
+                Ok(OsUuid::from(local_uuid))
             },
         );
 
-        assert_eq!(result.is_ok(), matches_local);
+        if matches_local {
+            result.unwrap();
+        } else {
+            assert!(matches!(result, Err(K8sClientError::NodeGone)));
+        }
     }
 
     assert_eq!(reads.get(), 3);
