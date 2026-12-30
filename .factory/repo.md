@@ -37,6 +37,13 @@ final_verification_until: 0.85  # re-verifying committed, reviewed work may stil
 | Targeted Tailor tests (task loop) | `cd tools/tailor && cargo +1.98.1 test --locked -p <crate> [--test <target>] [<name>]` |
 | Tailor lint (task loop) | `cd tools/tailor && cargo +1.98.1 fmt --all --check && cargo +1.98.1 clippy --workspace --all-targets --locked -- -D warnings` |
 
+For Rust test suites that register nested reference-test modules, run the full
+`cargo fmt -- --check` after writing the test files and before committing or approving them.
+The workspace formatter includes child modules; do not use `skip_children` to hide formatting
+differences in newly added tests. If the formatting check requires a follow-up test-only commit,
+confirm the tests still pass and that the reviewed reference-test content remains unchanged
+semantically.
+
 `validate.sh` runs source-only validation that does not need virtual machine images. VM and
 end-to-end suites are in the test catalog (`.factory/tests/`); whether they can run is decided by
 measurement, not assumed: use the `factory-tests` probe and its image-preparation rule. A runner
@@ -48,9 +55,15 @@ On a standard hosted runner with a cold build cache, `validate.sh all` takes abo
 give it a timeout of at least 25 minutes and the integration run at least twice the baseline.
 The `all` group runs format, Rust, Go, then Tailor and stops on the first failure (`set -e`).
 If it fails, run each validation group it did not reach separately so all groups are covered.
-Within Rust, `make test` also stops at the first failing command. If the workspace tests fail,
-run the unreached client check separately:
-`cargo test --locked -p trident-client --all-features --no-fail-fast`.
+Within Rust, `make test` also stops at the first failing command. If workspace tests stop before a
+relevant package has been tested, check the workspace members in `Cargo.toml` (or
+`cargo metadata --no-deps --format-version 1`) before running a package-specific fallback. When
+`trident-client` is a member of the current workspace, run the unreached client check:
+`cargo test --locked -p trident-client --all-features --no-fail-fast`. A job branch can lag the
+factory configuration on current `main`, so a catalog target may be absent from that older base's
+workspace. Treat this as base/main drift: preserve catalog suites, record the mismatch, and do not
+report an unavailable package command as passing. Do not remove a catalog target solely because it
+is absent from an older job base.
 
 Baseline observations to recheck, not assumed current failures:
 - Storage tests in `crates/trident/src/subsystems/storage/mod.rs` use a fixture disk path
