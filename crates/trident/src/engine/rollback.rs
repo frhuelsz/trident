@@ -767,6 +767,9 @@ fn get_verity_data_device_path(
 }
 
 #[cfg(test)]
+mod reference_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
