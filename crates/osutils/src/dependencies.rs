@@ -357,11 +357,15 @@ impl Command {
             dependency: self.dependency,
             inner: output,
         };
-        trace!(
-            "Executed '{rendered_command}': {}. Report:\n{}",
-            output.explain_exit(),
-            output.output_report(),
-        );
+        if self.stdin.is_some() {
+            trace!("Executed '{rendered_command}': {}", output.explain_exit());
+        } else {
+            trace!(
+                "Executed '{rendered_command}': {}. Report:\n{}",
+                output.explain_exit(),
+                output.output_report(),
+            );
+        }
         Ok(output)
     }
 }
