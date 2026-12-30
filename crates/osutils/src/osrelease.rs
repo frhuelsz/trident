@@ -113,6 +113,31 @@ impl OsRelease {
         confext_level: None,
     };
 
+    /// Ensures the host and COSI releases identify the same distribution.
+    ///
+    /// Only `ID` and `VARIANT_ID` are compared, using exact optional-value equality.
+    /// Mismatches report the field and both values, displaying absent values as
+    /// `(blank)`.
+    pub fn ensure_matching_distro(host: &Self, cosi: &Self) -> Result<(), Error> {
+        if host.id != cosi.id {
+            return Err(anyhow::anyhow!(
+                "ID mismatch: host value '{}', COSI value '{}'",
+                host.id.as_deref().unwrap_or("(blank)"),
+                cosi.id.as_deref().unwrap_or("(blank)")
+            ));
+        }
+
+        if host.variant_id != cosi.variant_id {
+            return Err(anyhow::anyhow!(
+                "VARIANT_ID mismatch: host value '{}', COSI value '{}'",
+                host.variant_id.as_deref().unwrap_or("(blank)"),
+                cosi.variant_id.as_deref().unwrap_or("(blank)")
+            ));
+        }
+
+        Ok(())
+    }
+
     /// Reads the contents of /etc/os-release and parses it into an OsRelease struct.
     pub fn read() -> Result<Self, Error> {
         Ok(Self::parse(
