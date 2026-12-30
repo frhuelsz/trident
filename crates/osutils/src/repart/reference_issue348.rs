@@ -48,10 +48,7 @@ fn reference_unknown_type_is_uuid_in_generated_config() {
     esp_config
         .load(repart_root.path().join("001.conf"))
         .unwrap();
-    assert_eq!(
-        esp_config.get("Partition", "Type").as_deref(),
-        Some("esp")
-    );
+    assert_eq!(esp_config.get("Partition", "Type").as_deref(), Some("esp"));
 
     let mut generic_config = Ini::new_cs();
     generic_config
