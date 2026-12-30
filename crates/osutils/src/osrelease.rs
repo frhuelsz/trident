@@ -1,8 +1,16 @@
-use std::{fs, path::Path};
+use std::{
+    fs::{self, File},
+    io::Read,
+    path::Path,
+};
 
 use anyhow::{ensure, Context, Error};
 use const_format::formatcp;
 use log::trace;
+use nix::{
+    fcntl::{open, openat2, OFlag, OpenHow, ResolveFlag},
+    sys::stat::Mode,
+};
 use serde::{Deserialize, Deserializer};
 
 use crate::path;
@@ -162,11 +170,27 @@ impl OsRelease {
 
     /// Reads the contents of /\<root\>/etc/os-release and parses it into an OsRelease struct.
     pub fn read_root(root: impl AsRef<Path>) -> Result<Self, Error> {
+        let root = root.as_ref();
         let osrelease_path = path::join_relative(root, OS_RELEASE_PATH);
-        Ok(Self::parse(
-            &std::fs::read_to_string(&osrelease_path)
-                .with_context(|| format!("Failed to read '{}'", osrelease_path.display()))?,
-        ))
+        let root_fd = open(
+            root,
+            OFlag::O_PATH | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC,
+            Mode::empty(),
+        )
+        .with_context(|| format!("Failed to open root '{}'", root.display()))?;
+        let release_fd = openat2(
+            &root_fd,
+            OS_RELEASE_PATH,
+            OpenHow::new()
+                .flags(OFlag::O_RDONLY | OFlag::O_CLOEXEC)
+                .resolve(ResolveFlag::RESOLVE_IN_ROOT),
+        )
+        .with_context(|| format!("Failed to open '{}'", osrelease_path.display()))?;
+        let mut file = File::from(release_fd);
+        let mut contents = String::new();
+        file.read_to_string(&mut contents)
+            .with_context(|| format!("Failed to read '{}'", osrelease_path.display()))?;
+        Ok(Self::parse(&contents))
     }
 
     /// Returns the distribution represented by this `OsRelease` instance.

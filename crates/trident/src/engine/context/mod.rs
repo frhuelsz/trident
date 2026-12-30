@@ -8,7 +8,10 @@ use anyhow::{bail, Context, Error};
 use filesystem::FileSystemData;
 use log::{debug, trace};
 
-use osutils::osrelease::{Distro, OsRelease};
+use osutils::{
+    container,
+    osrelease::{Distro, OsRelease},
+};
 use trident_api::{
     config::{HostConfiguration, Partition, VerityDevice},
     constants::{
@@ -160,7 +163,8 @@ impl EngineContext {
                 )))?
                 .to_path_buf();
 
-        let os_release = OsRelease::read().structured(InternalError::Internal(
+        let host_root = container::get_host_relative_path(PathBuf::from("/"))?;
+        let os_release = OsRelease::read_root(host_root).structured(InternalError::Internal(
             "Failed to read OS release information",
         ))?;
         let bootloader = params.image.as_ref().and_then(OsImage::bootloader);
@@ -236,6 +240,7 @@ impl EngineContext {
         self.spec
             .storage
             .path_to_filesystem(USR_MOUNT_POINT_PATH)
+            .filter(|fs| fs.mount_point_path() == Some(Path::new(USR_MOUNT_POINT_PATH)))
             .and_then(|f| f.device_id.clone())
     }
 
