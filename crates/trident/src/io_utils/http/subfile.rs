@@ -109,8 +109,8 @@ pub struct HttpSubFile {
 
 impl HttpSubFile {
     /// Creates a new HttpSubFile that reads the byte range [start, end] from the
-    /// given URL. The range is inclusive like the HTTP Range header, and is
-    /// expected to have been validated beforehand.
+    /// given URL. The range is inclusive like the HTTP Range header; if `end`
+    /// is less than `start`, the subfile is empty.
     #[allow(dead_code)] // Used in tests
     pub fn new(url: Url, start: u64, end: u64) -> Self {
         Self::new_with_client(url, start, end, Client::new())
@@ -153,6 +153,10 @@ impl HttpSubFile {
 
     /// Returns the length of the subfile in bytes.
     pub fn size(&self) -> u64 {
+        if self.end < self.start {
+            return 0;
+        }
+
         // Add 1 because the range is inclusive.
         self.end - self.start + 1
     }
