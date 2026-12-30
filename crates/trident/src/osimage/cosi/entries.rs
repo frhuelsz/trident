@@ -77,6 +77,9 @@ impl FromIterator<(PathBuf, CosiEntry)> for CosiEntries {
 }
 
 #[cfg(test)]
+mod reference_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

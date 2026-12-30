@@ -31,6 +31,9 @@ mod error;
 mod metadata;
 mod validation;
 
+#[cfg(test)]
+mod reference_tests;
+
 use entries::{CosiEntries, CosiEntry};
 use metadata::{
     CosiMetadata, CosiMetadataVersion, GptRegionType, ImageFile, KnownMetadataVersion,
