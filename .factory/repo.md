@@ -71,6 +71,12 @@ reports four ignored live-network tests; a pass does not mean they ran. When pro
 a copy of the workspace, also give the copy its own `CARGO_TARGET_DIR`: a shared target kept
 mutated artifacts after the copy was removed.
 
+Older job bases may lack Tailor, the client crate or catalog paths present on the default branch.
+Check the job checkout's `Makefile` and workspace before running those commands; when
+`validate.sh tailor` reports not applicable, that is not a test pass. Compare unmatched catalog
+paths with the default branch before treating them as removed; retain required coverage and
+record checkout-specific gaps rather than assuming image tooling is absent.
+
 ## Rules
 
 - Follow the "Pull request descriptions" section of `.github/copilot-instructions.md` for the
