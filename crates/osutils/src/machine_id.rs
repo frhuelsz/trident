@@ -2,11 +2,26 @@ use std::{fs, path::Path};
 
 use anyhow::{ensure, Context, Error};
 use sha2::{Digest, Sha384};
+use sysdefs::osuuid::OsUuid;
 use uuid::Uuid;
 
 const MACHINE_ID_FILE: &str = "/etc/machine-id";
 const BOOT_ID_FILE: &str = "/proc/sys/kernel/random/boot_id";
+const PRODUCT_UUID_FILE: &str = "/sys/class/dmi/id/product_uuid";
 const PROC_STAT_FILE: &str = "/proc/stat";
+
+/// Reads the system's DMI product UUID for callers that need a host hardware identifier.
+pub fn read_product_uuid() -> Result<OsUuid, Error> {
+    read_product_uuid_inner(PRODUCT_UUID_FILE)
+}
+
+/// Reads a product UUID from a supplied path so file behavior can be tested without host DMI.
+fn read_product_uuid_inner(path: impl AsRef<Path>) -> Result<OsUuid, Error> {
+    let path = path.as_ref();
+    let contents = fs::read_to_string(path)
+        .with_context(|| format!("Failed to read product UUID from '{}'", path.display()))?;
+    Ok(OsUuid::from(contents.trim()))
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct MachineId(u128);
