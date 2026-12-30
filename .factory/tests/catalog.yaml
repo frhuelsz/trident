@@ -36,6 +36,12 @@
 #   `bin/storm-trident list scenarios -t e2e`. Configurations live in
 #   tools/storm/e2e/configurations/trident_configurations/ and their test
 #   rings in tools/storm/e2e/configurations/configurations.yaml.
+# - Storm e2e commands keep logs with `-o artifacts/storm-output/<scenario>`
+#   (serial log, guest logs, failure screenshot). Read them before classifying a
+#   failure. libvirt keeps VM disks under /var/lib/libvirt; check `df -h` there,
+#   because a nearly full disk breaks the guest in ways that look like code
+#   failures. A failure in a step the change does not touch is checked on the
+#   base revision before it is called `code`.
 
 schema_version: 1
 

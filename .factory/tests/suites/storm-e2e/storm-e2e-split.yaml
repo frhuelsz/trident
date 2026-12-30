@@ -13,7 +13,7 @@ description: >-
 run: |
   images=$(.factory/tests/prepare-storm-e2e.sh host --regular-images)
   bin/tailor --manifest tests/images/tailor/tailor.yaml build --force trident-installer -s arch=amd64,distro=azl3,runtime=host,scenario=split --output-dir artifacts
-  bin/storm-trident run split_vm-host -- --iso artifacts/trident-installer_amd64_split_host_azl3_iso.iso --test-image-dir "$images"
+  bin/storm-trident run split_vm-host -o artifacts/storm-output/split_vm-host -- --iso artifacts/trident-installer_amd64_split_host_azl3_iso.iso --test-image-dir "$images"
 pipeline: ".pipelines/templates/stages/testing_e2e/test_execution_template.yml: Testing"
 requires: [rust, protoc, go, docker, root, kvm, libvirt, vm-image, network]
 minutes: 50

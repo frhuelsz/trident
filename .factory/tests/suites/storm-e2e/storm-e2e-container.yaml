@@ -14,7 +14,7 @@ description: >-
   selectors).
 run: |
   images=$(.factory/tests/prepare-storm-e2e.sh container --regular-images)
-  bin/storm-trident run base_vm-container -- --iso artifacts/trident-installer_amd64_base_container_azl3_iso.iso --test-image-dir "$images"
+  bin/storm-trident run base_vm-container -o artifacts/storm-output/base_vm-container -- --iso artifacts/trident-installer_amd64_base_container_azl3_iso.iso --test-image-dir "$images"
 pipeline: ".pipelines/templates/stages/testing_e2e/test_execution_template.yml: Testing"
 requires: [rust, protoc, go, docker, root, kvm, libvirt, vm-image, network]
 minutes: 50
