@@ -54,6 +54,62 @@ impl TabFile {
             .with_context(|| format!("Failed to write new {}", tab_file_path.as_ref().display()))
     }
 
+    /// Merge this tab file with existing fstab contents.
+    ///
+    /// Existing comments, blank lines, malformed lines, and entries that do not
+    /// conflict with a path mount point in this tab file are preserved. Matching
+    /// entries are commented out before the rendered entries are appended.
+    pub fn merge_with_existing(&self, existing: &str) -> String {
+        let mut merged = String::new();
+
+        for line in existing.lines() {
+            let trimmed = line.trim();
+            let conflicts = if trimmed.is_empty() || trimmed.starts_with('#') {
+                false
+            } else if let Some(mount_point) = line.split_whitespace().nth(1) {
+                self.entries.iter().any(|entry| {
+                    matches!(
+                        &entry.mount_point,
+                        TabMountPoint::Path(path) if path == Path::new(mount_point)
+                    )
+                })
+            } else {
+                log::warn!("Preserving malformed fstab line without a mount point: {line:?}");
+                false
+            };
+
+            if conflicts {
+                merged.push_str("# ");
+                merged.push_str(line);
+                merged.push_str(" # Entry replaced by Trident");
+            } else {
+                merged.push_str(line);
+            }
+            merged.push('\n');
+        }
+
+        if !merged.is_empty() {
+            merged.push('\n');
+        }
+        merged.push_str("# Entries below were created by Trident:\n");
+        merged.push_str(&self.render());
+        merged
+    }
+
+    /// Merge this tab file into the existing fstab at `tab_file_path`.
+    ///
+    /// Returns an error with context `Failed to read existing fstab file` if the
+    /// file cannot be read as UTF-8, or `Failed to write merged <path>` if writing
+    /// the merged contents fails.
+    pub fn merge_and_write(&self, tab_file_path: impl AsRef<Path>) -> Result<(), Error> {
+        let tab_file_path = tab_file_path.as_ref();
+        let existing =
+            std::fs::read_to_string(tab_file_path).context("Failed to read existing fstab file")?;
+        let merged = self.merge_with_existing(&existing);
+        std::fs::write(tab_file_path, merged.as_bytes())
+            .with_context(|| format!("Failed to write merged {}", tab_file_path.display()))
+    }
+
     /// Render this tab file as a string.
     pub fn render(&self) -> String {
         self.entries.iter().map(|entry| entry.render()).collect()
