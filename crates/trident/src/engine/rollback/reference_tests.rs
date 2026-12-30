@@ -1,4 +1,5 @@
 use super::*;
+
 use maplit::btreemap;
 
 use osutils::osrelease::OsRelease;
@@ -208,7 +209,11 @@ fn boot_filesystem_follows_host_distro_and_selected_verity() {
                     acl,
                     root_verity,
                     usr_verity,
-                    (Some(expected_id.to_owned()), expected_verity),
+                    (
+                        Some(expected_id.to_owned()),
+                        expected_verity,
+                        if acl { "/usr" } else { "/" },
+                    ),
                 ));
             }
         }
@@ -218,7 +223,7 @@ fn boot_filesystem_follows_host_distro_and_selected_verity() {
     missing_usr.spec.storage.filesystems.pop();
     missing_usr.storage_graph = missing_usr.spec.storage.build_graph().unwrap();
     actual.push((true, false, false, boot_filesystem(&missing_usr)));
-    expected.push((true, false, false, (None, false)));
+    expected.push((true, false, false, (None, false, "/usr")));
     assert_eq!(actual, expected);
 }
 
