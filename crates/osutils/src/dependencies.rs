@@ -1,10 +1,11 @@
 use std::{
     borrow::Cow,
     ffi::{OsStr, OsString},
-    io,
+    io::{self, Write},
     os::unix::process::ExitStatusExt,
     path::PathBuf,
-    process::{Command as StdCommand, Output},
+    process::{Command as StdCommand, Output, Stdio},
+    thread,
 };
 
 use log::trace;
@@ -156,6 +157,8 @@ pub enum Dependency {
     Echo,
     #[cfg(test)]
     False,
+    #[cfg(test)]
+    Cat,
 }
 
 impl std::fmt::Display for Dependency {
@@ -207,6 +210,7 @@ impl Dependency {
             dependency: *self,
             args: vec![],
             envs: vec![],
+            stdin: None,
         }
     }
 }
@@ -215,9 +219,23 @@ pub struct Command {
     dependency: Dependency,
     args: Vec<OsString>,
     envs: Vec<(OsString, OsString)>,
+    /// Input to pipe to the child; an empty payload still closes stdin with EOF.
+    stdin: Option<Vec<u8>>,
 }
 
 impl Command {
+    /// Replace the child's stdin payload, which is not included in command tracing.
+    pub fn stdin(&mut self, data: impl Into<Vec<u8>>) -> &mut Self {
+        self.stdin = Some(data.into());
+        self
+    }
+
+    /// Set or replace the child's stdin payload using the owned-builder form.
+    pub fn with_stdin(mut self, data: impl Into<Vec<u8>>) -> Self {
+        self.stdin(data);
+        self
+    }
+
     pub fn arg<S: AsRef<OsStr>>(&mut self, arg: S) -> &mut Self {
         self.args.push(arg.as_ref().to_os_string());
         self
@@ -275,7 +293,7 @@ impl Command {
     }
 
     fn render_command(&self) -> String {
-        if self.args.is_empty() {
+        let mut rendered = if self.args.is_empty() {
             self.dependency.to_string()
         } else {
             format!(
@@ -292,7 +310,11 @@ impl Command {
                     .collect::<Vec<_>>()
                     .join(" "),
             )
+        };
+        if self.stdin.is_some() {
+            rendered.push_str(" (with stdin)");
         }
+        rendered
     }
 
     pub fn output(&self) -> Result<CommandOutput, Box<DependencyError>> {
@@ -301,12 +323,35 @@ impl Command {
         cmd.envs(self.envs.clone());
         let rendered_command = self.render_command();
         trace!("Executing '{rendered_command}'");
-        let output = cmd
-            .output()
-            .map_err(|inner| DependencyError::CouldNotExecute {
-                dependency: self.dependency,
-                inner,
-            })?;
+        let result = if let Some(data) = &self.stdin {
+            cmd.stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            cmd.spawn().and_then(|mut child| {
+                let mut stdin = child.stdin.take().expect("stdin was configured as piped");
+                thread::scope(|scope| {
+                    // Drain child output while writing: either pipe can fill before the other.
+                    let writer = scope.spawn(move || stdin.write_all(data));
+                    let output = child.wait_with_output();
+                    let write_result = writer
+                        .join()
+                        .map_err(|_| io::Error::other("stdin writer thread panicked"))?;
+                    let output = output?;
+                    if let Err(err) = write_result {
+                        if err.kind() != io::ErrorKind::BrokenPipe {
+                            return Err(err);
+                        }
+                    }
+                    Ok(output)
+                })
+            })
+        } else {
+            cmd.output()
+        };
+        let output = result.map_err(|inner| DependencyError::CouldNotExecute {
+            dependency: self.dependency,
+            inner,
+        })?;
         let output = CommandOutput {
             rendered_command: rendered_command.clone(),
             dependency: self.dependency,
@@ -459,6 +504,19 @@ mod tests {
         let args_output = args.unwrap().output();
         assert_eq!(arg_output, args_output);
         assert_eq!(arg_output, "Hello, world\n");
+    }
+
+    /// Binary stdin is retained across executions without altering the payload.
+    #[test]
+    fn test_stdin_raw_bytes_and_reuse() {
+        let payload = vec![0, 0xff, b'\n'];
+        let command = Dependency::Cat.cmd().with_stdin(payload.clone());
+        assert_eq!(command.raw_output_and_check().unwrap().stdout, payload);
+        assert_eq!(command.raw_output_and_check().unwrap().stdout, payload);
+
+        let empty = Dependency::Cat.cmd().with_stdin(Vec::new());
+        assert_eq!(empty.render_command(), "cat (with stdin)");
+        assert!(empty.raw_output_and_check().unwrap().stdout.is_empty());
     }
 
     #[test]
