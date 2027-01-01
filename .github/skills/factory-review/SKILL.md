@@ -34,12 +34,22 @@ Do these on every code review, from the diff itself, not from the coder's summar
   unless the item is a documented public interface or has a consumer outside the repository.
   This includes keeping an item public "for compatibility" when nothing outside the repository
   uses it.
-- **Documentation.** List every new module, type, function, method and constant. A missing doc
-  comment, or one that only restates the name, is major. Logic a reader would not expect (an
+- **Documentation.** Run the doc check from `.factory/repo.md` (`factory-check docs`); any
+  finding is major. It only proves a doc exists, so also read them: list every new module, type,
+  function, method and constant, test code included. A doc that only restates the name is
+  missing. A `pub` item without a contract (what the caller must guarantee, what it returns when,
+  when it errors or panics) is major, and so is a long or non-obvious function whose doc does not
+  say how or why. Logic a reader would not expect (an
   ordering requirement, a race being avoided, a security check) without an explaining comment is
   major. These apply even if the repository's review etiquette tells human reviewers not to ask
   for documentation: that etiquette is about comment noise on pull requests, not about what the
   factory delivers.
+
+- **Tests.** A coder's test that repeats a reference test's scenario, even with different setup,
+  is major: name the reference test it duplicates. So is a new test module when the file already
+  has one the coder may edit (reference test files do not count). A test-only branch or hook in product code (`cfg(test)`, `cfg!(test)`, a test
+  callback) is major unless the design calls for it or its doc says why no test through the
+  public path can reach the behaviour.
 
 Follow the repository's own review guidance on what not to comment on. Do not ask for changes
 that are matters of taste.

@@ -39,6 +39,11 @@ and the reason in `status.md`.
   behaviour over broad snapshots.
 - Write only test files, the minimum test fixtures they need and the registration lines
   above. Never change product code otherwise.
+- **Document every test and helper.** Each test function gets a doc comment naming the
+  acceptance criterion it covers and the behaviour it pins, in a sentence a reader can check
+  against the spec. Each helper and fixture says what it sets up and any assumption a test relies
+  on (an account that must not exist, a mode the file must have). Run the doc check from
+  `.factory/repo.md` (`factory-check docs --worktree`) and fix every finding before reporting.
 
 ## Proving they fail on the base
 

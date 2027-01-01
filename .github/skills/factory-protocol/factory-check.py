@@ -15,6 +15,13 @@ Subcommands (rules version 1):
   reference --reference COMMIT --paths P [P ...] [--worktree]
       Fail if any reference test differs from COMMIT: in HEAD's tree, or with --worktree in the
       working tree. Trees are compared, not ancestry, so a rebase alone does not fail it.
+  docs --base REF [--lint FILE|-] [--worktree]
+      Fail on missing documentation in lines added since the merge base with REF (HEAD, or with
+      --worktree the working tree including untracked files). Functions declared on an added
+      line need a doc comment (Rust `///`, a Go comment, a Python docstring), test code
+      included. With --lint, doc diagnostics in a linter's compiler-style output (for example
+      clippy's missing_docs_in_private_items and missing_errors_doc) also fail when they fall
+      on an added line; existing undocumented code is not reported.
   ready [--pr N] [--repo OWNER/NAME]
       Fail on conflict markers in tracked files. With --pr, also fail while a required check
       (every non-skipped check when none is required) is pending, failing or cancelled, or while
@@ -696,6 +703,176 @@ def run_reference(args) -> int:
     return 0
 
 
+# ---- Documentation -------------------------------------------------------------------------
+
+# Compiler-style diagnostics (`path:line:col: warning: message`) that report a missing doc
+# comment or a missing contract section.
+LINT_LINE = re.compile(
+    r"^(?P<path>[^\s:][^:]*):(?P<line>\d+):\d+: (?:warning|error): (?P<msg>.*)$"
+)
+DOC_LINT = re.compile(
+    r"missing documentation|missing `# (?:Errors|Panics|Safety)` section"
+)
+
+RUST_FN = re.compile(
+    r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:default\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?"
+    r"(?:extern\s+\"[^\"]*\"\s+)?fn\s+(?P<name>\w+)"
+)
+GO_FUNC = re.compile(r"^func\s+(?:\([^)]*\)\s*)?(?P<name>\w+)")
+PY_DEF = re.compile(r"^\s*(?:async\s+)?def\s+(?P<name>\w+)")
+
+
+def added_lines(root: Path, base: str, worktree: bool) -> dict[str, set[int]]:
+    """Line numbers each file adds relative to the merge base with `base`.
+
+    With `worktree`, the working tree (including untracked, unignored files) is compared;
+    otherwise HEAD is. Comparing against the merge base keeps changes that landed on the base
+    branch after the job started out of the result.
+    """
+
+    def git(*a: str) -> str:
+        return subprocess.run(
+            ["git", *a], cwd=root, check=True, capture_output=True, text=True
+        ).stdout
+
+    merge_base = git("merge-base", base, "HEAD").strip()
+    diff = git(
+        "diff",
+        "-U0",
+        "--no-color",
+        "--no-renames",
+        merge_base,
+        *([] if worktree else ["HEAD"]),
+    )
+    added: dict[str, set[int]] = {}
+    current = None
+    for l in diff.splitlines():
+        if l.startswith("+++ "):
+            current = l[6:] if l.startswith("+++ b/") else None
+        elif l.startswith("@@") and current:
+            m = re.search(r"\+(\d+)(?:,(\d+))?", l)
+            start, count = int(m.group(1)), int(m.group(2) or "1")
+            added.setdefault(current, set()).update(range(start, start + count))
+    if worktree:
+        for p in git("ls-files", "--others", "--exclude-standard").splitlines():
+            f = root / p
+            if f.is_file():
+                n = len(f.read_text(encoding="utf-8", errors="replace").splitlines())
+                added[p] = set(range(1, n + 1))
+    return added
+
+
+def _rust_has_doc(lines: list[str], i: int) -> bool:
+    """Whether the Rust item starting at 0-based line `i` has a doc comment above it.
+
+    Attributes (including multi-line ones) between the doc comment and the item are skipped.
+    """
+    j = i - 1
+    while j >= 0:
+        s = lines[j].strip()
+        if s.startswith("#[") or s.startswith("#!["):
+            j -= 1
+        elif s.endswith("]") or s.endswith(")]") or s.endswith(","):
+            # Continuation of a multi-line attribute: walk back to its opening line.
+            k = j
+            while k >= 0 and not lines[k].strip().startswith("#["):
+                k -= 1
+            if k < 0:
+                return False
+            j = k - 1
+        else:
+            return s.startswith("///") or s.startswith("//!") or s.endswith("*/")
+    return False
+
+
+def _go_has_doc(lines: list[str], i: int) -> bool:
+    """Whether the Go declaration at 0-based line `i` has a comment directly above it."""
+    return i > 0 and lines[i - 1].strip().startswith("//")
+
+
+def _py_has_doc(lines: list[str], i: int) -> bool:
+    """Whether the Python function at 0-based line `i` starts its body with a docstring."""
+    j = i
+    # Find the end of the (possibly multi-line) signature.
+    while j < len(lines) and not lines[j].split("#")[0].rstrip().endswith(":"):
+        j += 1
+    j += 1
+    while j < len(lines) and not lines[j].strip():
+        j += 1
+    return j < len(lines) and lines[j].strip().startswith(
+        ('"""', "'''", 'r"""', "r'''")
+    )
+
+
+def undocumented_functions(
+    root: Path, added: dict[str, set[int]]
+) -> list[tuple[str, int, str]]:
+    """(path, line, name) for each function declared on an added line without a doc comment.
+
+    Covers Rust (`///` above, attributes skipped), Go (a comment directly above) and Python (a
+    docstring). Test functions and helpers are included: compiler doc lints skip test code.
+    """
+    kinds = {
+        ".rs": (RUST_FN, _rust_has_doc),
+        ".go": (GO_FUNC, _go_has_doc),
+        ".py": (PY_DEF, _py_has_doc),
+    }
+    out = []
+    for path, nums in sorted(added.items()):
+        kind = kinds.get(Path(path).suffix)
+        f = root / path
+        if not kind or not f.is_file() or path.endswith(("_pb2.py", ".pb.go")):
+            continue
+        pattern, has_doc = kind
+        lines = f.read_text(encoding="utf-8", errors="replace").splitlines()
+        for n in sorted(nums):
+            if n > len(lines):
+                continue
+            m = pattern.match(lines[n - 1])
+            if m and not has_doc(lines, n - 1):
+                out.append((path, n, m.group("name")))
+    return out
+
+
+def lint_findings(text: str, added: dict[str, set[int]]) -> list[tuple[str, int, str]]:
+    """Doc-related diagnostics from a linter's output that fall on added lines."""
+    out = set()
+    for l in text.splitlines():
+        m = LINT_LINE.match(l.strip())
+        if not m or not DOC_LINT.search(m.group("msg")):
+            continue
+        p = m.group("path").removeprefix("./")
+        if int(m.group("line")) in added.get(p, set()):
+            out.add((p, int(m.group("line")), m.group("msg")))
+    return sorted(out)
+
+
+def run_docs(args) -> int:
+    root = Path(".")
+    added = added_lines(root, args.base, args.worktree)
+    lint = []
+    if args.lint:
+        text = (
+            sys.stdin.read()
+            if args.lint == "-"
+            else Path(args.lint).read_text(encoding="utf-8")
+        )
+        lint = lint_findings(text, added)
+    fns = undocumented_functions(root, added)
+    # A function the linter already reported is listed once.
+    reported = {(p, n) for p, n, _ in lint}
+    for p, n, msg in lint:
+        print(f"error: {p}:{n}: {msg}")
+    for p, n, name in fns:
+        if (p, n) not in reported:
+            print(f"error: {p}:{n}: function `{name}` has no doc comment")
+    count = len(lint) + len([f for f in fns if (f[0], f[1]) not in reported])
+    if count:
+        return 1
+    print(f"ok: no missing documentation on lines added since {args.base}")
+    return 0
+
+
 # ---- Ready ---------------------------------------------------------------------------------
 
 
@@ -1118,6 +1295,64 @@ outcome:
                     changed_reference_paths(Path(d), ref, ["t.rs"], False), ["t.rs"]
                 )
 
+        def test_docs_flags_only_added_undocumented_items(self):
+            with tempfile.TemporaryDirectory() as d:
+                git(d, "init", "-q", "-b", "main")
+                Path(d, "a.rs").write_text("fn old() {}\n")
+                git(d, "add", ".")
+                git(d, "commit", "-q", "-m", "base")
+                Path(d, "a.rs").write_text(
+                    "fn old() {}\n"
+                    "/// Documented.\n#[inline]\n#[cfg_attr(\n    test,\n    allow(dead_code)\n)]\n"
+                    "pub(crate) fn good() {}\n"
+                    "pub async fn bad() {}\n"
+                    "#[cfg(test)]\nmod tests {\n    #[test]\n    fn test_bad() {}\n}\n"
+                )
+                Path(d, "b.py").write_text(
+                    'def good(\n    x,\n):\n    """Doc."""\n\n\ndef bad():\n    pass\n'
+                )
+                Path(d, "c.go").write_text(
+                    "package c\n\n// Good does it.\nfunc Good() {}\n\nfunc (r *T) bad() {}\n"
+                )
+                added = added_lines(Path(d), "main", True)
+                self.assertEqual(
+                    undocumented_functions(Path(d), added),
+                    [
+                        ("a.rs", 9, "bad"),
+                        ("a.rs", 13, "test_bad"),
+                        ("b.py", 7, "bad"),
+                        ("c.go", 6, "bad"),
+                    ],
+                )
+                git(d, "add", ".")
+                git(d, "commit", "-q", "-m", "change")
+                self.assertEqual(added_lines(Path(d), "main", False), {})
+                self.assertEqual(
+                    added_lines(Path(d), "HEAD~1", False)["a.rs"], set(range(2, 15))
+                )
+
+        def test_docs_lint_filtered_to_added_lines(self):
+            added = {"src/a.rs": {5, 6}}
+            out = (
+                "src/a.rs:5:4: warning: missing documentation for a function\n"
+                "src/a.rs:1:4: warning: missing documentation for a constant\n"
+                "./src/a.rs:6:1: warning: docs for function returning `Result` missing "
+                "`# Errors` section\n"
+                "src/a.rs:6:1: warning: this could be simplified\n"
+                "/abs/gen.rs:5:1: warning: missing documentation for a struct\n"
+            )
+            self.assertEqual(
+                lint_findings(out, added),
+                [
+                    ("src/a.rs", 5, "missing documentation for a function"),
+                    (
+                        "src/a.rs",
+                        6,
+                        "docs for function returning `Result` missing `# Errors` section",
+                    ),
+                ],
+            )
+
         def test_conflict_markers(self):
             with tempfile.TemporaryDirectory() as d:
                 git(d, "init", "-q")
@@ -1263,6 +1498,10 @@ def main(argv: list[str]) -> int:
         help="a recorded test declaration line that must stay in FILE (repeatable)",
     )
     r.add_argument("--worktree", action="store_true")
+    dc = sub.add_parser("docs")
+    dc.add_argument("--base", required=True)
+    dc.add_argument("--lint", help="linter output file, or - for standard input")
+    dc.add_argument("--worktree", action="store_true")
     rd = sub.add_parser("ready")
     rd.add_argument("--pr")
     rd.add_argument("--repo")
@@ -1274,9 +1513,12 @@ def main(argv: list[str]) -> int:
         print(f"error: --rules must be one of {list(RULE_VERSIONS)}", file=sys.stderr)
         return 2
     try:
-        return {"outcome": run_outcome, "reference": run_reference, "ready": run_ready}[
-            args.cmd
-        ](args)
+        return {
+            "outcome": run_outcome,
+            "reference": run_reference,
+            "docs": run_docs,
+            "ready": run_ready,
+        }[args.cmd](args)
     except (OSError, RuntimeError, subprocess.CalledProcessError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2

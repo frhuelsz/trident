@@ -67,7 +67,8 @@ Follow the stages in `factory-protocol`:
    `request_changes`, send the findings to the architect. Respect the round limit; at the limit,
    decide and record the decision. Update the checkpoint with the approved spec and design.
 5. **Reference tests.** Ask the test author for the reference tests. Validate its outcome
-   (`paths`, `registrations`, `base_failures`), then ask quality to review them once. A
+   (`paths`, `registrations`, `base_failures`) and run the doc check on the tests (a failure goes
+   back to the test author without using a round), then ask quality to review them once. A
    `change: none` outcome (documentation only, or a behaviour-preserving refactor) is reviewed the
    same way; once approved there is no reference commit or reference check, and acceptance uses
    the evidence it names. On `request_changes`, send
@@ -77,7 +78,9 @@ Follow the stages in `factory-protocol`:
    replacement reference commit keeps the recorded registrations unless the test author changes
    them.
 6. **Task loop.** For each task in dependency order: invoke the coder with the task id, territory
-   and done-when; then invoke quality to review that task (round 1). Run `factory-check
+   and done-when; then invoke quality to review that task (round 1). Run the doc check from
+   `.factory/repo.md` (`factory-check docs`) before each review; a failure goes back to the coder
+   without using a review round. Run `factory-check
    reference --worktree` before each review and just before each task commit, and run it against
    `HEAD` after the commit, before pushing; any difference in a reference test goes back to the
    coder. Loop coder and quality on
@@ -101,7 +104,7 @@ Follow the stages in `factory-protocol`:
    catalog that this environment cannot run, with everything else ready): deliver as a draft,
    put the gap first in the description, mention the requester in a pull request comment asking
    them to run those suites or decide, and list the suites in `environment_gaps` in your outcome.
-9. **Deliver.** Run `factory-check ready`. Confirm no job working file is in the branch, push,
+9. **Deliver.** Run the doc check and `factory-check ready`. Confirm no job working file is in the branch, push,
    and open or update the pull request as a draft. Write the description from the spec, design summary and acceptance evidence,
    following the repository's pull request rules and the protocol's validation format: final
    state first, one row per check against the baseline, even for a documentation-only change.

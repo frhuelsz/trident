@@ -16,6 +16,10 @@ Maintained by `factory-analyst`.
   (concise code) and the "Code reuse" checklist (`osutils` first). Every new item gets a doc
   comment, as the `factory-review` code-quality checks require; the guide's "do not request
   documentation" line governs pull-request review comments, not what the factory writes.
+- Documentation is enforced by the doc check below (`factory-check docs`): every function,
+  method, type, field, constant and module on an added line, test code included, needs a doc
+  comment, and a `pub` function returning `Result` or able to panic needs `# Errors` or
+  `# Panics`.
 
 ## Session limit
 
@@ -32,6 +36,7 @@ final_verification_until: 0.85  # re-verifying committed, reviewed work may stil
 | Targeted Rust tests (task loop) | `cargo test -p <crate> <module or test name>` |
 | Rust lint (task loop) | `cargo clippy --locked -p <crate> -- -D warnings && cargo clippy --locked -p <crate> --all-features --tests -- -D warnings`. Run both: some lints, such as `items_after_test_module`, fire only with `--tests`. |
 | Rust lint (whole workspace) | `make check` |
+| Doc check (task loop) | `cargo clippy --locked -q -p <crate> --lib --message-format short -- -W clippy::missing_docs_in_private_items -W clippy::missing_errors_doc -W clippy::missing_panics_doc 2>&1 \| python3 .github/skills/factory-protocol/factory-check.py --rules 1 docs --base <base revision> --lint - --worktree`, once per crate the change touches (for a change with no Rust, drop the clippy part and `--lint -`). Keep `--lib`: the lint does not fire in test builds, and `factory-check docs` covers test functions itself. Do not add `-A clippy::all` or `-A warnings`, which silence it. Run it after the Rust lint passes: a build error leaves nothing for it to check. |
 | Full source validation (integration test) | `scripts/cloud-agent/validate.sh all` |
 | Validation groups | `scripts/cloud-agent/validate.sh format`, `rust`, `go` or `tailor` |
 | Targeted Tailor tests (task loop) | `cd tools/tailor && cargo +1.98.1 test --locked -p <crate> [--test <target>] [<name>]` |

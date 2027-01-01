@@ -31,7 +31,11 @@ everything it depends on), and any earlier review of your task
   stop and report `blocked` with the evidence; the supervisor decides whether the test author
   revises it.
 - Write or update the tests the design's test strategy assigns to your task. Tests must fail if
-  the behaviour breaks. Assert externally visible values the request specifies (file names,
+  the behaviour breaks. Add a test of your own only for behaviour the reference tests cannot
+  reach, such as a race, an injected failure or an internal seam. Put it in the module's existing
+  test module (not a reference test file); create one only when there is none, and never more
+  than one. Its doc comment names the gap it closes.
+  Never repeat a scenario a reference test already covers, even with different setup. Assert externally visible values the request specifies (file names,
   paths, keys, messages) as literals, not through the production constants, so a wrong constant
   fails the test.
 - Update documentation in your territory when behaviour visible to users changes.
@@ -55,17 +59,22 @@ These are mandatory, and review blocks on them.
   module needs it now; check with a search, not by assumption. When you move or touch an item
   that is wider than its callers need, narrow it, unless it is a documented public interface or
   has a consumer outside the repository.
-- **Document what you add.** Every new module, type, function, method, constant and non-trivial
-  field gets a doc comment (in Rust, `//!` for modules and `///` for items) that says what it is
-  for and states any invariant, precondition or security property the caller relies on. Add a
+- **Document what you add.** Every new module, type, function, method, constant and field, in
+  product and test code, gets a doc comment (in Rust, `//!` for modules and `///` for items) that
+  says what it is for. So does any existing function whose signature you change. A long or
+  non-obvious function also says how it works or why it is done this way. Every `pub` item states
+  its contract: what the caller must guarantee, what it returns in each case, and `# Errors`,
+  `# Panics` or `# Safety` sections where they apply. State any invariant, precondition or
+  security property the caller relies on. Add a
   short comment wherever the code does something a reader would not expect: an ordering
   requirement, a race being avoided, why a simpler approach is wrong. Explain why, not what; do
   not restate the name. Keep existing comments accurate when you change the code they describe.
 
 ## Verifying
 
-- Run only the tests and checks relevant to your change (see `.factory/repo.md`), plus the formatter
-  and linter for the files you touched. Do not run the full validation suite; the tester does that.
+- Run only the tests and checks relevant to your change (see `.factory/repo.md`), plus the formatter,
+  the linter and the doc check (`factory-check docs`) for the files you touched; fix every doc
+  finding before reporting `done`. Do not run the full validation suite; the tester does that.
 - If a check fails for a reason unrelated to your change, show that (run it on the unchanged
   code) and report it; do not work around it.
 - Never weaken, skip or delete a test or check to make it pass.

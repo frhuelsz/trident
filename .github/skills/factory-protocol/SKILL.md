@@ -349,6 +349,7 @@ The change is ready only when all of these hold:
 - every reference test passes, and no reference test differs from the reference commit (for an
   approved `change: none`, the evidence it names passes instead);
 - no tracked file contains a merge conflict marker (`factory-check ready`);
+- no line the job added lacks documentation (`factory-check docs`);
 - every check that passed in the baseline passes on the change;
 - any check that failed in the baseline fails the same way on the change, not in a new way;
 - with a test catalog, every `must` suite selected for the change ran, and passed or failed
@@ -631,6 +632,7 @@ re-validated the same way. Run it from the repository root (`<skill>` is this sk
 ```sh
 python3 <skill>/factory-check.py --rules 1 outcome <output file> [--spec .factory-work/<job>/spec.md] --repo .
 python3 <skill>/factory-check.py --rules 1 reference --reference <commit> --paths <files> [--registration <file> <line> ...] [--worktree]
+python3 <skill>/factory-check.py --rules 1 docs --base <base revision> [--lint <file>|-] [--worktree]
 python3 <skill>/factory-check.py --rules 1 ready [--pr <number>]
 ```
 
@@ -646,6 +648,13 @@ python3 <skill>/factory-check.py --rules 1 ready [--pr <number>]
   recorded lines, not a diff, are the record: `status.md` keeps them, and a replacement reference
   commit carries them forward unless the test author changes them. Where commits take the whole
   working tree, `git status` must show only the task's paths before committing.
+- **Before the reference review, before each task review and before delivery**, the supervisor
+  runs the repository's doc check (`docs --worktree`, fed the linter output named in
+  `.factory/repo.md` when it has one). It reports only items on lines the job added: a function,
+  method, type, field, constant or module without a doc comment, test code included, and a
+  missing contract section the linter reports. A failure goes back to the author of those lines
+  (test author or coder) before the review runs; it does not count as a review round. The
+  coder and the test author run it themselves before reporting `done`.
 - **Before marking anything ready**, the supervisor runs `ready`, and `ready --pr` once the pull
   request exists (see "Ready for review").
 
