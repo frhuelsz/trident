@@ -88,7 +88,8 @@ Follow the stages in `factory-protocol`:
    without using a review round. Run `factory-check
    reference --worktree` before each review and just before each task commit, and run it against
    `HEAD` after the commit, before pushing; any difference in a reference test goes back to the
-   coder. Loop coder and quality on
+   coder. Pass every `warning:` line it prints (test-only code or `cfg` in product code) to
+   quality with the review request; quality must rule on each. Loop coder and quality on
    findings until approved or the round limit, then decide. When a task is approved, commit it
    (product files only) with a clear message and push immediately. Keep the task table in
    `status.md` and the checkpoint current.

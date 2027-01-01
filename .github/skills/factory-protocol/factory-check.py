@@ -1154,11 +1154,18 @@ def module_decl_context(get, f: str) -> list[RustToken]:
             i = 0
             while i < len(toks) and found is None:
                 start, where = i, None
-                while (
-                    i + 1 < len(toks)
-                    and toks[i].text == "#"
-                    and toks[i + 1].text == "["
+                # Attributes and doc comments may come in any order before the `mod`.
+                while i < len(toks) and (
+                    toks[i].kind == "doc"
+                    or (
+                        i + 1 < len(toks)
+                        and toks[i].text == "#"
+                        and toks[i + 1].text == "["
+                    )
                 ):
+                    if toks[i].kind == "doc":
+                        i += 1
+                        continue
                     close = _matching(toks, i + 1)
                     if [t.text for t in toks[i + 2 : i + 4]] == ["path", "="]:
                         where = toks[i + 4].text.strip('"')
@@ -1722,33 +1729,32 @@ def product_test_warnings(
                 out.append(
                     f"{f}:{toks[s].line}: new test-only item `{path}` in product code"
                 )
+        # Any new cfg in product code that mentions `test` (test-only or not) can make product
+        # code behave differently under test; test-only items were reported above.
         for x, t in enumerate(toks):
+            if t.text != "cfg" or t.line not in nums or t.line in test_lines:
+                continue
             if (
-                t.text == "cfg"
-                and t.line in nums
-                and t.line not in test_lines
-                and x + 2 < len(toks)
+                x + 2 < len(toks)
                 and toks[x + 1].text == "!"
                 and toks[x + 2].text == "("
-                and _mentions_test(toks[x + 2 : _matching(toks, x + 2) + 1])
             ):
-                out.append(
-                    f"{f}:{t.line}: new `cfg!(...test...)` branch in product code"
-                )
+                group = toks[x + 2 : _matching(toks, x + 2) + 1]
+                if any(g.text == "test" for g in group):
+                    out.append(
+                        f"{f}:{t.line}: new `cfg!(...test...)` branch in product code"
+                    )
             elif (
-                t.text == "cfg"
-                and t.line in nums
-                and t.line not in test_lines
+                x >= 1
+                and toks[x - 1].text == "["
                 and x + 1 < len(toks)
                 and toks[x + 1].text == "("
-                and x >= 2
-                and toks[x - 1].text == "["
             ):
                 group = toks[x + 1 : _matching(toks, x + 1) + 1]
-                if not _mentions_test(group) and any(g.text == "test" for g in group):
+                if any(g.text == "test" for g in group) and not _mentions_test(group):
                     out.append(
-                        f"{f}:{t.line}: new `cfg(not(test))` in product code: it hides code "
-                        "from tests"
+                        f"{f}:{t.line}: new `cfg(...test...)` in product code that also builds "
+                        "outside tests or hides code from them"
                     )
     return sorted(set(out))
 
@@ -3087,7 +3093,7 @@ def main(argv: list[str]) -> int:
     rg.add_argument("--paths", nargs="+")
     rg.add_argument(
         "--fail-pattern",
-        default=r"test result: FAILED|^--- FAIL|^FAILED |\b\d+ failed\b",
+        default=r"test result: FAILED|^--- FAIL|^FAILED |\b[1-9]\d* failed\b",
         help="regex that marks a real test failure in the base run's output",
     )
     rg.add_argument(
