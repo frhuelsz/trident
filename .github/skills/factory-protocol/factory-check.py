@@ -891,19 +891,30 @@ ITEM_KEYWORDS = {
 
 
 def _mentions_test(toks: list[RustToken]) -> bool:
-    """Whether a cfg predicate's tokens enable code under `test` (anywhere but inside `not(...)`).
+    """Whether a cfg predicate's tokens enable code only for tests.
 
-    `test`, `any(test, feature = "x")` and `all(test, unix)` count; `not(test)` does not.
+    `test`, `all(test, unix)` and `any(test, feature = "functional-test")` count; `not(test)`
+    does not, and neither does `any(test, feature = "log")`, which also builds the code into a
+    product whenever that feature is on. A feature counts as test-only when its name contains
+    `test`.
     """
     stack: list[str] = []
+    found = False
     for x, t in enumerate(toks):
         if t.text == "(":
             stack.append(toks[x - 1].text if x else "")
         elif t.text == ")" and stack:
             stack.pop()
         elif t.kind == "ident" and t.text == "test" and "not" not in stack:
-            return True
-    return False
+            found = True
+    if not found:
+        return False
+    features = [
+        toks[x + 2].text.strip('"')
+        for x, t in enumerate(toks)
+        if t.text == "feature" and x + 2 < len(toks) and toks[x + 1].text == "="
+    ]
+    return all("test" in f for f in features) or "any" not in {t.text for t in toks}
 
 
 def _is_cfg_test(attr: list[RustToken]) -> bool:
@@ -1107,6 +1118,82 @@ def find_rust_item_ctx(
     return toks[s:e], ctx, ""
 
 
+def module_decl_context(get, f: str) -> list[RustToken]:
+    """The attributes on the `mod` declarations that bring file `f` into its crate.
+
+    Walks up through parent files (`a/b.rs` or `a/b/mod.rs` for `a/b/c.rs`, `lib.rs` or
+    `main.rs` at the top), honouring `#[path]`, and collects each declaration's outer attributes
+    and the parent file's inner attributes. `#[cfg(not(test))] mod foo;` in a parent compiles
+    every test in `foo.rs` out, so it must count as a change to those tests. `get(path)` returns
+    a file's text or None. Stops quietly where no declaration is found (a crate root, a binary
+    or an integration test).
+    """
+    ctx: list[RustToken] = []
+    cur = Path(f)
+    for _ in range(32):
+        if cur.name in ("lib.rs", "main.rs"):
+            break
+        is_mod = cur.name == "mod.rs"
+        name = cur.parent.name if is_mod else cur.stem
+        decl_dir = cur.parent.parent if is_mod else cur.parent
+        candidates = [
+            decl_dir / "mod.rs",
+            decl_dir / "lib.rs",
+            decl_dir / "main.rs",
+            decl_dir.parent / f"{decl_dir.name}.rs",
+        ]
+        found = None
+        for cand in candidates:
+            src = get(cand.as_posix())
+            if src is None:
+                continue
+            try:
+                toks = rust_tokens(src)
+            except RustScanError:
+                continue
+            i = 0
+            while i < len(toks) and found is None:
+                start, where = i, None
+                while (
+                    i + 1 < len(toks)
+                    and toks[i].text == "#"
+                    and toks[i + 1].text == "["
+                ):
+                    close = _matching(toks, i + 1)
+                    if [t.text for t in toks[i + 2 : i + 4]] == ["path", "="]:
+                        where = toks[i + 4].text.strip('"')
+                    i = close + 1
+                j = i
+                if j < len(toks) and toks[j].text == "pub":
+                    j += 1
+                    if j < len(toks) and toks[j].text == "(":
+                        j = _matching(toks, j) + 1
+                if (
+                    j + 2 < len(toks)
+                    and toks[j].text == "mod"
+                    and toks[j + 2].text == ";"
+                ):
+                    target = (
+                        os.path.normpath((cand.parent / where).as_posix())
+                        if where
+                        else None
+                    )
+                    if (where and target == cur.as_posix()) or (
+                        not where and toks[j + 1].text == name
+                    ):
+                        found = (cand, _inner_attrs(toks, 0) + toks[start:i])
+                    i = j + 3
+                elif i == start:
+                    i += 1
+            if found:
+                break
+        if not found:
+            break
+        ctx = found[1] + ctx
+        cur = found[0]
+    return ctx
+
+
 def find_rust_item(src: str, path: str) -> tuple[list[RustToken] | None, str]:
     """The tokens of the single item named `path` in `src`, or None and the reason."""
     item, _, why = find_rust_item_ctx(src, path)
@@ -1236,6 +1323,13 @@ def crate_sources(root: Path, files: list[str], rev: str | None) -> dict[str, st
             if d == d.parent:
                 break
             d = d.parent
+    # Path dependencies (for example a shared crate exposing test utilities behind a feature).
+    for c in list(crates):
+        manifest = _blob(root, rev, (Path(c) / "Cargo.toml").as_posix()) or ""
+        for dep in re.findall(r'path\s*=\s*"([^"]+)"', manifest):
+            dep_dir = os.path.normpath((Path(c) / dep).as_posix())
+            if _blob(root, rev, f"{dep_dir}/Cargo.toml") is not None:
+                crates.add(dep_dir)
     out: dict[str, str] = {}
     for c in sorted(crates):
         spec = [] if c in ("", ".") else ["--", c]
@@ -1262,6 +1356,39 @@ def _module_names(f: str) -> set[str]:
     """Names by which other files refer to the module in file `f`."""
     p = Path(f)
     return {p.parent.name} if p.name in ("mod.rs", "lib.rs", "main.rs") else {p.stem}
+
+
+def _top_level_names(items: list[RustItem]) -> set[str]:
+    """Names a file's top-level items are used by: item names, and the type of each impl."""
+    out = set()
+    for path, *_ in items:
+        first = path.split("::")[0]
+        out.add(first.split()[-1] if first.startswith("impl ") else first)
+    return out
+
+
+def _reachable(f: str, idents: set[str], parsed: dict) -> set[str]:
+    """Files whose items code in `f` can plausibly use.
+
+    A file is reachable when `f` names its module or one of its top-level items (a type is
+    usually how a `Default` impl or a helper method is reached), or when it is a crate root
+    (through `crate::` or the crate's name) or the parent module (through `super::`).
+    """
+    out = {f}
+    for g, (_, items) in parsed.items():
+        p = Path(g)
+        if (
+            _module_names(g) & idents
+            or _top_level_names(items) & idents
+            or (p.name in ("lib.rs", "main.rs") and "crate" in idents)
+            or (
+                p.name == "mod.rs"
+                and "super" in idents
+                and Path(f).parent in (p.parent, p.parent.parent)
+            )
+        ):
+            out.add(g)
+    return out
 
 
 def test_module_files(sources: dict[str, str]) -> set[str]:
@@ -1305,6 +1432,10 @@ def test_module_files(sources: dict[str, str]) -> set[str]:
                 if len(attr) > 4 and [t.text for t in attr[2:4]] == ["path", "="]:
                     where = attr[4].text.strip('"')
                 i = close + 1
+            if i < len(toks) and toks[i].text == "pub":
+                i += 1
+                if i < len(toks) and toks[i].text == "(":
+                    i = _matching(toks, i) + 1
             if (
                 cfg_test
                 and i + 2 < len(toks)
@@ -1347,16 +1478,23 @@ def undeclared_test_dependencies(
         except RustScanError:
             continue
         parsed[f] = (toks, items)
-        for path, _, _, only in items:
-            if only or f in test_files:
+        for path, s_, _, only in items:
+            # A module is a namespace, not something a test calls; its items count instead.
+            if (only or f in test_files) and _item_keyword(toks, s_) != "mod":
                 defined.setdefault(path.rsplit("::", 1)[-1], []).append((f, path))
     for f, path in frozen:
         if f not in parsed:
             continue
         toks, items = parsed[f]
-        # Another file's item can only be used if this file names that file's module.
         idents = {t.text for t in toks if t.kind == "ident"}
-        reachable = {f} | {g for g in parsed if _module_names(g) & idents}
+        reachable = _reachable(f, idents, parsed)
+        # Names this file gives its own modules say nothing about another file's modules.
+        own_mods = {
+            p.split("::")[0]
+            for p, s_, _, _ in items
+            if _item_keyword(toks, s_) == "mod"
+        }
+        foreign = idents - own_mods
         own = [it for it in items if it[0] == path]
         if len(own) != 1:
             continue
@@ -1371,6 +1509,17 @@ def undeclared_test_dependencies(
                     (df, dpath) == (f, path)
                     or (df, dpath) in frozen_set
                     or df in whole_files
+                ):
+                    continue
+                first = dpath.split("::")[0]
+                if first.startswith("impl ") and first.split()[-1] not in idents:
+                    continue
+                # An item inside another file's module is only reachable through that module.
+                if (
+                    df != f
+                    and "::" in dpath
+                    and not first.startswith("impl ")
+                    and first not in foreign
                 ):
                     continue
                 if dpath.endswith("::" + name) or dpath == name:
@@ -1476,11 +1625,14 @@ def check_reference_items(
     errors, notes = [], []
     for f, path in items:
         before, b_ctx, why = find_rust_item_ctx(_blob(root, reference, f) or "", path)
+        b_ctx = module_decl_context(lambda q: _blob(root, reference, q), f) + b_ctx
         if before is None:
             errors.append(f"{f}: cannot verify `{path}` in {reference}: {why}")
             continue
         now_src = _blob(root, None if worktree else "HEAD", f)
         after, a_ctx, why = find_rust_item_ctx(now_src or "", path)
+        now_rev = None if worktree else "HEAD"
+        a_ctx = module_decl_context(lambda q: _blob(root, now_rev, q), f) + a_ctx
         if after is None:
             errors.append(
                 f"{f}: reference item `{path}` was deleted, renamed or moved ({why})"
@@ -1583,6 +1735,21 @@ def product_test_warnings(
                 out.append(
                     f"{f}:{t.line}: new `cfg!(...test...)` branch in product code"
                 )
+            elif (
+                t.text == "cfg"
+                and t.line in nums
+                and t.line not in test_lines
+                and x + 1 < len(toks)
+                and toks[x + 1].text == "("
+                and x >= 2
+                and toks[x - 1].text == "["
+            ):
+                group = toks[x + 1 : _matching(toks, x + 1) + 1]
+                if not _mentions_test(group) and any(g.text == "test" for g in group):
+                    out.append(
+                        f"{f}:{t.line}: new `cfg(not(test))` in product code: it hides code "
+                        "from tests"
+                    )
     return sorted(set(out))
 
 
@@ -1619,6 +1786,39 @@ def amendment_scope_errors(
         capture_output=True,
         text=True,
     ).stdout
+    allowed = {f for f, _ in items} | set(paths)
+    errors = []
+    names = subprocess.run(
+        ["git", "diff", "--name-only", "-z", "--no-renames", f"{commit}^", commit],
+        cwd=root,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.split("\0")
+    for n in names:
+        if n and n not in allowed:
+            errors.append(
+                f"{n}: amendment commit {commit} changes a file outside the frozen items"
+            )
+    summary = subprocess.run(
+        [
+            "git",
+            "-c",
+            "core.quotePath=false",
+            "diff",
+            "--summary",
+            "--no-renames",
+            f"{commit}^",
+            commit,
+        ],
+        cwd=root,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    for l in summary.splitlines():
+        if l.strip().startswith("mode change"):
+            errors.append(f"{l.strip()}: amendment commit {commit} changes a file mode")
     spans: dict[tuple[str, str], list[tuple[int, int]]] = {}
     for f in {f for f, _ in items}:
         for rev in (f"{commit}^", commit):
@@ -1626,7 +1826,7 @@ def amendment_scope_errors(
             spans[(rev, f)] = [
                 r for r in (_item_lines(src, p) for ff, p in items if ff == f) if r
             ]
-    errors, old_f, new_f = [], None, None
+    old_f, new_f = None, None
     for l in diff.splitlines():
         if l.startswith("--- "):
             n = _unquote_git_path(l[4:].rstrip("\t"))
@@ -1709,21 +1909,31 @@ def run_redgreen(args) -> int:
             capture_output=True,
         )
     out = red.stdout + red.stderr
-    compile_only = bool(re.search(r"error\[E\d+\]|could not compile", out))
+    test_failed = re.search(args.fail_pattern, out, re.M)
+    compile_only = not test_failed and re.search(
+        r"error\[E\d+\]|could not compile", out
+    )
     ok = True
     if red.returncode == 0:
         print(
             f"error: the amended tests pass on {args.reference}: they no longer detect the change"
         )
         ok = False
+    elif test_failed:
+        print(f"red: fails on {args.reference} (test failure)")
+    elif compile_only:
+        print(f"red: fails on {args.reference} (compile error)")
+        print(
+            "warning: the base run only fails to compile, which shows nothing about what "
+            "the tests check; the reviewer must judge the amendment without this evidence"
+        )
     else:
-        kind = "compile error" if compile_only else "test failure"
-        print(f"red: fails on {args.reference} ({kind})")
-        if compile_only:
-            print(
-                "warning: the base run only fails to compile, which shows nothing about what "
-                "the tests check; the reviewer must judge the amendment without this evidence"
-            )
+        print(
+            f"error: the run on {args.reference} failed without a test failure or compile "
+            "error (environment, build script or missing files?); it is not evidence"
+        )
+        print("".join(out.splitlines(keepends=True)[-20:]))
+        ok = False
     if green.returncode != 0:
         print("error: the amended tests fail on the candidate")
         print("".join((green.stdout + green.stderr).splitlines(keepends=True)[-20:]))
@@ -2600,14 +2810,21 @@ outcome:
             short-circuited assertions are all caught."""
             items = rust_items(
                 rust_tokens(
-                    '#[cfg(any(test, feature = "x"))]\nfn h() {}\n'
+                    '#[cfg(any(test, feature = "functional-test"))]\nfn h() {}\n'
+                    '#[cfg(any(test, feature = "log"))]\nfn l() {}\n'
                     "#[cfg(not(test))]\nfn p() {}\n"
                     "mod m { static mut CALLS: u32 = 0; }\n"
                 )
             )
             self.assertEqual(
                 [(p, o) for p, _, _, o in items],
-                [("h", True), ("p", False), ("m", False), ("m::CALLS", False)],
+                [
+                    ("h", True),
+                    ("l", False),
+                    ("p", False),
+                    ("m", False),
+                    ("m::CALLS", False),
+                ],
             )
             src = (
                 "#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n"
@@ -2671,6 +2888,33 @@ outcome:
                 self.assertEqual(
                     sorted(added_lines(Path(d), "HEAD~1", False)),
                     ["src/café.rs", "src/sp ace.rs"],
+                )
+
+        def test_parent_declaration_and_amendment_scope(self):
+            """A cfg on the parent's `mod` declaration changes the frozen context, and an
+            amendment commit may not touch other files or file modes."""
+            with tempfile.TemporaryDirectory() as d:
+                git(d, "init", "-q")
+                Path(d, "src").mkdir()
+                Path(d, "src/lib.rs").write_text("/// Foo.\npub mod foo;\n")
+                Path(d, "src/foo.rs").write_text(
+                    "#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() { assert!(true); }\n}\n"
+                )
+                git(d, "add", ".")
+                git(d, "commit", "-q", "-m", "ref")
+                item = [("src/foo.rs", "tests::t")]
+                Path(d, "src/lib.rs").write_text(
+                    "/// Foo.\n#[cfg(not(test))]\npub mod foo;\n"
+                )
+                errors, _ = check_reference_items(Path(d), "HEAD", item, True, False)
+                self.assertIn("enclosing", errors[0])
+                git(d, "checkout", "-q", "src/lib.rs")
+                Path(d, "data.bin").write_bytes(b"a\0b")
+                git(d, "add", ".")
+                git(d, "commit", "-q", "-m", "bin")
+                self.assertIn(
+                    "outside the frozen items",
+                    amendment_scope_errors(Path(d), "HEAD", item, [])[0],
                 )
 
         def test_conflict_markers(self):
@@ -2841,6 +3085,11 @@ def main(argv: list[str]) -> int:
         "--item", nargs=2, action="append", metavar=("FILE", "PATH"), required=True
     )
     rg.add_argument("--paths", nargs="+")
+    rg.add_argument(
+        "--fail-pattern",
+        default=r"test result: FAILED|^--- FAIL|^FAILED |\b\d+ failed\b",
+        help="regex that marks a real test failure in the base run's output",
+    )
     rg.add_argument(
         "--run",
         dest="run_cmd",
