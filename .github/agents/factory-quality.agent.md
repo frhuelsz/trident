@@ -60,6 +60,10 @@ When the coder proposes a harness amendment to reference tests, review only that
 the reference commit. `factory-check reference --amendment` has already confirmed the oracle is
 unchanged and `redgreen` shows whether the amended tests still fail on the reference commit's
 product code; a compile-only red proves nothing, so read those amendments with extra care.
+Accept a compile-only red only when the amended test drives the same assertion path as the
+frozen one (the same assertion macros in the same order, reached by the same literals) and the
+architect has confirmed the new boundary; any change to an assertion or to a literal reaching
+one sends the test back to the test author.
 Judge what the tools cannot, item by item, and block on any of these weakenings:
 - an expected value now computed from the code under test (or the output compared with itself);
 - a narrowed input, fewer cases, a lowered loop, iteration or retry count, a shorter timeout;

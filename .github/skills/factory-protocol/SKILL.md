@@ -337,7 +337,9 @@ intake -> baseline -> spec -> design -> design review -> reference tests -> refe
    must fail on the reference commit's product code and pass on the candidate. A base run that
    only fails to compile (usually because the amendment exists for a new signature or type)
    proves nothing about the oracle; `redgreen` says so, and quality must then judge the
-   amendment by reading it. When an amendment changes a signature or introduces a type, the
+   amendment by reading it. Compile-only red is acceptable only with the same assertion path
+   (the same assertion macros in order, reached by the same literals) and an
+   architect-confirmed boundary; otherwise the test goes back to the test author. When an amendment changes a signature or introduces a type, the
    architect confirms the new call shape is the intended boundary. Quality then reviews just the
    amendment. On approval the supervisor commits the amended items alone, checks that commit
    with `factory-check reference --amendment --scope-commit <commit>` (it may touch only frozen
