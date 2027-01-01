@@ -98,15 +98,20 @@ this protocol; everything else applies unchanged.
   the pull request starts a new session on the pull request's branch. Treat it as a review round
   (see "Review rounds"): the pull request already exists and its branch is the work branch.
   If the session does not load this agent by itself, the comment must name it (for example
-  `@copilot use factory-supervisor: factory review round`). Reply to threads and resolve bot
-  threads with `gh` when the session can; if it cannot, list every reply in the final report
-  and the checkpoint so a person or a watcher can post them.
-- **Checkpoint in a Copilot cloud agent session.** Use the issue comment, as in every other
-  runtime: a cloud session's progress reports do not reliably reach the pull request description
-  while the session runs. After writing the comment, read it back once to confirm the marker; if
-  the write fails, record that in the final report rather than retrying indefinitely. Some sessions
-  (for example one started by assigning the issue) have no way to comment at all; record that once
-  in `status.md` and continue. A help request then goes in the final pull request description,
+  `@copilot use factory-supervisor: factory review round`). Do not reply to or resolve threads
+  yourself (see the next point): list every reply, with its thread URL, in the final report and in
+  the review state so a person or a watcher can post them; the session itself answers the
+  triggering comment.
+- **No GitHub writes that wait for approval in a Copilot cloud agent session.** A write outside
+  the session's own progress reports (an issue or pull request comment, a thread reply or
+  resolve, a new issue, a label) can stop the session to wait for a person to approve it, and
+  nobody is watching. Never make one: reading is fine. The checkpoint, including the review
+  state, lives in the pull request description instead, written by every progress report: put
+  the checkpoint marker, then the checkpoint, at the top of the description (collapse the spec
+  and design in `<details>`), above the delivered description once there is one. The last
+  commit message body also carries the current stage and next action, because the runtime may
+  rewrite the description when the session ends. A follow-up issue becomes a drafted issue
+  (title and body) in the final report. A help request goes in the pull request description,
   under a first line that says the factory needs help.
 - **Final pull request description.** In a Copilot cloud agent session the supervisor runs under
   the session's main agent, which writes the final pull request description itself when the
@@ -196,7 +201,9 @@ agent's file; disagreements go into your own file and the supervisor reconciles 
 Working files disappear when a session ends, so the supervisor keeps a checkpoint where the next
 session can find it, outside the repository's history:
 
-- **In every runtime**, one factory status comment on the job's issue, created at intake and edited in
+- **In every runtime except a Copilot cloud agent session** (which uses the pull request
+  description, see "Runtime differences"), one factory status comment on the job's issue,
+  created at intake and edited in
   place after every step (do not post a new comment each time). With `gh`, find it by its first
   line and update it with `gh api -X PATCH repos/<owner>/<repo>/issues/comments/<id> -f body=...`.
   It stays there for the whole job; the pull request description is the delivered record of the
@@ -210,12 +217,11 @@ decision log records its essentials: the base commit, each check's command and r
 failing test id with its reason, and each environment gap with its evidence. It also records the
 reference commit, the reference test paths and each frozen item with its hash. After delivery it
 also carries the review state (see "Review rounds") so a watcher can read it without parsing
-prose. It is written at delivery (with `review_rounds: []`) and lives only in the checkpoint
-comment on the linked issue (for a `pr-<number>` job, the checkpoint comment on the pull
-request; for older jobs whose checkpoint is the pull request description, there). When the
-session cannot write that comment, it puts the same marker and block at the top of the pull
-request description instead (a watcher reads the checkpoint comment first, then the
-description). It is exactly one fenced YAML block under the heading `Review state`, directly after the
+prose. It is written at delivery (with `review_rounds: []`) and lives wherever the checkpoint
+lives: the checkpoint comment on the linked issue (for a `pr-<number>` job, on the pull
+request), or the pull request description in a Copilot cloud agent session, for older jobs, and
+whenever the session cannot write the comment. A watcher reads the checkpoint comment first,
+then the description. It is exactly one fenced YAML block under the heading `Review state`, directly after the
 marker line `<!-- factory-review-state -->`; update it in place, never add a second one:
 
 ```yaml
@@ -241,7 +247,9 @@ review_rounds:
 ```
 
 Each item has exactly one of `thread` (a review thread's URL), `check` (a check run's URL) or
-`conflict` (the base branch it conflicted with).
+`conflict` (the base branch it conflicted with). When the session could not post its reply (a
+cloud session), the item also has `reply: "<text to post>"` and `posted: false`, so a watcher
+or a person can post it and set `posted: true`.
 
 Keep it under 60,000 characters.
 
@@ -501,11 +509,11 @@ often after the session that opened it has ended. A *review round* handles that 
 **Entry.** The supervisor is in a review round when it is invoked on an existing pull request
 rather than an issue: the session starts from a pull request comment, the prompt names a pull
 request, or the prompt says `factory review round`. Find the job from the checkpoint on the
-pull request's linked issue (older jobs: the pull request description). Restore
+pull request's linked issue, or else in the pull request description. Restore
 `.factory-work/<job>/` from it as "Resuming" describes and confirm the pull request's head is
 the work branch the checkpoint records. If the pull request has no checkpoint, it is not a
 factory job: create job `pr-<number>` with the pull request's description as the request, keep
-its checkpoint comment on the pull request itself (there is no linked issue), and
+its checkpoint on the pull request itself (a comment, or in a cloud session the description), and
 measure the baseline on its base before judging any check. If `review_state` is already
 `in-round`, another round is running: end without changes, unless the trigger says `factory
 review round: resume` (the watcher found the previous session gone), in which case continue that
@@ -717,8 +725,8 @@ large for one session and needs splitting, and the request should propose the sp
 ## Resuming
 
 Sessions can end before the job does (for example a cloud session time limit). On start, the
-supervisor looks for the checkpoint comment on the job's issue (older jobs may have it in the
-pull request description). If it
+supervisor looks for the checkpoint comment on the job's issue, then for the checkpoint marker
+in the pull request description (a cloud session's checkpoint, or an older job's). If it
 exists, recreate `.factory-work/<job>/` from it (status, spec, design and `baseline.md` from the
 decision log's baseline record), verify its claims against the work branch (the commits for each
 approved task), and continue from the recorded next action. If the baseline record is missing or
