@@ -212,7 +212,10 @@ reference commit, the reference test paths and each frozen item with its hash. A
 also carries the review state (see "Review rounds") so a watcher can read it without parsing
 prose. It is written at delivery (with `review_rounds: []`) and lives only in the checkpoint
 comment on the linked issue (for a `pr-<number>` job, the checkpoint comment on the pull
-request; for older jobs whose checkpoint is the pull request description, there). It is exactly one fenced YAML block under the heading `Review state`, directly after the
+request; for older jobs whose checkpoint is the pull request description, there). When the
+session cannot write that comment, it puts the same marker and block at the top of the pull
+request description instead (a watcher reads the checkpoint comment first, then the
+description). It is exactly one fenced YAML block under the heading `Review state`, directly after the
 marker line `<!-- factory-review-state -->`; update it in place, never add a second one:
 
 ```yaml
@@ -504,7 +507,9 @@ the work branch the checkpoint records. If the pull request has no checkpoint, i
 factory job: create job `pr-<number>` with the pull request's description as the request, keep
 its checkpoint comment on the pull request itself (there is no linked issue), and
 measure the baseline on its base before judging any check. If `review_state` is already
-`in-round`, another round is running: end without changes. Otherwise set `review_state:
+`in-round`, another round is running: end without changes, unless the trigger says `factory
+review round: resume` (the watcher found the previous session gone), in which case continue that
+round from the checkpoint and the pushed commits instead of starting a new one. Otherwise set `review_state:
 in-round` and `head` to the current head, and record the new round (number, trigger,
 `head_before`) in the checkpoint at once.
 
