@@ -209,23 +209,36 @@ test reports are summarised in the decision log, not copied. When the baseline i
 decision log records its essentials: the base commit, each check's command and result, every
 failing test id with its reason, and each environment gap with its evidence. It also records the
 reference commit, the reference test paths and each frozen item with its hash. After delivery it
-also carries the review state (see "Review rounds"), as a fenced YAML block under the heading
-`Review state`, so a watcher can read it without parsing prose:
+also carries the review state (see "Review rounds") so a watcher can read it without parsing
+prose. It is written at delivery (with `review_rounds: []`) and lives only in the checkpoint
+comment on the linked issue (for older jobs whose checkpoint is the pull request description,
+there). It is exactly one fenced YAML block under the heading `Review state`, directly after the
+marker line `<!-- factory-review-state -->`; update it in place, never add a second one:
 
 ```yaml
-review_state: waiting        # waiting | in-round | needs-human | cap-reached | done
+# waiting: nothing left for the factory, but the ready check is not clean (a human thread,
+#          a pending check); in-round: a round is running (do not wake the factory again);
+# ready: the last ready check was clean and nothing is open; needs-human: an ask is open or
+#          help was requested; cap-reached: three rounds used; done: merged or closed.
+review_state: waiting        # waiting | in-round | ready | needs-human | cap-reached | done
 pull_request: 1234
+head: <sha>                  # the pull request head when review_state last changed
 review_rounds:
   - round: 1
     trigger: <comment URL, or "checkpoint" when resumed>
     head_before: <sha>
     head_after: <sha>
     items:
-      - {ref: <thread or check URL>, author: <login>, kind: fix, outcome: "fixed in <sha>", evidence: "cargo test -p x y -> 3 passed"}
-      - {ref: <url>, author: <login>, kind: decline, outcome: "replied", evidence: "spec AC-2 requires ..."}
-      - {ref: <url>, author: <login>, kind: follow-up, outcome: "issue #1240", evidence: ""}
-      - {ref: <url>, author: <login>, kind: ask, outcome: "asked @requester", evidence: ""}
+      - {thread: <review thread URL>, author: <login>, kind: fix, outcome: "fixed in <sha>", evidence: "cargo test -p x y -> 3 passed"}
+      - {thread: <url>, author: <login>, kind: decline, outcome: "replied", evidence: "spec AC-2 requires ..."}
+      - {thread: <url>, author: <login>, kind: follow-up, outcome: "issue #1240", evidence: ""}
+      - {thread: <url>, author: <login>, kind: ask, outcome: "asked @requester", evidence: ""}
+      - {check: <check run URL>, kind: fix, outcome: "fixed in <sha>", evidence: "..."}
+      - {conflict: <base branch>, kind: fix, outcome: "merged base in <sha>", evidence: "..."}
 ```
+
+Each item has exactly one of `thread` (a review thread's URL), `check` (a check run's URL) or
+`conflict` (the base branch it conflicted with).
 
 Keep it under 60,000 characters.
 
@@ -489,8 +502,10 @@ pull request's linked issue (older jobs: the pull request description). Restore
 `.factory-work/<job>/` from it as "Resuming" describes and confirm the pull request's head is
 the work branch the checkpoint records. If the pull request has no checkpoint, it is not a
 factory job: create job `pr-<number>` with the pull request's description as the request, and
-measure the baseline on its base before judging any check. Set `review_state: in-round` and
-record the new round (number, trigger, `head_before`) in the checkpoint at once.
+measure the baseline on its base before judging any check. If `review_state` is already
+`in-round`, another round is running: end without changes. Otherwise set `review_state:
+in-round` and `head` to the current head, and record the new round (number, trigger,
+`head_before`) in the checkpoint at once.
 
 **Trust.** Act only on feedback from reviewers with write access to the repository (check with
 `gh api repos/<owner>/<repo>/collaborators/<login>/permission`) and from the repository's own
@@ -528,9 +543,10 @@ fixed item, as always. Then reply to every collected thread, naming the commit a
 each fix; a fix is claimed only with a commit and evidence. Resolve bot threads that are fixed or
 declined; leave human threads for their author. Record `head_after` and each item's kind,
 outcome and evidence in the round, run `factory-check ready --pr <n>`, and mark the pull request
-ready for review only under "Ready for review". Set `review_state` to `waiting` (nothing left
-for the factory), `needs-human` (an ask is open, or help was requested) or `done` (the pull
-request is merged or closed), update the checkpoint, and end with a report listing each item and
+ready for review only under "Ready for review". Set `head` to the current head and
+`review_state` to `ready` (the ready check is clean and nothing is open), `waiting` (nothing
+left for the factory, but the ready check is not clean yet), `needs-human` (an ask is open, or
+help was requested) or `done` (the pull request is merged or closed), update the checkpoint, and end with a report listing each item and
 its outcome.
 
 **Limits.** At most three review rounds per pull request, and the usual loop limits inside each.
