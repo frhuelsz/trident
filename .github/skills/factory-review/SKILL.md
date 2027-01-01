@@ -50,7 +50,10 @@ Do these on every code review, from the diff itself, not from the coder's summar
   row of the design's test strategy or say in its doc which gap it closes. So is a new test module when the file already
   has one the coder may edit (reference test files do not count). A test-only branch or hook in product code (`cfg(test)`, `cfg!(test)`, a test
   callback) is major unless the design calls for it or its doc says why no test through the
-  public path can reach the behaviour.
+  public path can reach the behaviour. A non-trivial value a reference test asserts (not 0, 1,
+  an empty string or a boolean) appearing as a literal in new product code is major unless the
+  spec names that value as output (a file name, a key, a message): hard-coding the expected
+  answer makes a test pass without the behaviour.
 
 Follow the repository's own review guidance on what not to comment on. Do not ask for changes
 that are matters of taste.

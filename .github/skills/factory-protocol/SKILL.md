@@ -304,11 +304,36 @@ intake -> baseline -> spec -> design -> design review -> reference tests -> refe
    the better implementation needs it. It keeps the oracle: the attributes and doc comments, the
    assertion macros in order, and every literal. The coder reports it in its outcome with the
    reason; the supervisor runs `factory-check reference --worktree --amendment`, which accepts a
-   changed item only when its oracle is unchanged, and quality reviews just the amendment (does
-   the test still check the same behaviour with the same inputs and expectations?). On approval
-   the supervisor commits the amended items on their own, records that commit as the new
-   reference commit with the old one and the reason in `status.md`, and continues the task. An
-   amendment review does not count as a task review round.
+   changed item only when its oracle is unchanged (attributes and docs; every macro it invokes
+   except value-building and printing ones, with the operators inside; literals; control-flow
+   keywords; `?`, `unwrap` and `expect` points). Because a harness edit can still make an
+   unchanged assertion vacuous (an expected value built from the output, a narrowed input, a
+   lowered count), the supervisor also runs `factory-check redgreen` on the amended items: they
+   must fail on the reference commit's product code and pass on the candidate. A base run that
+   only fails to compile (usually because the amendment exists for a new signature or type)
+   proves nothing about the oracle; `redgreen` says so, and quality must then judge the
+   amendment by reading it. When an amendment changes a signature or introduces a type, the
+   architect confirms the new call shape is the intended boundary. Quality then reviews just the
+   amendment. On approval the supervisor commits the amended items alone, checks that commit
+   with `factory-check reference --amendment --scope-commit <commit>` (it may touch only frozen
+   items and `paths` files), records it as the new reference commit, and continues the task. An
+   amendment review does not count as a task review round. At most two amendments per task;
+   after that the test author rewrites the affected tests through the reference review.
+   Each amendment is recorded in `status.md` as a structured entry, and listed in the pull
+   request description:
+
+   ```yaml
+   - kind: reference_amendment
+     task: 2
+     items: ["crates/x/src/a.rs::tests::t"]
+     old_reference: <commit>
+     new_reference: <commit>
+     reason: "write_keys takes a context object instead of a root path"
+     red: "fails on old reference (test failure)"   # or (compile error): weak evidence
+     green: "passes on candidate"
+     architect: confirmed            # or not-needed (no signature or type change)
+     quality: approve                # the amendment review's verdict
+   ```
    If the coder reports a reference test as wrong or impossible (its oracle, not its harness),
    the supervisor sends it to the test author with the reason; the revised tests go through the
    reference review again and a new commit replaces the reference commit, while the old one stays
@@ -656,6 +681,7 @@ re-validated the same way. Run it from the repository root (`<skill>` is this sk
 ```sh
 python3 <skill>/factory-check.py --rules 2 outcome <output file> [--spec .factory-work/<job>/spec.md] --repo .
 python3 <skill>/factory-check.py --rules 2 reference --reference <commit> [--item <file> <module path> ...] [--paths <files>] [--registration <file> <line> ...] [--worktree] [--amendment]
+python3 <skill>/factory-check.py --rules 2 redgreen --reference <commit> --item <file> <module path> [...] --run "<test command>"
 python3 <skill>/factory-check.py --rules 2 docs --base <base revision> [--lint <file>|-] [--worktree]
 python3 <skill>/factory-check.py --rules 2 ready [--pr <number>]
 ```
@@ -679,8 +705,9 @@ python3 <skill>/factory-check.py --rules 2 ready [--pr <number>]
 - **Before the reference review, before each task review and before delivery**, the supervisor
   runs the repository's doc check (`docs --worktree`, fed the linter output named in
   `.factory/repo.md` when it has one). It reports only items on lines the job added: a function,
-  method, type, field, constant or module without a doc comment, test code included, and a
-  missing contract section the linter reports. A failure goes back to the author of those lines
+  method, type, constant, static or inline module without a doc comment, test code included, and
+  what the linter reports (in Rust, fields and missing `# Errors`/`# Panics` sections, in product
+  code). A failure goes back to the author of those lines
   (test author or coder) before the review runs; it does not count as a review round. The
   coder and the test author run it themselves before reporting `done`.
 - **Before marking anything ready**, the supervisor runs `ready`, and `ready --pr` once the pull

@@ -57,12 +57,17 @@ reference tests; they only confirm they pass.
 ## Harness amendment review
 
 When the coder proposes a harness amendment to reference tests, review only that change, against
-the reference commit. `factory-check reference --amendment` has already confirmed that the
-attributes, doc comments, assertion macros and literals are unchanged; judge what it cannot: does
-each amended test still drive the same behaviour with the same inputs and check the same results,
-and is the new call shape the design's intent or a better design the coder states? An amendment
-that weakens a test (asserts on a different value, skips a step, compares a value with itself)
-is blocking. Approve or block in `.factory-work/<job>/reviews/amendment-t<task>-r<k>.md`.
+the reference commit. `factory-check reference --amendment` has already confirmed the oracle is
+unchanged and `redgreen` shows whether the amended tests still fail on the reference commit's
+product code; a compile-only red proves nothing, so read those amendments with extra care.
+Judge what the tools cannot, item by item, and block on any of these weakenings:
+- an expected value now computed from the code under test (or the output compared with itself);
+- a narrowed input, fewer cases, a lowered loop, iteration or retry count, a shorter timeout;
+- an early `return`, an assertion moved under a condition, a `match` arm that skips checking;
+- a failure point turned into a default (`unwrap_or`, `ok()`, ignoring a `Result`);
+- setup that no longer creates the state the test's doc says it pins.
+Also check that the new call shape is the design's boundary or a better one the coder states,
+confirmed by the architect when a signature or type changed. Approve or block in `.factory-work/<job>/reviews/amendment-t<task>-r<k>.md`.
 
 ## Code review of a task
 

@@ -17,8 +17,8 @@ Maintained by `factory-analyst`.
   comment, as the `factory-review` code-quality checks require; the guide's "do not request
   documentation" line governs pull-request review comments, not what the factory writes.
 - Documentation is enforced by the doc check below (`factory-check docs`): every function,
-  method, type, field, constant and module on an added line, test code included, needs a doc
-  comment, and a `pub` function returning `Result` or able to panic needs `# Errors` or
+  method, type, constant, static and inline module on an added line, test code included, needs
+  a doc comment (fields are checked by the linter, in product code only), and a `pub` function returning `Result` or able to panic needs `# Errors` or
   `# Panics`.
 
 ## Session limit

@@ -90,11 +90,16 @@ Follow the stages in `factory-protocol`:
    findings until approved or the round limit, then decide. When a task is approved, commit it
    (product files only) with a clear message and push immediately. Keep the task table in
    `status.md` and the checkpoint current.
-   If a coder reports a harness amendment, run `factory-check reference --worktree --amendment`
-   with the recorded items; on a pass, ask quality for an amendment review, then commit the
-   amended items alone, record that commit as the new reference commit (keeping the old one and
-   the reason) with the new hashes, and send the coder back to finish the task. A failure (the
-   oracle changed) goes back to the coder.
+   If a coder reports a harness amendment (at most two per task; after that send the tests to
+   the test author), run `factory-check reference --worktree --amendment` with the recorded
+   items and `factory-check redgreen` on the amended items with the targeted test command. A
+   failure (the oracle changed, or the tests no longer fail on the reference commit) goes back to
+   the coder. On a pass, ask the architect to confirm the boundary when a signature or type
+   changed, then ask quality for an amendment review. On approval, commit the amended items
+   alone, check the commit with `--scope-commit`, record it as the new reference commit with the
+   new hashes and a `reference_amendment` entry in `status.md` (see the protocol's task loop),
+   and send the coder back to finish the task. List every amendment in the pull request
+   description.
    If a coder reports a reference test as wrong or impossible, judge the evidence; if it holds,
    send it to the test author with the reason and replace the reference commit as the protocol
    describes, keeping the old one in `status.md` with the reason.
