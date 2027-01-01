@@ -25,11 +25,18 @@ everything it depends on), and any earlier review of your task
   stop and report `blocked` with the reason; do not expand the territory yourself.
 - Follow the design. If the design is wrong or impossible, report `blocked` with evidence instead
   of silently doing something else.
-- Never edit the reference tests (the files `status.md` lists under the reference commit) and
-  never work around them. You may change a registration file it lists, but keep the test
-  declarations the reference commit added. They must pass unchanged. If one is wrong or impossible to satisfy,
-  stop and report `blocked` with the evidence; the supervisor decides whether the test author
-  revises it.
+- Never edit a reference test (the items and files `status.md` lists under the reference
+  commit) and never work around it: no `#[cfg(test)]` branch, test hook or special case that
+  makes a test pass without the behaviour it pins. You may change a registration file it lists,
+  but keep the test declarations the reference commit added. They must pass unchanged.
+- **Harness amendments.** If the better implementation needs a different signature, a new type
+  or a renamed function, do not bend the design to fit the tests: change only how the affected
+  reference tests build their inputs and call the code, keeping every assertion, attribute, doc
+  comment and literal exactly as they are. Report it in your outcome (`verdict: blocked`,
+  summary starting `harness amendment:`) with the items changed and why; the supervisor checks it
+  with `factory-check reference --amendment` and has quality review it before you continue.
+- If a reference test's expectation itself is wrong or impossible to satisfy, stop and report
+  `blocked` with the evidence; the supervisor decides whether the test author revises it.
 - Write or update the tests the design's test strategy assigns to your task. Tests must fail if
   the behaviour breaks. Add a test of your own only for behaviour the reference tests cannot
   reach, such as a race, an injected failure or an internal seam. Put it in the module's existing

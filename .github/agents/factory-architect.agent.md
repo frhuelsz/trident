@@ -51,9 +51,16 @@ Write `.factory-work/<job>/design.md` in the format of `factory-spec-design`.
 - **Plan small, verifiable tasks** with explicit territories (paths), dependencies and a concrete
   "done when". Tests go with the code they test. Parallel tasks must not share territory.
 - **Name what the reference tests target.** The test author writes reference tests from your
-  design before any code exists, and the coder may not change them, so the test strategy must fix
-  the functions, types, commands or files those tests exercise. Do not leave a name to the coder
+  design before any code exists, and the coder may change only how they call the code (through a
+  reviewed harness amendment), never what they assert. So the test strategy must fix the
+  functions, types, commands or files those tests exercise, choosing the most stable boundary
+  that shows the behaviour (the outermost existing or designed entry point and its visible
+  results), not internals the coder should be free to shape. Do not leave a name to the coder
   that a reference test depends on.
+- **Split the tests by author.** Mark each test-strategy row `reference` (written by the test
+  author from the spec, before code) or `implementation` (needs the implementation to exist: a
+  race, an injected failure, an internal seam; written by the coder). An implementation row must
+  say why a reference test cannot cover it, and must not repeat a reference row's scenario.
 - **Map every acceptance criterion to tests** in the test strategy, one row per case the
   criterion names (each mode, slot, platform or input variant), so review checks the whole matrix
   at design time instead of acceptance discovering missing cases after integration. If the

@@ -66,8 +66,10 @@ package structure. Refactors required first, and why.
 
 ## Test strategy
 A table mapping each acceptance criterion to the tests that prove it (new or existing), at the
-boundary where the behaviour is observable, marking which are reference tests for the test author
-and naming the functions, types or commands they exercise. Note any criterion that needs a manual
+boundary where the behaviour is observable, marking each row `reference` (the test author writes
+it before any code) or `implementation` (the coder writes it, because it needs the implementation:
+a race, an injected failure, an internal seam; say why no reference test can cover it) and naming
+the functions, types or commands they exercise. Note any criterion that needs a manual
 or environment-dependent check.
 
 ## Task plan

@@ -5,16 +5,22 @@ The prose in factory-protocol states the rules; this script enforces the ones th
 outcome, so a violation fails instead of depending on an agent remembering the rule. Rules are
 versioned (`--rules 1`) so that an older job can be re-validated without reinterpretation.
 
-Subcommands (rules version 1):
+Subcommands (rules version 2; version 1 lacks `docs`, `--item` and `--amendment`):
 
   outcome FILE [--spec SPEC] [--repo DIR]
       Validate the last outcome block in FILE: required fields and values, `breaks` on every
       blocking or major finding (an AC id that exists in SPEC, regression, introduced, design or
-      convention:<rule>), and a test author's `paths` and `base_failures`. Unknown fields are
-      warnings, not errors.
-  reference --reference COMMIT --paths P [P ...] [--worktree]
+      convention:<rule>), and a test author's `reference_tests`, `paths` and `base_failures`.
+      With --repo, each frozen item must exist exactly once, and a test-only item a frozen item
+      uses must itself be frozen. Unknown fields are warnings, not errors.
+  reference --reference COMMIT [--item FILE PATH ...] [--paths P ...] [--worktree] [--amendment]
       Fail if any reference test differs from COMMIT: in HEAD's tree, or with --worktree in the
-      working tree. Trees are compared, not ancestry, so a rebase alone does not fail it.
+      working tree. Trees are compared, not ancestry, so a rebase alone does not fail it. --paths
+      files must match whole. --item names a Rust item by module path (tests::t, impl Foo::new),
+      compared as tokens with its attributes and docs, so formatting does not count; a deleted,
+      renamed or ambiguous item fails. With --amendment, a changed item passes when its oracle
+      (attributes, docs, assertion macros in order, literals) is unchanged. Prints each item's
+      hash, and warns about test-only code added to product files since COMMIT.
   docs --base REF [--lint FILE|-] [--worktree]
       Fail on missing documentation in lines added since the merge base with REF (HEAD, or with
       --worktree the working tree including untracked files). Functions declared on an added
@@ -44,7 +50,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-RULE_VERSIONS = (1,)
+RULE_VERSIONS = (1, 2)
 
 ROLES = {
     "supervisor",
@@ -87,6 +93,7 @@ KNOWN_FIELDS = {
     "reference_commit",
     "paths",
     "registrations",
+    "reference_tests",
     "base_failures",
 }
 REQUIRED_FIELDS = ("role", "stage", "verdict", "summary")
@@ -502,11 +509,57 @@ def check_reference_tests(outcome: dict, where, repo: Path | None) -> list[str]:
         return check_no_reference_tests(outcome, bf, where)
     errors = []
     paths = outcome.get("paths")
-    if not isinstance(paths, list) or not paths:
+    items = outcome.get("reference_tests")
+    items = [] if items is None else items
+    if not isinstance(items, list) or not all(
+        isinstance(r, dict)
+        and isinstance(r.get("file"), str)
+        and r.get("file")
+        and isinstance(r.get("items"), list)
+        and r.get("items")
+        and all(isinstance(x, str) and x for x in r["items"])
+        for r in items
+    ):
         errors.append(
-            f"{where('paths')}: a test author's 'paths' must list the test files"
+            f"{where('reference_tests')}: 'reference_tests' must be a list of "
+            "{file, items} entries naming each frozen item by module path"
+        )
+        items = []
+    paths = [] if paths is None and items else paths
+    if not isinstance(paths, list) or not (paths or items):
+        errors.append(
+            f"{where('paths')}: a test author must list its tests in 'reference_tests' "
+            "(items) or 'paths' (whole files)"
         )
         paths = []
+    frozen = [(r["file"], x) for r in items for x in r["items"]]
+    if repo is not None and frozen:
+        sources = {}
+        reg_files = {
+            r["file"]
+            for r in (outcome.get("registrations") or [])
+            if isinstance(r, dict) and isinstance(r.get("file"), str)
+        }
+        for f in sorted(
+            {f for f, _ in frozen}
+            | {p for p in paths if isinstance(p, str)}
+            | reg_files
+        ):
+            if (repo / f).is_file():
+                sources[f] = (repo / f).read_text(encoding="utf-8", errors="replace")
+        for f, x in frozen:
+            if f not in sources:
+                errors.append(
+                    f"{where('reference_tests')}: '{f}' is not a file in the repository"
+                )
+                continue
+            found, why = find_rust_item(sources[f], x)
+            if found is None:
+                errors.append(
+                    f"{where('reference_tests')}: {f}: cannot verify `{x}`: {why}"
+                )
+        for problem in undeclared_test_dependencies(sources, frozen, list(paths)):
+            errors.append(f"{where('reference_tests')}: {problem}")
     for p in paths:
         if not isinstance(p, str) or not p or p.endswith("/"):
             errors.append(f"{where('paths')}: '{p}' is not a file path")
@@ -618,12 +671,522 @@ def run_outcome(args) -> int:
     return 1 if errors else 0
 
 
+# ---- Rust items ----------------------------------------------------------------------------
+#
+# A small, dependency-free Rust scanner: enough to find a named item (with its attributes and doc
+# comments) and compare it as a token stream. It skips ordinary comments and keeps string, char
+# and number literals as single tokens, so braces inside them cannot confuse item boundaries.
+# Anything it cannot resolve to exactly one item is reported, never assumed unchanged.
+
+
+class RustToken(tuple):
+    """(kind, text, line): kind is ident, lit, punct, doc or lifetime."""
+
+    @property
+    def kind(self) -> str:
+        """The token class."""
+        return self[0]
+
+    @property
+    def text(self) -> str:
+        """The token's source text (doc comments with surrounding whitespace removed)."""
+        return self[1]
+
+    @property
+    def line(self) -> int:
+        """The 1-based line the token starts on."""
+        return self[2]
+
+
+class RustScanError(Exception):
+    """The source could not be tokenized (for example an unterminated literal)."""
+
+
+def rust_tokens(src: str) -> list[RustToken]:
+    """Tokenize Rust source, dropping whitespace and ordinary comments.
+
+    Doc comments (`///`, `//!`, `/** */`, `/*! */`) are kept as `doc` tokens because they are part
+    of an item. Punctuation is one token per character, which is enough for comparison and
+    bracket matching.
+    """
+    toks: list[RustToken] = []
+    i, n, line = 0, len(src), 1
+
+    def add(kind: str, start: int, end: int, text: str | None = None) -> None:
+        """Append a token for src[start:end] (or `text`) on the current line."""
+        toks.append(RustToken((kind, src[start:end] if text is None else text, line)))
+
+    while i < n:
+        c = src[i]
+        if c == "\n":
+            line += 1
+            i += 1
+        elif c.isspace():
+            i += 1
+        elif src.startswith("//", i):
+            end = src.find("\n", i)
+            end = n if end < 0 else end
+            body = src[i:end]
+            if (
+                body.startswith("///") and not body.startswith("////")
+            ) or body.startswith("//!"):
+                add("doc", i, end, body[:3] + " " + body[3:].strip())
+            i = end
+        elif src.startswith("/*", i):
+            depth, j = 1, i + 2
+            while j < n and depth:
+                if src.startswith("/*", j):
+                    depth, j = depth + 1, j + 2
+                elif src.startswith("*/", j):
+                    depth, j = depth - 1, j + 2
+                else:
+                    j += 1
+            if depth:
+                raise RustScanError(f"line {line}: unterminated block comment")
+            body = src[i:j]
+            if (
+                body.startswith("/**")
+                and not body.startswith("/***")
+                and body != "/**/"
+            ) or body.startswith("/*!"):
+                add("doc", i, j, " ".join(body.split()))
+            line += body.count("\n")
+            i = j
+        elif re.match(r'(?:b|c)?r#*"', src[i : i + 260]) and (
+            i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_")
+        ):
+            m = re.match(r'(?:b|c)?r(#*)"', src[i:])
+            close = '"' + m.group(1)
+            end = src.find(close, i + m.end())
+            if end < 0:
+                raise RustScanError(f"line {line}: unterminated raw string")
+            end += len(close)
+            add("lit", i, end)
+            line += src.count("\n", i, end)
+            i = end
+        elif c == '"' or (
+            c in "bc"
+            and src.startswith('"', i + 1)
+            and (i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_"))
+        ):
+            j = i + (1 if c == '"' else 2)
+            while j < n and src[j] != '"':
+                j += 2 if src[j] == "\\" else 1
+            if j >= n:
+                raise RustScanError(f"line {line}: unterminated string")
+            add("lit", i, j + 1)
+            line += src.count("\n", i, j + 1)
+            i = j + 1
+        elif c == "'" or (c == "b" and src.startswith("'", i + 1)):
+            j = i + (1 if c == "'" else 2)
+            if j < n and src[j] == "\\":
+                end = src.find("'", j + 2)
+                if end < 0:
+                    raise RustScanError(f"line {line}: unterminated char literal")
+                add("lit", i, end + 1)
+                i = end + 1
+            elif j + 1 < n and src[j + 1] == "'":
+                add("lit", i, j + 2)
+                i = j + 2
+            else:
+                m = re.match(r"'[A-Za-z_]\w*", src[i:])
+                if not m:
+                    raise RustScanError(f"line {line}: unexpected quote")
+                add("lifetime", i, i + m.end())
+                i += m.end()
+        elif c.isdigit():
+            m = re.match(
+                r"[0-9][0-9_]*(?:\.(?![.A-Za-z_])[0-9_]*)?(?:[eE][+-]?[0-9_]+)?\w*",
+                src[i:],
+            )
+            add("lit", i, i + m.end())
+            i += m.end()
+        elif c.isalpha() or c == "_":
+            m = re.match(r"(?:r#)?[A-Za-z_]\w*", src[i:])
+            add("ident", i, i + m.end())
+            i += m.end()
+        else:
+            add("punct", i, i + 1)
+            i += 1
+    return toks
+
+
+OPEN, CLOSE = "([{", ")]}"
+
+
+def _matching(toks: list[RustToken], i: int) -> int:
+    """Index of the bracket closing the one at `i`."""
+    depth = 0
+    for j in range(i, len(toks)):
+        t = toks[j]
+        if t.kind == "punct" and t.text in OPEN:
+            depth += 1
+        elif t.kind == "punct" and t.text in CLOSE:
+            depth -= 1
+            if depth == 0:
+                return j
+    raise RustScanError(f"line {toks[i].line}: unbalanced '{toks[i].text}'")
+
+
+def _skip_angles(toks: list[RustToken], i: int) -> int:
+    """Skip a generic parameter list starting at `i` (a `<`); returns the index after it."""
+    depth = 0
+    j = i
+    while j < len(toks):
+        t = toks[j]
+        if t.kind == "punct" and t.text == "<":
+            depth += 1
+        elif (
+            t.kind == "punct"
+            and t.text == ">"
+            and not (j > 0 and toks[j - 1].text in "-=")
+        ):
+            depth -= 1
+            if depth == 0:
+                return j + 1
+        elif t.kind == "punct" and t.text in OPEN:
+            j = _matching(toks, j)
+        j += 1
+    return j
+
+
+def _type_name(toks: list[RustToken]) -> str:
+    """The type a path names, without generics: `a::Foo<'x>` gives `Foo`."""
+    name, j = "", 0
+    while j < len(toks):
+        t = toks[j]
+        if t.kind == "punct" and t.text == "<":
+            j = _skip_angles(toks, j)
+            continue
+        if t.kind == "ident" and t.text not in ("dyn", "mut", "const"):
+            name = t.text
+        j += 1
+    return name
+
+
+class RustItem(tuple):
+    """(path, start, end, test_only): a named item spanning tokens[start:end]."""
+
+
+ITEM_KEYWORDS = {
+    "fn",
+    "mod",
+    "struct",
+    "enum",
+    "union",
+    "trait",
+    "impl",
+    "type",
+    "const",
+    "static",
+}
+
+
+def _is_cfg_test(attr: list[RustToken]) -> bool:
+    """Whether an attribute's tokens are exactly `#[cfg(test)]`."""
+    return [t.text for t in attr] == ["#", "[", "cfg", "(", "test", ")", "]"]
+
+
+def rust_items(
+    toks: list[RustToken],
+    start: int = 0,
+    end: int | None = None,
+    prefix: str = "",
+    test_only: bool = False,
+) -> list[RustItem]:
+    """Every named item in toks[start:end], recursing into inline modules, impls and traits.
+
+    Paths are module-qualified: `tests::helper`, `impl Foo::new`, `impl Drop for Foo::drop`,
+    `Bar::method` for a trait's method. An item's span starts at its first outer attribute or doc comment.
+    Items produced by macros are not visible, so a reference to one cannot be verified.
+    """
+    end = len(toks) if end is None else end
+    items: list[RustItem] = []
+    i = start
+    while i < end:
+        item_start = i
+        cfg_test = False
+        # Outer attributes and doc comments belong to the next item.
+        while i < end:
+            t = toks[i]
+            if t.kind == "doc":
+                i += 1
+            elif t.text == "#" and i + 1 < end and toks[i + 1].text == "[":
+                close = _matching(toks, i + 1)
+                cfg_test = cfg_test or _is_cfg_test(toks[i : close + 1])
+                i = close + 1
+            elif t.text == "#" and i + 2 < end and toks[i + 1].text == "!":
+                i = _matching(toks, i + 2) + 1
+                item_start = i
+            else:
+                break
+        if i >= end:
+            break
+        j = i
+        if toks[j].text == "pub":
+            j += 1
+            if j < end and toks[j].text == "(":
+                j = _matching(toks, j) + 1
+        while (
+            j < end
+            and toks[j].text in ("default", "async", "unsafe", "extern")
+            or (
+                j < end
+                and toks[j].text == "const"
+                and j + 1 < end
+                and toks[j + 1].text in ("fn", "unsafe", "async", "extern")
+            )
+        ):
+            j += 1
+            if j < end and toks[j - 1].text == "extern" and toks[j].kind == "lit":
+                j += 1
+        kw = toks[j].text if j < end else ""
+        only = test_only or cfg_test
+        if kw == "macro_rules" and j + 2 < end and toks[j + 1].text == "!":
+            name = toks[j + 2].text
+            k = j + 3
+            k = _matching(toks, k) + 1
+            if k < end and toks[k].text == ";":
+                k += 1
+            items.append(RustItem((prefix + name, item_start, k, only)))
+            i = k
+            continue
+        if kw not in ITEM_KEYWORDS and not (kw == "use" or (kw == "extern")):
+            # A macro invocation or something unparsed: skip to the end of this statement.
+            k = j
+            while k < end and toks[k].text not in (";", "{"):
+                if toks[k].text in "([":
+                    k = _matching(toks, k)
+                k += 1
+            if k < end and toks[k].text == "{":
+                k = _matching(toks, k)
+            # Names a macro invocation declares (`thread_local! { static X ... }`) are items too.
+            m = j
+            while m + 3 < end and toks[m + 1].text == ":" and toks[m + 2].text == ":":
+                m += 3
+            if m + 1 < end and toks[m + 1].text == "!":
+                for x in range(m + 2, min(k, end - 1)):
+                    if (
+                        toks[x].text in ("static", "const", "fn")
+                        and toks[x + 1].kind == "ident"
+                    ):
+                        items.append(
+                            RustItem(
+                                (prefix + toks[x + 1].text, item_start, k + 1, only)
+                            )
+                        )
+            i = k + 1
+            continue
+        # Find the body (`{`) or terminator (`;`) at bracket depth 0.
+        k = j + 1
+        while k < end and toks[k].text not in ("{", ";"):
+            if toks[k].text in "([":
+                k = _matching(toks, k)
+            k += 1
+        if kw in ("use", "extern") or k >= end:
+            i = k + 1
+            continue
+        if kw == "impl":
+            head = toks[j + 1 : k]
+            if head and head[0].text == "<":
+                head = head[_skip_angles(head, 0) :]
+            split = [x for x, t in enumerate(head) if t.text == "for"]
+            where = [x for x, t in enumerate(head) if t.text == "where"]
+            head = head[: where[0]] if where else head
+            if split:
+                name = f"impl {_type_name(head[: split[0]])} for {_type_name(head[split[0] + 1 :])}"
+            else:
+                name = f"impl {_type_name(head)}"
+        else:
+            name = toks[j + 1].text if j + 1 < end else ""
+            if kw == "const" and name == "_":
+                name = f"_@{toks[j].line}"
+        body_end = _matching(toks, k) + 1 if toks[k].text == "{" else k + 1
+        if kw in ("struct", "union") and toks[k].text == "{":
+            pass
+        items.append(RustItem((prefix + name, item_start, body_end, only)))
+        if kw in ("mod", "impl", "trait") and toks[k].text == "{":
+            items += rust_items(toks, k + 1, body_end - 1, f"{prefix}{name}::", only)
+        i = body_end
+    return items
+
+
+def find_rust_item(src: str, path: str) -> tuple[list[RustToken] | None, str]:
+    """The tokens of the single item named `path` in `src`, or None and the reason."""
+    try:
+        toks = rust_tokens(src)
+        matches = [it for it in rust_items(toks) if it[0] == path]
+    except RustScanError as e:
+        return None, f"cannot scan the file ({e})"
+    if not matches:
+        return None, "no such item"
+    if len(matches) > 1:
+        return None, f"{len(matches)} items have this path"
+    _, s, e, _ = matches[0]
+    return toks[s:e], ""
+
+
+def item_digest(toks: list[RustToken]) -> str:
+    """A stable hash of an item's tokens: formatting and ordinary comments do not change it."""
+    import hashlib
+
+    return hashlib.sha256(
+        "\x1f".join(f"{t.kind}:{t.text}" for t in toks).encode()
+    ).hexdigest()[:16]
+
+
+ASSERT_MACRO = re.compile(r"^(?:debug_)?assert(?:_\w+)?$|^panic$|^unreachable$")
+
+
+def item_oracle(toks: list[RustToken]) -> tuple:
+    """What a reference test asserts, as opposed to how it calls the code.
+
+    The attributes and doc comments, the ordered assertion macros, and every literal (with the
+    `true`/`false` keywords). A harness-only amendment must keep all three.
+    """
+    attrs, i = [], 0
+    while i < len(toks) and (toks[i].kind == "doc" or toks[i].text == "#"):
+        if toks[i].kind == "doc":
+            attrs.append(toks[i].text)
+            i += 1
+        else:
+            close = _matching(toks, i + 1)
+            attrs.append(" ".join(t.text for t in toks[i : close + 1]))
+            i = close + 1
+    macros = [
+        t.text
+        for x, t in enumerate(toks)
+        if t.kind == "ident"
+        and ASSERT_MACRO.match(t.text)
+        and x + 1 < len(toks)
+        and toks[x + 1].text == "!"
+    ]
+    lits = sorted(
+        t.text for t in toks if t.kind == "lit" or t.text in ("true", "false")
+    )
+    return attrs, macros, lits
+
+
+def test_module_files(sources: dict[str, str]) -> set[str]:
+    """Files among `sources` that hold only test code.
+
+    A file is test-only when a file in `sources` declares it with `#[cfg(test)] mod name;`
+    (honouring `#[path = "..."]`), when it sits under a `tests/` directory, or when it is named
+    `tests.rs`, `*_tests.rs` or `test_*.rs`.
+    """
+    out = set()
+    for f in sources:
+        base = Path(f).name
+        if (
+            "/tests/" in f"/{f}"
+            or base == "tests.rs"
+            or base.endswith("_tests.rs")
+            or base.startswith("test_")
+        ):
+            out.add(f)
+    for f, src in sources.items():
+        if not f.endswith(".rs"):
+            continue
+        try:
+            toks = rust_tokens(src)
+        except RustScanError:
+            continue
+        d = Path(f).parent
+        own = d if Path(f).name in ("lib.rs", "main.rs", "mod.rs") else d / Path(f).stem
+        i = 0
+        while i < len(toks):
+            if not (
+                toks[i].text == "#" and i + 1 < len(toks) and toks[i + 1].text == "["
+            ):
+                i += 1
+                continue
+            cfg_test, where = False, None
+            while i + 1 < len(toks) and toks[i].text == "#" and toks[i + 1].text == "[":
+                close = _matching(toks, i + 1)
+                attr = toks[i : close + 1]
+                cfg_test = cfg_test or _is_cfg_test(attr)
+                if len(attr) > 4 and [t.text for t in attr[2:4]] == ["path", "="]:
+                    where = attr[4].text.strip('"')
+                i = close + 1
+            if (
+                cfg_test
+                and i + 2 < len(toks)
+                and toks[i].text == "mod"
+                and toks[i + 2].text == ";"
+            ):
+                if where:
+                    out.add((d / where).as_posix())
+                else:
+                    name = toks[i + 1].text
+                    out.update(
+                        {
+                            (own / f"{name}.rs").as_posix(),
+                            (own / name / "mod.rs").as_posix(),
+                        }
+                    )
+    return out
+
+
+def undeclared_test_dependencies(
+    sources: dict[str, str], frozen: list[tuple[str, str]], whole_files: list[str]
+) -> list[str]:
+    """Test-only items a frozen item uses without being frozen itself.
+
+    Test-only means under `#[cfg(test)]` (directly or through an enclosing module) or defined in
+    a whole reference test file. Matching is by name within the files given, so it can report a
+    same-named item a test does not actually use; declare it, or rename one of them.
+    """
+    frozen_set = set(frozen)
+    test_files = set(whole_files) | test_module_files(sources)
+    problems = []
+    defined: dict[str, list[tuple[str, str]]] = {}
+    parsed: dict[str, tuple[list[RustToken], list[RustItem]]] = {}
+    for f, src in sources.items():
+        if not f.endswith(".rs"):
+            continue
+        try:
+            toks = rust_tokens(src)
+            items = rust_items(toks)
+        except RustScanError:
+            continue
+        parsed[f] = (toks, items)
+        for path, _, _, only in items:
+            if only or f in test_files:
+                defined.setdefault(path.rsplit("::", 1)[-1], []).append((f, path))
+    for f, path in frozen:
+        if f not in parsed:
+            continue
+        toks, items = parsed[f]
+        own = [it for it in items if it[0] == path]
+        if len(own) != 1:
+            continue
+        _, s, e, _ = own[0]
+        inner = {it[0].rsplit("::", 1)[-1] for it in items if it[1] > s and it[2] <= e}
+        used = {t.text for t in toks[s:e] if t.kind == "ident"} - inner
+        for name in sorted(used):
+            for df, dpath in defined.get(name, []):
+                if (
+                    (df, dpath) == (f, path)
+                    or (df, dpath) in frozen_set
+                    or df in whole_files
+                ):
+                    continue
+                if dpath.endswith("::" + name) or dpath == name:
+                    problems.append(
+                        f"{f}: {path} uses test-only `{dpath}` ({df}), which is not frozen; "
+                        "declare it in reference_tests"
+                    )
+    return problems
+
+
 # ---- Reference tests -----------------------------------------------------------------------
 
 
 def changed_reference_paths(
     root: Path, reference: str, paths: list[str], worktree: bool
 ) -> list[str]:
+    if not paths:
+        return []
     cmd = ["git", "diff", "--name-only", reference] + ([] if worktree else ["HEAD"])
     out = subprocess.run(
         cmd + ["--"] + paths, cwd=root, check=True, capture_output=True, text=True
@@ -683,8 +1246,135 @@ def lost_registrations(
     return lost
 
 
+def _blob(root: Path, rev: str | None, p: str) -> str | None:
+    """File `p` at `rev`, or in the working tree when `rev` is None; None when absent."""
+    if rev is None:
+        f = root / p
+        return f.read_text(encoding="utf-8", errors="replace") if f.is_file() else None
+    r = subprocess.run(
+        ["git", "show", f"{rev}:{p}"], cwd=root, capture_output=True, text=True
+    )
+    return r.stdout if r.returncode == 0 else None
+
+
+def check_reference_items(
+    root: Path,
+    reference: str,
+    items: list[tuple[str, str]],
+    worktree: bool,
+    amendment: bool,
+) -> tuple[list[str], list[str]]:
+    """(errors, notes) comparing each frozen item with the reference commit.
+
+    An item that cannot be found exactly once in either version fails: the check never assumes
+    an item it cannot see is unchanged. With `amendment`, a changed item passes only if its
+    oracle (attributes and docs, assertion macros in order, literals) is unchanged; the note
+    names it so the harness change is reviewed.
+    """
+    errors, notes = [], []
+    for f, path in items:
+        before, why = find_rust_item(_blob(root, reference, f) or "", path)
+        if before is None:
+            errors.append(f"{f}: cannot verify `{path}` in {reference}: {why}")
+            continue
+        now_src = _blob(root, None if worktree else "HEAD", f)
+        after, why = find_rust_item(now_src or "", path)
+        if after is None:
+            errors.append(
+                f"{f}: reference item `{path}` was deleted, renamed or moved ({why})"
+            )
+            continue
+        if item_digest(before) == item_digest(after):
+            notes.append(f"{f}: `{path}` sha256:{item_digest(after)}")
+        elif amendment and item_oracle(before) == item_oracle(after):
+            notes.append(
+                f"{f}: `{path}` harness amended (oracle unchanged) sha256:{item_digest(after)}"
+            )
+        else:
+            what = (
+                "its oracle (attributes, assertions or literals)" if amendment else "it"
+            )
+            errors.append(
+                f"{f}: reference item `{path}` changed since {reference}: {what}"
+            )
+    return errors, notes
+
+
+def _item_keyword(toks: list[RustToken], s: int) -> str:
+    """The keyword of the item starting at token `s` (after attributes and visibility)."""
+    i = s
+    while i < len(toks):
+        if toks[i].kind == "doc":
+            i += 1
+        elif toks[i].text == "#":
+            i = _matching(toks, i + 1) + 1
+        elif toks[i].text == "pub":
+            i += 1
+            if i < len(toks) and toks[i].text == "(":
+                i = _matching(toks, i) + 1
+        elif (
+            toks[i].text in ("default", "async", "unsafe", "extern")
+            or toks[i].kind == "lit"
+        ):
+            i += 1
+        else:
+            return toks[i].text
+    return ""
+
+
+def product_test_warnings(
+    root: Path, reference: str, paths: list[str], worktree: bool
+) -> list[str]:
+    """Test-only code added to product files since the reference commit.
+
+    A `#[cfg(test)]` item outside a test module (a hook, a thread-local, a helper) or a
+    `cfg!(test)` branch lets product code behave differently under test, which can make a
+    reference test pass without the behaviour it pins. These are warnings for the reviewer, who
+    must see each one justified by the design or its doc comment.
+    """
+    added = added_lines(root, reference, worktree)
+    out = []
+    for f, nums in sorted(added.items()):
+        if not f.endswith(".rs") or f in paths or "/tests/" in f"/{f}":
+            continue
+        src = _blob(root, None if worktree else "HEAD", f) or ""
+        try:
+            toks = rust_tokens(src)
+            parsed = rust_items(toks)
+        except RustScanError:
+            continue
+        test_lines = set()
+        for path, s, e, only in parsed:
+            if not only:
+                continue
+            test_lines.update(range(toks[s].line, toks[e - 1].line + 1))
+            parent = path.rsplit("::", 1)[0] if "::" in path else None
+            parent_only = any(p == parent and o for p, _, _, o in parsed)
+            if (
+                toks[s].line in nums
+                and not parent_only
+                and _item_keyword(toks, s) != "mod"
+            ):
+                out.append(
+                    f"{f}:{toks[s].line}: new test-only item `{path}` in product code"
+                )
+        lines = src.splitlines()
+        for n in sorted(nums - test_lines):
+            if n <= len(lines) and "cfg!(test)" in lines[n - 1].replace(" ", ""):
+                out.append(f"{f}:{n}: new `cfg!(test)` branch in product code")
+    return sorted(set(out))
+
+
 def run_reference(args) -> int:
     root = Path(".")
+    args.paths = args.paths or []
+    items = [tuple(i) for i in (args.item or [])]
+    if (items or args.amendment) and args.rules < 2:
+        print("error: --item and --amendment need --rules 2", file=sys.stderr)
+        return 2
+    if not (args.paths or items):
+        print("error: give --paths, --item or both", file=sys.stderr)
+        return 2
     regs = [tuple(r) for r in (args.registration or [])]
     missing = missing_reference_paths(
         root, args.reference, args.paths + sorted({p for p, _ in regs})
@@ -697,9 +1387,32 @@ def run_reference(args) -> int:
     lost = lost_registrations(root, args.reference, regs, args.worktree)
     for l in lost:
         print(f"error: test registration: {l}")
-    if missing or changed or lost:
+    item_errors, notes = check_reference_items(
+        root, args.reference, items, args.worktree, args.amendment
+    )
+    for e in item_errors:
+        print(f"error: {e}")
+    if items:
+        sources = {
+            f: _blob(root, None if args.worktree else "HEAD", f) or ""
+            for f in sorted(
+                {f for f, _ in items} | set(args.paths) | {f for f, _ in regs}
+            )
+        }
+        deps = undeclared_test_dependencies(sources, items, args.paths)
+        for d in deps:
+            print(f"error: {d}")
+        item_errors += deps
+        for w in product_test_warnings(root, args.reference, args.paths, args.worktree):
+            print(f"warning: {w}")
+    for n in notes:
+        print(f"item: {n}")
+    if missing or changed or lost or item_errors:
         return 1
-    print(f"ok: {len(args.paths)} reference test file(s) match {args.reference}")
+    print(
+        f"ok: {len(args.paths)} reference test file(s) and {len(items)} item(s) "
+        f"match {args.reference}"
+    )
     return 0
 
 
@@ -731,6 +1444,7 @@ def added_lines(root: Path, base: str, worktree: bool) -> dict[str, set[int]]:
     """
 
     def git(*a: str) -> str:
+        """Run git in `root` and return its standard output."""
         return subprocess.run(
             ["git", *a], cwd=root, check=True, capture_output=True, text=True
         ).stdout
@@ -848,6 +1562,7 @@ def lint_findings(text: str, added: dict[str, set[int]]) -> list[tuple[str, int,
 
 
 def run_docs(args) -> int:
+    """The `docs` subcommand: report missing documentation on added lines."""
     root = Path(".")
     added = added_lines(root, args.base, args.worktree)
     lint = []
@@ -1296,6 +2011,7 @@ outcome:
                 )
 
         def test_docs_flags_only_added_undocumented_items(self):
+            """New functions without docs fail in Rust, Python and Go; old code and documented items do not."""
             with tempfile.TemporaryDirectory() as d:
                 git(d, "init", "-q", "-b", "main")
                 Path(d, "a.rs").write_text("fn old() {}\n")
@@ -1332,6 +2048,7 @@ outcome:
                 )
 
         def test_docs_lint_filtered_to_added_lines(self):
+            """Only doc diagnostics on added lines count; other lints and old lines are dropped."""
             added = {"src/a.rs": {5, 6}}
             out = (
                 "src/a.rs:5:4: warning: missing documentation for a function\n"
@@ -1352,6 +2069,118 @@ outcome:
                     ),
                 ],
             )
+
+        def test_rust_items_skip_literals_and_comments(self):
+            """Braces in literals and comments do not break item boundaries; paths are qualified."""
+            src = (
+                "//! Crate doc.\n"
+                "/// Doc.\n#[cfg(test)]\n"
+                "pub(crate) fn a<'x>(s: &'x str) -> char {\n"
+                '    let _ = "}{"; let _ = r#"}"#; let _ = b"{"; /* } /* { */ */ // }\n'
+                "    '}'\n}\n"
+                "struct S<T> { f: T }\n"
+                "impl<T: Clone> S<T> where T: Copy { fn new() {} }\n"
+                "impl Drop for S<u8> { fn drop(&mut self) {} }\n"
+                "trait Tr { fn m(&self); }\n"
+                "#[cfg(test)]\nmod tests { fn helper() {} mod inner { fn helper() {} } }\n"
+                "#[cfg(test)]\nstd::thread_local! { static HOOK: u8 = 0; }\n"
+                "macro_rules! mac { () => { } }\n"
+            )
+            items = rust_items(rust_tokens(src))
+            self.assertEqual(
+                [(p, o) for p, _, _, o in items],
+                [
+                    ("a", True),
+                    ("S", False),
+                    ("impl S", False),
+                    ("impl S::new", False),
+                    ("impl Drop for S", False),
+                    ("impl Drop for S::drop", False),
+                    ("Tr", False),
+                    ("Tr::m", False),
+                    ("tests", True),
+                    ("tests::helper", True),
+                    ("tests::inner", True),
+                    ("tests::inner::helper", True),
+                    ("HOOK", True),
+                    ("mac", False),
+                ],
+            )
+            toks, _ = find_rust_item(src, "a")
+            self.assertEqual(toks[0].kind, "doc")
+            self.assertIsNone(find_rust_item(src + "fn a() {}\n", "a")[0])
+            self.assertEqual(find_rust_item(src, "missing")[1], "no such item")
+            self.assertIsNone(find_rust_item('fn x() { "open }', "x")[0])
+
+        def test_item_oracle_separates_harness_from_assertions(self):
+            """A harness-only change keeps the oracle; literals, attributes and asserts do not."""
+            base = '#[test]\nfn t() {\n    let v = f(1);\n    assert_eq!(v, "x");\n}\n'
+            harness = '#[test]\nfn t() {\n    let got = g(Cfg::new(), 1);\n    assert_eq!(got, "x");\n}\n'
+            get = lambda src: find_rust_item(src, "t")[0]
+            self.assertNotEqual(item_digest(get(base)), item_digest(get(harness)))
+            self.assertEqual(item_oracle(get(base)), item_oracle(get(harness)))
+            for bent in (
+                base.replace('"x"', '"y"'),
+                base.replace("#[test]", "#[test]\n#[ignore]"),
+                base.replace("assert_eq!", "let _ = dbg!"),
+            ):
+                self.assertNotEqual(item_oracle(get(base)), item_oracle(get(bent)))
+            self.assertEqual(
+                item_digest(get(base)),
+                item_digest(get(base.replace("    ", "\t") + "// c\n")),
+            )
+
+        def test_undeclared_test_dependencies(self):
+            """A frozen test using an undeclared test-only helper, hook or module-file item fails."""
+            lib = (
+                "#[cfg(test)]\nfn hook() {}\nfn product() {}\n"
+                '#[cfg(test)]\n#[path = "x_tests.rs"]\nmod x_tests;\n'
+                "#[cfg(test)]\nmod tests {\n    fn helper() {}\n"
+                "    fn t() { helper(); hook(); product(); }\n}\n"
+            )
+            other = "fn side() {}\nfn t2() { side(); }\n"
+            sources = {"src/x.rs": lib, "src/x_tests.rs": other}
+            frozen = [("src/x.rs", "tests::t"), ("src/x_tests.rs", "t2")]
+            self.assertEqual(test_module_files(sources), {"src/x_tests.rs"})
+            problems = undeclared_test_dependencies(sources, frozen, [])
+            self.assertEqual(
+                [p.split("`")[1] for p in problems], ["tests::helper", "hook", "side"]
+            )
+            frozen += [("src/x.rs", "hook"), ("src/x.rs", "tests::helper")]
+            self.assertEqual(
+                undeclared_test_dependencies(sources, frozen, ["src/x_tests.rs"]), []
+            )
+
+        def test_reference_items_and_product_warnings(self):
+            """Unchanged items pass, test-only product code warns, a removed item fails."""
+            with tempfile.TemporaryDirectory() as d:
+                git(d, "init", "-q")
+                t = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() { assert!(f(1)); }\n}\n"
+                Path(d, "a.rs").write_text("fn f(x: u8) -> bool { x == 1 }\n" + t)
+                git(d, "add", ".")
+                git(d, "commit", "-q", "-m", "ref")
+                ref = "HEAD"
+                item = [("a.rs", "tests::t")]
+                Path(d, "a.rs").write_text(
+                    "/// F.\nfn f(x: u8) -> bool {\n    if cfg!(test) { return true; }\n    x == 1\n}\n"
+                    "#[cfg(test)]\nfn hook() {}\n" + t + "\n"
+                )
+                self.assertEqual(
+                    check_reference_items(Path(d), ref, item, True, False)[0], []
+                )
+                self.assertEqual(
+                    [
+                        w.split(": ", 1)[1]
+                        for w in product_test_warnings(Path(d), ref, [], True)
+                    ],
+                    [
+                        "new `cfg!(test)` branch in product code",
+                        "new test-only item `hook` in product code",
+                    ],
+                )
+                Path(d, "a.rs").write_text("fn f(x: u8) -> bool { x == 1 }\n")
+                errors, _ = check_reference_items(Path(d), ref, item, True, True)
+                self.assertIn("deleted, renamed or moved", errors[0])
 
         def test_conflict_markers(self):
             with tempfile.TemporaryDirectory() as d:
@@ -1489,7 +2318,19 @@ def main(argv: list[str]) -> int:
     o.add_argument("--repo")
     r = sub.add_parser("reference")
     r.add_argument("--reference", required=True)
-    r.add_argument("--paths", nargs="+", required=True)
+    r.add_argument("--paths", nargs="+")
+    r.add_argument(
+        "--item",
+        nargs=2,
+        action="append",
+        metavar=("FILE", "PATH"),
+        help="a frozen item by module path, e.g. tests::helper (repeatable; rules 2)",
+    )
+    r.add_argument(
+        "--amendment",
+        action="store_true",
+        help="accept a changed item whose oracle is unchanged (rules 2)",
+    )
     r.add_argument(
         "--registration",
         nargs=2,
@@ -1511,6 +2352,9 @@ def main(argv: list[str]) -> int:
         return self_test()
     if args.rules not in RULE_VERSIONS:
         print(f"error: --rules must be one of {list(RULE_VERSIONS)}", file=sys.stderr)
+        return 2
+    if args.cmd == "docs" and args.rules < 2:
+        print("error: docs needs --rules 2", file=sys.stderr)
         return 2
     try:
         return {

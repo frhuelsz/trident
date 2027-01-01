@@ -38,12 +38,14 @@ the criterion as covered by a named higher-level test. Write
 
 ## Reference test review
 
-Review the reference tests once, before the task loop: the files in the test author's `paths`,
-its `.factory-work/<job>/reference-tests.md`, against `spec.md` and `design.md`, using "Test
+Review the reference tests once, before the task loop: the items in the test author's
+`reference_tests`, the files in its `paths`, its `.factory-work/<job>/reference-tests.md`, against `spec.md` and `design.md`, using "Test
 skepticism" in `factory-review`. Ask three questions of each test: does it test the acceptance
 criterion it claims; could it pass with a wrong implementation (probe it: a plausible wrong
 implementation or a stub that should fail it); does it over-specify internals the design leaves to
-the coder? Confirm the base failures yourself by running the tests on the base revision's product code
+the coder, or call the code below the most stable boundary that shows the behaviour? Check that
+every expectation sits in an assertion or a literal (a harness amendment may change anything
+else), and that the tests are in the module's usual test location rather than a separate file. Confirm the base failures yourself by running the tests on the base revision's product code
 (in a separate checkout of the base commit with only the reference test files added, when product
 commits already exist): a bug's regression test must fail by assertion or panic, and a feature's
 test may fail to compile only because a designed API does not exist yet. Any finding that makes a test unsound is blocking. When the test author reports `change: none`,
@@ -51,6 +53,16 @@ judge that claim instead: block if the request changes behaviour that a test cou
 named evidence would not catch a wrong change. Write
 `.factory-work/<job>/reviews/reference-r<k>.md`. Later task reviews do not re-review the
 reference tests; they only confirm they pass.
+
+## Harness amendment review
+
+When the coder proposes a harness amendment to reference tests, review only that change, against
+the reference commit. `factory-check reference --amendment` has already confirmed that the
+attributes, doc comments, assertion macros and literals are unchanged; judge what it cannot: does
+each amended test still drive the same behaviour with the same inputs and check the same results,
+and is the new call shape the design's intent or a better design the coder states? An amendment
+that weakens a test (asserts on a different value, skips a step, compares a value with itself)
+is blocking. Approve or block in `.factory-work/<job>/reviews/amendment-t<task>-r<k>.md`.
 
 ## Code review of a task
 

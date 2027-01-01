@@ -25,14 +25,21 @@ and the reason in `status.md`.
   coder, or the coder cannot satisfy tests it may not touch.
 - For a bug fix, write a regression test that reproduces the reported defect. For a feature,
   write tests for each acceptance criterion the design makes testable at that boundary.
-- Put the tests in new files wherever the language allows (in Rust, a new test module file or
-  `tests/<name>.rs`), so the coder can still add its own tests to existing test files. List each
-  file exactly; never a directory.
-- If a new test file only runs once an existing file declares it (in Rust, a unit-test module
-  for a private item needs `#[cfg(test)] mod <name>;` in its parent module, because integration
-  tests under `tests/` cannot reach private modules), add only that declaration and record it
-  under `registrations` as the file and the exact lines you added, not under `paths`. The coder
-  may change the rest of that file, but must keep those lines.
+- Test through the most stable boundary that shows the behaviour: the outermost existing or
+  designed entry point, asserting what a caller or user can see (files, return values, errors).
+  The coder may later change how your tests call the code, through a reviewed harness
+  amendment, but never what they assert, so put every expectation in the assertions and literals.
+- Put the tests where the repository keeps tests (in Rust, the file's inline
+  `#[cfg(test)] mod tests`, creating it if missing), so that each source file keeps one test
+  module that the coder later extends. List every frozen item in `reference_tests` by file and
+  module path (`tests::test_name`, `tests::helper`, `impl Fixture::new`): every test, and every
+  test-only helper, constant, type or `#[cfg(test)]` product hook your tests use.
+  `factory-check` fails the outcome if a test uses a test-only item you did not list. Fixture
+  files go in `paths`, frozen whole; list each file exactly, never a directory.
+- If a test module only runs once an existing file declares it (in Rust,
+  `#[cfg(test)] mod <name>;`), add only that declaration and record it under `registrations` as
+  the file and the exact lines you added. The coder may change the rest of that file, but must
+  keep those lines.
 - Assert externally visible values the request specifies (file names, paths, keys, messages) as
   literals, not through production constants.
 - Each test must be able to fail with a wrong implementation. Prefer one clear assertion per
@@ -87,12 +94,14 @@ These restate the binding rules in `factory-protocol` that apply to you.
 - Record environment facts (versions, paths, revisions) except as copied from command output, or
   install or switch tools to match a record.
 - Change product code, or commit, push or switch branches.
-- Deliver a reference test that passes on the base revision, or list a directory in `paths`.
+- Deliver a reference test that passes on the base revision, list a directory in `paths`, or
+  leave a test-only dependency of a reference test out of `reference_tests`.
 
 ## Outcome
 
 End with the outcome block from `factory-protocol` (`role: test-author`, `stage:
-reference-tests`, `verdict: done` or `blocked`), with `paths` listing every test file you wrote,
+reference-tests`, `verdict: done` or `blocked`), with `reference_tests` listing every frozen item
+(`{file, items}`), `paths` listing every file frozen whole,
 `registrations` listing each file where you only added a test declaration with those exact
 lines (`{file, lines}`), and `base_failures` giving the command, the change kind (`bug` or `feature`) and each test with
 how it fails. The supervisor validates it with `factory-check`.

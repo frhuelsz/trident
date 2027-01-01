@@ -67,14 +67,17 @@ Follow the stages in `factory-protocol`:
    `request_changes`, send the findings to the architect. Respect the round limit; at the limit,
    decide and record the decision. Update the checkpoint with the approved spec and design.
 5. **Reference tests.** Ask the test author for the reference tests. Validate its outcome
-   (`paths`, `registrations`, `base_failures`) and run the doc check on the tests (a failure goes
+   (`reference_tests`, `paths`, `registrations`, `base_failures`; pass `--repo .` so undeclared
+   test-only dependencies fail) and run the doc check on the tests (a failure goes
    back to the test author without using a round), then ask quality to review them once. A
    `change: none` outcome (documentation only, or a behaviour-preserving refactor) is reviewed the
    same way; once approved there is no reference commit or reference check, and acceptance uses
    the evidence it names. On `request_changes`, send
    the findings back to the test author (round limit 2). When approved, commit exactly the
-   reference test paths and registration lines in their own commit, push, and record the commit,
-   the paths and the registrations (file and exact lines) in `status.md` and the checkpoint. A
+   files holding the reference items, the reference test paths and the registration lines in
+   their own commit, push, run `factory-check reference` with every item (`--item <file> <path>`)
+   and record the commit, each item with the hash it prints, the paths and the registrations
+   (file and exact lines) in `status.md` and the checkpoint. A
    replacement reference commit keeps the recorded registrations unless the test author changes
    them.
 6. **Task loop.** For each task in dependency order: invoke the coder with the task id, territory
@@ -87,6 +90,11 @@ Follow the stages in `factory-protocol`:
    findings until approved or the round limit, then decide. When a task is approved, commit it
    (product files only) with a clear message and push immediately. Keep the task table in
    `status.md` and the checkpoint current.
+   If a coder reports a harness amendment, run `factory-check reference --worktree --amendment`
+   with the recorded items; on a pass, ask quality for an amendment review, then commit the
+   amended items alone, record that commit as the new reference commit (keeping the old one and
+   the reason) with the new hashes, and send the coder back to finish the task. A failure (the
+   oracle changed) goes back to the coder.
    If a coder reports a reference test as wrong or impossible, judge the evidence; if it holds,
    send it to the test author with the reason and replace the reference commit as the protocol
    describes, keeping the old one in `status.md` with the reason.

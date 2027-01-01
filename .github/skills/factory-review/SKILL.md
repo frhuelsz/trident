@@ -46,7 +46,8 @@ Do these on every code review, from the diff itself, not from the coder's summar
   factory delivers.
 
 - **Tests.** A coder's test that repeats a reference test's scenario, even with different setup,
-  is major: name the reference test it duplicates. So is a new test module when the file already
+  is major: name the reference test it duplicates. A coder's test must match an `implementation`
+  row of the design's test strategy or say in its doc which gap it closes. So is a new test module when the file already
   has one the coder may edit (reference test files do not count). A test-only branch or hook in product code (`cfg(test)`, `cfg!(test)`, a test
   callback) is major unless the design calls for it or its doc says why no test through the
   public path can reach the behaviour.

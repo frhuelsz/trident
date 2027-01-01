@@ -83,8 +83,8 @@ this protocol; everything else applies unchanged.
   one at a time (for example `git stash push -- <agent and skill paths>`, report, `git stash pop`,
   report).
   The test author never commits either: it leaves the reference tests in the working tree and
-  lists them in `paths` (and `registrations`), and after the reference review approves them the
-  supervisor commits exactly those paths, before any product change, and records that commit as the reference
+  lists them in `reference_tests` and `paths` (and `registrations`), and after the reference
+  review approves them the supervisor commits exactly those files, before any product change, and records that commit as the reference
   commit.
 - **Progress reports commit everything.** Where every progress report commits the whole working
   tree (a Copilot cloud agent session), a report made while a subagent's changes await review
@@ -169,7 +169,7 @@ Working files in `.factory-work/<job>/`:
 | File | Written by | Content |
 |---|---|---|
 | `request.md` | supervisor | The verbatim request (issue title, body, relevant comments, link), the requester (the person who started this factory job: the user a cloud session runs on behalf of, or whoever gave the instruction; the issue author only if nobody else is known), and any human guidance received later, dated. |
-| `status.md` | supervisor | Current stage, task table (id, title, state, review round), the reference commit and reference test paths (with every earlier reference commit and why it was replaced), the `factory-check` rule version, next action, open questions, and a dated decision log. The single source of truth for resuming. |
+| `status.md` | supervisor | Current stage, task table (id, title, state, review round), the reference commit, reference test paths and frozen items with their hashes (with every earlier reference commit and why it was replaced, amendments included), the `factory-check` rule version, next action, open questions, and a dated decision log. The single source of truth for resuming. |
 | `spec.md` | architect (supervisor for a small job) | Specification with stable acceptance criteria ids (`AC-1`, `AC-2`, ...). An id is never renumbered or reused; a dropped criterion keeps its id, marked dropped. |
 | `design.md` | architect (supervisor for a small job) | Design and task plan (see `factory-spec-design`). |
 | `reviews/design-r<k>.md` | quality | Design review round k. |
@@ -201,7 +201,8 @@ collapsed `<details>` sections, the current `spec.md` and `design.md`. Reviews, 
 test reports are summarised in the decision log, not copied. When the baseline is done, the
 decision log records its essentials: the base commit, each check's command and result, every
 failing test id with its reason, and each environment gap with its evidence. It also records the
-reference commit and the reference test paths. Keep it under 60,000 characters.
+reference commit, the reference test paths and each frozen item with its hash. Keep it under
+60,000 characters.
 
 ## Stages
 
@@ -263,12 +264,20 @@ intake -> baseline -> spec -> design -> design review -> reference tests -> refe
    job's reference tests against the names and types the design fixes: for a bug fix a
    regression test that fails on the base revision by assertion or panic, for a feature tests of
    the acceptance criteria (failing to compile because a named, designed API does not exist yet is
-   accepted). Tests go in new files where the language allows; `paths` lists exact files. A file
+   accepted). Tests target the most stable boundary that exercises the behaviour: the outermost
+   existing or designed entry point, asserting visible results (files, return values, errors),
+   so the coder can still choose internal signatures and types. Tests go where the repository
+   keeps tests (in Rust, the file's inline `#[cfg(test)] mod tests`, created if missing), and are
+   frozen by item, not by file: `reference_tests` lists each file and the module path of every
+   frozen item, meaning every test, every test-only helper, constant and type they use, and any
+   `#[cfg(test)]` hook in product code they rely on. An undeclared test-only dependency fails the
+   outcome check. `paths` lists whole files that are frozen entirely (fixtures, or a test file in
+   a language the item check does not support). A file
    that only gains a test declaration (for example a Rust `#[cfg(test)] mod <name>;`) is listed
    under `registrations` with the exact lines added: the coder may change the rest of it but must
    keep those lines. Its
-   outcome lists `paths`, `registrations` and `base_failures`; a test that passes on the base is
-   rejected. A job with no behaviour to pin (documentation only, or a refactor that must preserve
+   outcome lists `reference_tests` and/or `paths`, `registrations` and `base_failures`; a test that
+   passes on the base is rejected. A job with no behaviour to pin (documentation only, or a refactor that must preserve
    behaviour) reports `change: none` instead, with no tests, the reason no test can fail on the
    base, and the evidence that verifies the change instead (existing tests, documentation checks,
    a before-and-after comparison). The reference review judges that claim like any other; when it
@@ -278,7 +287,8 @@ intake -> baseline -> spec -> design -> design review -> reference tests -> refe
    loop: do they test the stated criteria, could they pass with a wrong implementation, do they
    over-specify internals the design leaves open? A blocking finding goes back to the test
    author. When they are approved, the supervisor commits exactly the reference test files and
-   the registration lines in their own commit, pushes, and records that commit as the *reference commit* and the paths in
+   the registration lines in their own commit, pushes, and records that commit as the *reference commit*, the paths and
+   each frozen item with the hash `factory-check reference` prints for it, in
    `status.md` and the checkpoint. Coder rounds do not re-review them.
 8. **Task loop.** For each task in dependency order: coder implements, quality reviews, and the
    pair loops until approved. When the review approves, the supervisor commits the task's
@@ -287,10 +297,22 @@ intake -> baseline -> spec -> design -> design review -> reference tests -> refe
    The coder never edits a reference test. Before each task review and again just before each
    task commit, the supervisor runs `factory-check reference --worktree`, and after the commit,
    before pushing, it runs it against `HEAD` (see "Mechanical checks"); any difference sends the
-   task back to the coder. If the coder reports a reference test as wrong or impossible, the
-   supervisor sends it to the test author with the reason; the revised tests go through the
+   task back to the coder. A frozen item fails the check if it changed in any way (attributes such
+   as `#[ignore]` included), was deleted or renamed, or cannot be found exactly once.
+   The coder may instead propose a *harness amendment*: a change to how a reference test builds
+   its inputs and calls the code (a new signature, a new type, a renamed function), made because
+   the better implementation needs it. It keeps the oracle: the attributes and doc comments, the
+   assertion macros in order, and every literal. The coder reports it in its outcome with the
+   reason; the supervisor runs `factory-check reference --worktree --amendment`, which accepts a
+   changed item only when its oracle is unchanged, and quality reviews just the amendment (does
+   the test still check the same behaviour with the same inputs and expectations?). On approval
+   the supervisor commits the amended items on their own, records that commit as the new
+   reference commit with the old one and the reason in `status.md`, and continues the task. An
+   amendment review does not count as a task review round.
+   If the coder reports a reference test as wrong or impossible (its oracle, not its harness),
+   the supervisor sends it to the test author with the reason; the revised tests go through the
    reference review again and a new commit replaces the reference commit, while the old one stays
-   in `status.md` with the reason. This is the only way reference tests change. If a rebase or
+   in `status.md` with the reason. These are the only ways reference tests change. If a rebase or
    merge from the base branch changes a reference file, send it to the test author rather than
    accepting it.
 9. **Integration test (tester).** Run the full validation in the baseline's environment, with a
@@ -602,7 +624,8 @@ outcome:
   files: []                # paths this agent changed (coder, analyst); empty otherwise
   unmapped: []             # tester: changed paths the test catalog does not cover
   environment_gaps: []     # tester, supervisor: must-run suites not run here: {suite, missing: [capabilities]}
-  paths: []                # test-author: every reference test file (exact files, never directories)
+  reference_tests: []      # test-author: {file, items} naming every frozen item by module path (tests::t, impl Foo::helper)
+  paths: []                # test-author: every test file frozen whole (exact files, never directories)
   registrations: []        # test-author: {file, lines} for each existing file where it only added test declarations
   base_failures: {}        # test-author: {command, change: bug|feature, tests: [{id, how: assertion|panic|missing-api, detail}]}, or {change: none, reason, evidence}
   reference_commit: ""     # supervisor, when it records or replaces the reference commit
@@ -626,14 +649,15 @@ finding; such an outcome must be `request_changes` or `fail`.
 ## Mechanical checks
 
 `factory-check.py` in this skill's directory enforces the rules that decide outcomes. Its rules
-are versioned; this protocol uses `--rules 1`, recorded in `status.md` so that an older job can be
+are versioned; this protocol uses `--rules 2` (rules 1 is kept for re-validating older jobs: it has
+no `docs`, `--item` or `--amendment`), recorded in `status.md` so that an older job can be
 re-validated the same way. Run it from the repository root (`<skill>` is this skill's directory):
 
 ```sh
-python3 <skill>/factory-check.py --rules 1 outcome <output file> [--spec .factory-work/<job>/spec.md] --repo .
-python3 <skill>/factory-check.py --rules 1 reference --reference <commit> --paths <files> [--registration <file> <line> ...] [--worktree]
-python3 <skill>/factory-check.py --rules 1 docs --base <base revision> [--lint <file>|-] [--worktree]
-python3 <skill>/factory-check.py --rules 1 ready [--pr <number>]
+python3 <skill>/factory-check.py --rules 2 outcome <output file> [--spec .factory-work/<job>/spec.md] --repo .
+python3 <skill>/factory-check.py --rules 2 reference --reference <commit> [--item <file> <module path> ...] [--paths <files>] [--registration <file> <line> ...] [--worktree] [--amendment]
+python3 <skill>/factory-check.py --rules 2 docs --base <base revision> [--lint <file>|-] [--worktree]
+python3 <skill>/factory-check.py --rules 2 ready [--pr <number>]
 ```
 
 - **After every agent's turn**, the supervisor checks the outcome block in its output file. A
@@ -643,7 +667,11 @@ python3 <skill>/factory-check.py --rules 1 ready [--pr <number>]
 - **Before each task review and just before each task commit** (`--worktree`), **and after each
   commit before pushing** (without `--worktree`, against `HEAD`), the supervisor runs the
   reference check. It compares trees, not ancestry, so a rebase alone does not fail it, and it
-  fails for any path that is not a file in the reference commit. For registration files it checks
+  fails for any path that is not a file in the reference commit. Each `--item` is compared as a
+  token stream, so formatting and ordinary comments do not matter; it prints each item's hash for
+  `status.md`, and it warns about test-only code added to product files since the reference
+  commit (`#[cfg(test)]` outside a test module, `cfg!(test)`), which the reviewer must see
+  justified. For registration files it checks
   only that each recorded declaration line is in the reference commit and still there. The
   recorded lines, not a diff, are the record: `status.md` keeps them, and a replacement reference
   commit carries them forward unless the test author changes them. Where commits take the whole
